@@ -224,6 +224,8 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         .filter(|p| p.is_error())
         .collect();
     assert!(problems.is_empty(), "{problems:?}");
+    // 第 4 步 9e-1：关联的游戏写在清单的 `games`（一直开着，不按游戏启动），和 crate 的 `GAMES` 一样
+    assert_eq!(manifest.all_games(), genshin::GAMES);
     let cargo = include_str!("../Cargo.toml");
     for line in cargo
         .lines()

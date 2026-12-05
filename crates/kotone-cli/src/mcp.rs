@@ -1088,6 +1088,29 @@ mod tests {
             .iter()
             .any(|t| t["name"] == "kotone_companion_read_chat"));
         listed[read]["name"] = json!("kotone_companion_read_chat");
+        // 第 4 步 9e-1：本体的工具说明里举的英雄联盟的例子换成通用的（REWORDED_IN_068_9E、UI_OPEN_PAGE_068_9E、UI_OPEN_PARAMS_068_9E、
+        // ON_EVENT_068_9E，桌面端的快照测试同样还原）：最先还原，更早的几层照 9e-1 以前的说明比
+        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_068_9E {
+            let at_tool = at(&listed, &mcp_name(tool));
+            let text = listed[at_tool]["description"].as_str().unwrap().to_string();
+            assert_eq!(text.matches(now).count(), 1, "{tool}");
+            listed[at_tool]["description"] = json!(text.replacen(now, was, 1));
+        }
+        let open_at = at(&listed, "kotone_ui_open");
+        let (now, was) = kotone_core::catalog::host::UI_OPEN_PAGE_068_9E;
+        let page = &mut listed[open_at]["inputSchema"]["properties"]["page"]["description"];
+        assert_eq!(*page, now);
+        *page = json!(was);
+        let (now, was) = kotone_core::catalog::host::UI_OPEN_PARAMS_068_9E;
+        let params = &mut listed[open_at]["inputSchema"]["properties"]["params"]["description"];
+        assert_eq!(*params, now);
+        *params = json!(was);
+        let save_at = at(&listed, "kotone_automation_save");
+        let (now, was) = kotone_core::catalog::host::ON_EVENT_068_9E;
+        let event = &mut listed[save_at]["inputSchema"]["properties"]["on"]["properties"]["event"]
+            ["description"];
+        assert_eq!(*event, now);
+        *event = json!(was);
         // ADR 061 第 2 期：自动化的说明里程序的输出函数改了名（对照表 REWORDED_IN_061，桌面端的快照测试同样还原）
         for (tool, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
             let at_tool = at(&listed, &mcp_name(tool));

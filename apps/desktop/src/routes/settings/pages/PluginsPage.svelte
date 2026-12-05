@@ -21,8 +21,7 @@
   import { openTarget } from "$lib/stores/navigation";
   import { listPlugins, listPluginHost, onPluginHostStatus, pluginDescription, pluginEnabled, pluginName, pluginsStore, restartPluginHost, setPluginEnabled,
     type PluginHostState, type PluginHostStatus, type PluginInfo } from "$lib/plugins";
-  import { PLUGIN_UI } from "$lib/pluginUi";
-  import { isRemote, loadMcpStatus, mcpFileStatus, reloadServers, remoteIcon, remoteOf, remoteTitle, removeServer } from "$lib/mcpServers";
+  import { isRemote, loadMcpStatus, pluginUiOf, mcpFileStatus, reloadServers, remoteIcon, remoteOf, remoteTitle, removeServer } from "$lib/mcpServers";
   import PluginLogo from "$lib/components/plugins/PluginLogo.svelte";
   import AddMcpServerDialog from "$lib/components/plugins/AddMcpServerDialog.svelte";
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
@@ -129,7 +128,7 @@
 
 {#snippet card(plugin: PluginInfo)}
   {@const manifest = plugin.manifest}
-  {@const ui = PLUGIN_UI[manifest.id]}
+  {@const ui = pluginUiOf(plugin)}
   {@const on = pluginEnabled($settingsStore, manifest)}
   {@const name = pluginName(manifest)}
   {@const remote = isRemote(plugin)}

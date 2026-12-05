@@ -4,7 +4,7 @@
 // 玩家），它叫她（ask“帮我跑同传：……”），她派一件后台的事去听、去翻；“翻我说的话”跑默认关的“开始翻我说的话”；“停止”调 interpreter.stop。
 // 页面不直接调听的工具，旧的“替你对她说一句”的 interpreter.page.* 没有了。今天叫她的次数用完了时“开始”单独说（LIMIT_REACHED）；听哪个程序
 // 只能写进程名。浏览器预览里页面由 apps/desktop/vite.config.ts 的
-// mcpAppsDevServer 在 127.0.0.1 的另一个端口上给，工具和她的后台照 plugins/interpreter/ui/mock.ts 模拟。
+// mcpAppsDevServer 在 127.0.0.1 的另一个端口上给，工具和她的后台照 plugins/interpreter/e2e/mock.ts 模拟。
 // 由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
 import { expect, test, type Frame, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";

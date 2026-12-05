@@ -132,7 +132,7 @@ pub const UNSURE: &[(&str, Effect, &str)] = &[
     (
         "input",
         Effect::Game,
-        "往游戏聊天里打字（game_chat.send、lol.shout）：按键算动游戏，但锚点“发到游戏聊天”是对外",
+        "往游戏聊天里打字（game_chat.send、插件替玩家发到游戏聊天的工具，例如一键喊话）：按键算动游戏，但锚点“发到游戏聊天”是对外",
     ),
     (
         "runs-command",

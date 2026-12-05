@@ -7,18 +7,13 @@
 //!   新装的玩家在页面上存的不会被当成老设置。
 //! - 以前的推送开关 `plugins.interpreter.pushes.lines`（“这局的同传”）：推送第 4 步 6c 删了（ADR 071 第 3 期），译文由她用地基的
 //!   输出 `card` 记进聊天里的“这局的同传”卡片（悬浮窗那一行照首页的“怎么显示”）。开关去掉；玩家关过的在“变了什么”里记一笔
-//!   （[`PUSH_OFF_NOTE`]，ADR 072：推送开关关过的记一笔）。去掉以后就没有了，所以只记一次。
+//!   （插件的 `upgrade::PUSH_OFF_NOTES`，ADR 072：推送开关关过的记一笔）。去掉以后就没有了，所以只记一次。
+//!
+//! 第 4 步 9e-1：只属于这个插件的数据（以前的推送 id 和关过时记的那一笔）是插件 crate 给的（`upgrade` 模块），外壳照通用的
+//! 搬法（[`super::old_data`]）。
 
 use kotone_core::settings::Settings;
 use kotone_plugin_interpreter::{upgrade, ID};
-
-/// 以前那条推送的 id（老清单 `[[pushes]]`）。
-const OLD_PUSH: &str = "lines";
-
-/// 玩家关过以前的推送“这局的同传”时记的一笔。
-/// 要属实：她当同传时每一句都用 card 记进聊天里的“这局的同传”卡片（选了弹幕时 `floating = false`，悬浮窗不出那一行、只出弹幕，
-/// 聊天里照样记），没有开关能让聊天里不记。
-pub(crate) const PUSH_OFF_NOTE: &str = "同传以前自己放的“这局的同传”卡片没有了，它的开关也去掉了：聊天里的“这局的同传”卡片现在由她记，同传时一直会记。你以前关过这张卡片，悬浮窗里只想出弹幕的话，在「插件」→「同传」→「设置」把“怎么显示”改成弹幕";
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
@@ -26,20 +21,18 @@ pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    let mut changed = plan.changed;
     let mut notes = plan.notes;
-    if let Some(on) = entry.pushes.remove(OLD_PUSH) {
-        changed = true;
-        if !on {
-            notes.push(PUSH_OFF_NOTE.into());
-        }
-    }
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    notes.extend(pushes.notes);
+    let changed = plan.changed || pushes.changed;
     (changed, notes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 以前那条推送关过时记的一笔（插件 crate 给的，第 4 步 9e-1 从外壳挪过去）。
+    const PUSH_OFF_NOTE: &str = kotone_plugin_interpreter::upgrade::PUSH_OFF_NOTES[0].1;
     use serde_json::{json, Value};
 
     fn settings_with(entry: Value) -> Settings {

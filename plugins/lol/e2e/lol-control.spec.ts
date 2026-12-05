@@ -8,7 +8,7 @@
 // - “存进 lol.control_set”：同样的操作（接受等几秒且夹到 8、搜着加两个、上移、锁定、禁英雄加了又移除），同样的存法；
 // - “插件关着”：页面打不开，设置那一节写插件关着（以前同一句），插件再打开照存着的显示；
 // - 新加：读不到存着的偏好、“读客户端数据”关着（以前在设置那一节里有、没有 e2e），照 8d-2b 的显示规矩。
-// 浏览器预览的英雄列表来自 apps/desktop/src/lib/ipc/lolStatsMock.ts。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
+// 浏览器预览的英雄列表来自 plugins/lol/e2e/lolStatsMock.ts。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
 import { expect, test, type FrameLocator, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";

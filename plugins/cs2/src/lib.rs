@@ -84,8 +84,9 @@ pub const OLD_PAGES: &[(&str, &str)] = &[
 ];
 /// 唯一的数据开关：收 CS2 的数据（`source.status` 报在它上面）。
 pub const SOURCE: &str = "gsi";
-/// 关联的游戏（游戏库的游戏 id；以前老清单的 `games`）。新清单只有 `[activation] on_game` 写游戏，CS2 插件是 `always`（见清单），
-/// 外壳的内置插件表照这个补上（插件信息、自动化页分组、开局 / 退出复位、`ask()` 按局计数）。
+/// 关联的游戏（游戏库的游戏 id；以前老清单的 `games`）。CS2 插件是 `always`（见清单），关联的游戏写在清单的 `games`（第 4 步 9e-1，
+/// 以前由外壳的内置插件表照这个补上），这里和清单一样（测试对着）。9e-1 审查：产品代码里已经没人用它（宿主照清单认），只留给
+/// 插件和外壳的测试对齐游戏 id。
 pub const GAMES: &[&str] = &[engine::GAME];
 
 pub const TOOL_STATE: &str = "cs2.state";

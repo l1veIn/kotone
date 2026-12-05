@@ -8,8 +8,8 @@
   // 高度跟着“这一次来的”那几轮走（从 `anchor` 那一轮到最下面），最高 `maxList`。跟着最新的：`target` 那一轮放进来（比框矮就
   // 贴着最下面，比框高就从它上面开始看）；玩家自己往回翻了就不跟，翻回最下面又跟上，弹出了新的那条再跟上（照 dsh-orb-cordis
   // 的 followBottom，MIT）。
-  // 卡片里的 App 不在 iframe 里滚：最高到列表能放下的高度（FLOATING_CARD_MAX，McpAppFrame 读），再高的底部渐隐、点“在 Kotone
-  // 里看完整的”。滚轮落在卡片上时滚的是这个列表（iframe 自己不能滚，Chromium 把滚轮交给外面）。
+  // 插件的卡片在这里只有一句摘要（ADR 066：悬浮窗里不放 App，`PluginCard`）。以前卡片里的 App 最高到列表能放下的高度
+  // （`FLOATING_CARD_MAX`），第 4 步 8e 以后走不到，9e-1 删了。
   import { setContext, tick } from "svelte";
   import { SquareArrowOutUpRight, X } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
@@ -20,7 +20,6 @@
   import type { Turn } from "../../lib/agentChat/timeline";
   import type { PushRecord } from "../../lib/agent";
   import type { BubbleSnapshot } from "../../lib/bubble";
-  import { FLOATING_CARD_MAX, type FloatingCardMax } from "../../lib/floating";
   import HerLine from "./HerLine.svelte";
   import QuickComposer from "./QuickComposer.svelte";
   import { turnPushId } from "./shape";
@@ -65,10 +64,6 @@
   const PADDING = TOP_PADDING + 8;
   /** 滚到顶一次往前加载几轮（和聊天页一样）。 */
   const PAGE = 20;
-  /** 卡片上面那几行（推送的“英雄联盟 推送”一行、卡片头、上下的留白）：卡片里的 App 最高 = 列表能放下的减掉它们。 */
-  const CARD_CHROME = 64;
-  /** 卡片里的 App 最矮也给这么高（列表很矮时照样能看到一截，渐隐、点开看完整的）。 */
-  const CARD_MIN = 120;
 
   let list = $state<HTMLDivElement>();
   let inner = $state<HTMLDivElement>();
@@ -85,13 +80,6 @@
 
   const start = $derived(Math.max(0, Math.min(from, turns.length) - more));
   const visible = $derived(turns.slice(start));
-  // 卡片里的 App 最高多高（McpAppFrame 读；跟着列表最高能多高走）。卡片截出来的高度一变就重新量列表（resized）：列表的
-  // 高度跟着内容，卡片长高的那一轮里列表也跟着长，不会有一下卡片比列表高（列表到顶时卡片最高正好是列表放得下的）
-  const cardMax: FloatingCardMax = {
-    get max() { return Math.max(CARD_MIN, maxList - composerHeight - PADDING - CARD_CHROME); },
-    resized: () => void relayout(),
-  };
-  setContext(FLOATING_CARD_MAX, cardMax);
 
   $effect.pre(() => {
     if (seenConversation !== undefined && conversationId !== seenConversation) {

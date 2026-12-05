@@ -127,14 +127,14 @@
   // - **不在 iframe 里滚**（2026-11-27 rc.14 试玩：“卡片有最大高度，然后就出现了卡片内部一个滚动，小窗一个滚动，这种滚动
   //   嵌套非常不好，很卡而且吃性能”）：iframe 一直是 App 报的整个高度（`scrolling="no"`，里面没有可滚的），滚轮落在卡片上时
   //   滚的是外面（聊天页、小窗的列表；Chromium 把不能滚的 iframe 的滚轮交给外面）。外面这一块再按地方截：聊天页多高显示多高，
-  //   只留一个防呆上限 INLINE_CAP，超出底部渐隐 +“展开”；悬浮窗的小窗里最高到列表能放下的（FLOATING_CARD_MAX），超出底部
-  //   渐隐 +“在 Kotone 里看完整的”（交给 `onRequestFullscreen`：小窗里是打开 Kotone、定位到这一条）；
+  //   只留一个防呆上限 INLINE_CAP，超出底部渐隐 +“展开”。悬浮窗、游戏里一律不放 App（ADR 066：那里只有卡片的摘要，`PluginCard`），
+  //   第 4 步 8e 以后小窗里放不进 App，以前小窗里截高度（`FLOATING_CARD_MAX`）、“在 Kotone 里看完整的”那一路 9e-1 删了；
   // - 数据变了（推送同一个 key 再推一次，ADR 043 D5）：握手以后把新的结果再推给 App（MCP Apps 的 tool-result 通知可以来
   //   多次，App 照“宿主又推来一个结果”重画），iframe 不重新加载、App 里点到哪还在哪；
   // - 玩家在 App 里点了（第 4 步 4b）：宿主收不到 iframe 里的点击，沙盒代理页替它说一声 `ui/notifications/sandbox-player-click`，
   //   宿主照“玩家在插件页面上点了”记下（notePluginClick，和外壳页面的 `use:pluginClicks` 一样）——网易云的“放”靠它标成玩家开的。
   //   App 和代理页同源、伪造得了，所以只认走插件桥的内置插件（Kotone 自己带的）的，第三方 App 的不认。
-  import { getContext, onMount } from "svelte";
+  import { onMount } from "svelte";
   import { get } from "svelte/store";
   import type { AppBridge, McpUiHostContext } from "@modelcontextprotocol/ext-apps/app-bridge";
   import { openExternal } from "$lib/ipc";
@@ -146,8 +146,7 @@
   import { callAppTool, isKotoneOwnPlugin, mcpToolName, openApp, parseAppLink, pluginInfo, readAppResource, saveAppDownload, toCallToolResult, type AppDownload, type CallToolResult } from "$lib/mcpApps";
   import { notePluginClick, pluginCall } from "$lib/plugins";
   import { companionName } from "$lib/stores/companion";
-  import { FLOATING_CARD_MAX, type FloatingCardMax } from "$lib/floating";
-  import { bridgeOf, FLOATING_PLUGIN_APP, FROM_PAGE } from "$lib/pluginUi";
+  import { bridgeOf, FROM_PAGE } from "$lib/pluginUi";
   import { m } from "$lib/paraglide/messages.js";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
@@ -157,7 +156,7 @@
     uri: string;
     /** 知道是哪个插件的页面时写上（第三方插件的插件页）：两个服务器给了同一个地址时后端不猜。 */
     pluginId?: string | null;
-    /** fullscreen：插件页、右侧栏（宽度占满，高度跟 App 报的走、至少 22rem，外面的页面滚）；inline：聊天卡片（高度跟 App 报的走，不在里面滚；聊天页防呆上限 2000、小窗里到列表放得下的）。 */
+    /** fullscreen：插件页、右侧栏（宽度占满，高度跟 App 报的走、至少 22rem，外面的页面滚）；inline：聊天卡片（高度跟 App 报的走，不在里面滚；聊天页防呆上限 2000）。 */
     displayMode: "inline" | "fullscreen";
     /**
      * 工具结果给页面的数据（structuredContent）：有就在握手后推给 App。null 而 `params` 有东西（她 `ui.open` 带参数打开、
@@ -182,10 +181,6 @@
     eager?: boolean;
   } = $props();
 
-  const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
-  /** 悬浮窗的小窗里卡片最高多高（MiniChat 给）。 */
-  const floatingCap = getContext<FloatingCardMax | undefined>(FLOATING_CARD_MAX);
-
   /** 高度（px）：卡片至少 120，聊天页里超过 INLINE_CAP（防呆）才截；完整页面至少 352（22rem），不设上限。 */
   const INLINE_MIN = 120;
   const INLINE_CAP = 2_000;
@@ -204,26 +199,19 @@
   const inline = $derived(displayMode === "inline");
   /** iframe 的高：App 要多高给多高（里面就没有可滚的）。 */
   const natural = $derived(inline ? Math.max(minHeight ?? INLINE_MIN, height) : Math.max(FULL_MIN, height));
-  /** 外面这一块最高多高：小窗里到列表能放下的，聊天页里防呆上限（展开了不截），完整页面不截。 */
-  const cap = $derived(!inline ? Infinity : maxHeight ? maxHeight : inFloating && floatingCap ? floatingCap.max : expanded ? Infinity : INLINE_CAP);
+  /** 外面这一块最高多高：侧栏底部写明的，聊天页里防呆上限（展开了不截），完整页面不截。 */
+  const cap = $derived(!inline ? Infinity : maxHeight ? maxHeight : expanded ? Infinity : INLINE_CAP);
   const shownHeight = $derived(Math.min(natural, cap));
-  /** App 比能放下的高：底部渐隐，给“展开 / 在 Kotone 里看完整的”。 */
+  /** App 比能放下的高：底部渐隐，给“展开”。 */
   const clipped = $derived(phase === "ready" && natural > cap + 1);
   let plugin = $state("");
 
   $effect(() => {
     if (frameElement) frameElement.style.height = `${natural}px`;
   });
-  // 小窗里：截出来的高度变了，告诉小窗马上重新量列表（不等下一帧的 ResizeObserver，列表和卡片同一轮变）
-  $effect(() => {
-    void shownHeight;
-    if (inFloating) floatingCap?.resized?.();
-  });
-
-  /** 截了一截的卡片：小窗里交给外面（打开 Kotone、定位到这一条），聊天页里原地展开。 */
+  /** 截了一截的卡片：原地展开。 */
   function more() {
-    if (inFloating && onRequestFullscreen) onRequestFullscreen();
-    else expanded = true;
+    expanded = true;
   }
 
   const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null));
@@ -558,7 +546,7 @@
   {#if clipped && !maxHeight}
     <!-- 截了一截：底部渐隐（上面 mask），中间一个按钮 -->
     <Button size="sm" variant="secondary" class="absolute bottom-2 left-1/2 h-7 -translate-x-1/2 rounded-full px-3 text-xs shadow-sm"
-      data-testid="mcp-app-more" onclick={more}>{inFloating && onRequestFullscreen ? m.chat_plugin_card_full() : m.chat_plugin_card_expand()}</Button>
+      data-testid="mcp-app-more" onclick={more}>{m.chat_plugin_card_expand()}</Button>
   {/if}
 </div>
 
@@ -577,7 +565,7 @@
 </Dialog.Root>
 
 <style>
-  /* 截了一截的卡片：底部渐隐（mask 不看底色，聊天页和小窗里都一样） */
+  /* 截了一截的卡片：底部渐隐（mask 不看底色） */
   .clipped {
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
     mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);

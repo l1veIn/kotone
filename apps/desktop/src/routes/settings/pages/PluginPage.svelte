@@ -23,18 +23,18 @@
   // 打开那一页（插件关着时写一句关着，存着的照旧在；0.2.0 只认内置插件，第三方写了 validate 提醒、这里不显示）。清单声明了热键
   // （`[[resources]] kind = "hotkey"`，例如英雄联盟的一键喊话）的：再下面一节“热键”，每个一行：现在绑的键和“去「设置 → 热键」改”，
   // 没绑的是一句怎么绑和“去绑键”（热键只在热键页改，glossary「热键」；8e 审查）。
-  // App 的位置是通用的：现在放内置插件的页面（plugins/<id>/ui，登记在 lib/pluginUi.ts）；以后的第三方插件
-  // （别的仓库的 MCP App）在这里用沙盒 iframe 显示它的 `ui://` 资源，宿主不给它套样式。
+  // App 的位置是通用的：放什么照插件列表定（$lib/mcpServers 的 `pluginUiOf`：走插件桥的内置插件放清单里的页面，第三方插件放它的
+  // MCP App 或工具列表），用沙盒 iframe 显示插件的 `ui://` 资源，宿主不给它套样式。
   import { onMount, untrack } from "svelte";
   import { ArrowRight, ChevronLeft, Info, Settings2, ShieldAlert } from "@lucide/svelte";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { openTarget } from "$lib/stores/navigation";
   import { hasRiskNotes, listPlugins, pluginClicks, pluginEnabled, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
-  import { bridgeOf, PLUGIN_UI } from "$lib/pluginUi";
+  import { bridgeOf } from "$lib/pluginUi";
   import { hotkeyLabel } from "$lib/hotkeyCombo";
   import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
   import { Button } from "$lib/components/ui/button";
-  import { isRemote } from "$lib/mcpServers";
+  import { isRemote, pluginUiOf } from "$lib/mcpServers";
   import PluginRiskDialog from "$lib/components/plugins/PluginRiskDialog.svelte";
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
@@ -48,7 +48,7 @@
 
   let { id, open = null }: { id: string; open?: { params: Record<string, unknown>; n: number } | null } = $props();
   const plugin = $derived($pluginsStore.find((p) => p.manifest.id === id));
-  const ui = $derived(PLUGIN_UI[id]);
+  const ui = $derived(pluginUiOf(plugin));
   const Page = $derived(ui?.page);
   const Settings = $derived(ui?.settings);
   const Icon = $derived(ui?.icon);

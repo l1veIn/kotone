@@ -5,7 +5,7 @@
 //   （名字、说明、图标，后端已剥掉看不见的字符）、它的 MCP App 页面、一页工具列表；
 // - 加服务器：粘贴配置或从 Claude Desktop / VS Code 导入 → 候选 → 信任提示 → `mcp_server_add`；
 // - 卡片和插件页：开关照旧是设置 `plugins.<id>.enabled`；点卡片进它的 MCP App（有 `ui://` 页面的）或一页工具列表，
-//   顶栏的“设置”里是连接、Key、信任、删除（[`REMOTE_UI`] 登记进 `PLUGIN_UI`，和内置插件同一个容器）；
+//   顶栏的“设置”里是连接、Key、信任、删除（[`REMOTE_UI`]，[`pluginUiOf`] 照插件列表给，和内置插件同一个容器）；
 // - 确认卡片：第三方工具多一个“总是允许这个工具”（权限里这个工具一条“允许”）或“信任这个插件”（它说只读的工具不再问）；
 // - 清单（ADR 065 第 5 期“三种第三方”）：`remote.kotoneManifest` 是生效的清单、从哪来、问题；0.2 清单的完整走桥，0.1 清单的
 //   只给工具、`needsUpgrade` 时插件页写“这个插件要升级到新标准”，没有清单的只给工具；`risk` 和第三方插件本身的风险一起进它的
@@ -17,12 +17,12 @@
 // 浏览器预览（dev:web、Playwright）用 ipc/mcpServersMock。
 import { invoke } from "@tauri-apps/api/core";
 import type { Component } from "svelte";
-import { writable, type Readable } from "svelte/store";
+import { get, writable, type Readable } from "svelte/store";
 import { Blocks } from "@lucide/svelte";
 import { isTauri, updateSettings } from "./ipc";
 import * as mock from "./ipc/mcpServersMock";
 import { listPlugins, pluginsStore, type PluginInfo, type PluginVisibility } from "./plugins";
-import { PLUGIN_UI, bridgeOf, type PluginPageProps } from "./pluginUi";
+import { bridgeOf, type PluginPageProps, type PluginUi } from "./pluginUi";
 import { settingsStore } from "./stores/ui";
 import RemotePluginPage from "./components/plugins/RemotePluginPage.svelte";
 import RemotePluginSettings from "./components/plugins/RemotePluginSettings.svelte";
@@ -368,35 +368,28 @@ async function refresh(): Promise<void> {
 }
 
 /** 第三方插件在插件页（同一个容器，`PluginPage.svelte`）里的样子：App 或工具列表；顶栏的“设置”是连接、Key、信任、删除。 */
-export const REMOTE_UI = {
+export const REMOTE_UI: PluginUi = {
   icon: Blocks as unknown as Component,
   page: RemotePluginPage as unknown as Component<PluginPageProps>,
   settings: RemotePluginSettings as unknown as Component<PluginPageProps>,
 };
 
 /** 走插件桥的内置插件（游戏库，ADR 069 第 4 期）在「插件」里点开：放它清单里的页面（MCP App）。 */
-export const BRIDGE_UI = {
+export const BRIDGE_UI: PluginUi = {
   icon: Blocks as unknown as Component,
   page: BridgePluginPage as unknown as Component<PluginPageProps>,
 };
 
-/** 第三方插件登记进 `PLUGIN_UI`（内置的编译时登记，第三方的读到清单时登记；删掉的拿掉）。走插件桥、清单里有页面的内置插件
- * （`bridge.pages`）也这样登记（它们的界面不编进宿主）。编译时登记了、却只剩旧卡片和旧工具名的（第 4 步 6b 同传：没有 `page`），
- * 补上走桥插件的图标和页面，旧卡片照旧。 */
-function register(list: PluginInfo[]): void {
-  const bridged = (p: PluginInfo) => !isRemote(p) && (bridgeOf(p)?.pages.length ?? 0) > 0;
-  for (const [id, ui] of Object.entries(PLUGIN_UI)) {
-    if (ui === REMOTE_UI && !list.some((p) => p.manifest.id === id && isRemote(p))) delete PLUGIN_UI[id];
-    if (ui === BRIDGE_UI && !list.some((p) => p.manifest.id === id && bridged(p))) delete PLUGIN_UI[id];
-  }
-  for (const plugin of list) {
-    const own = PLUGIN_UI[plugin.manifest.id];
-    if (isRemote(plugin) && !own) PLUGIN_UI[plugin.manifest.id] = REMOTE_UI;
-    else if (bridged(plugin) && !own) PLUGIN_UI[plugin.manifest.id] = BRIDGE_UI;
-    else if (bridged(plugin) && own && !own.page) {
-      own.icon ??= BRIDGE_UI.icon;
-      own.page = BRIDGE_UI.page;
-    }
-  }
+/** 插件页（同一个容器）里这个插件的样子：宿主只认插件列表里的（ADR 066），不按插件 id 写特例。第三方插件是 App 或工具列表
+ * （[`REMOTE_UI`]）；走插件桥、清单里有页面的内置插件（`bridge.pages`）放它清单里的页面（[`BRIDGE_UI`]）；别的没有（插件卡片
+ * 点不开）。第 4 步 9e-1 以前是一张按插件 id 登记的表 `PLUGIN_UI`（编译时是空的，读到插件列表时照同样的规矩登记），收掉了。 */
+export function pluginUiOf(plugin: PluginInfo | null | undefined): PluginUi | null {
+  if (!plugin) return null;
+  if (isRemote(plugin)) return REMOTE_UI;
+  return (bridgeOf(plugin)?.pages.length ?? 0) > 0 ? BRIDGE_UI : null;
 }
-pluginsStore.subscribe(register);
+
+/** [`pluginUiOf`]，照插件 id 在插件列表里找（列表里没有的是 null）。 */
+export function pluginUiFor(id: string, plugins: PluginInfo[] = get(pluginsStore)): PluginUi | null {
+  return pluginUiOf((plugins ?? []).find((p) => p.manifest.id === id));
+}

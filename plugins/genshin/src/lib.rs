@@ -69,9 +69,9 @@ pub const OLD_PAGES: &[(&str, &str)] = &[
 ];
 /// 唯一的数据开关（风险说明在它上面，ADR 043 D8）。
 pub const SOURCE: &str = "bettergi";
-/// 关联的游戏（游戏库的游戏 id；以前老清单的 `games`）。新清单只有 `[activation] on_game` 写游戏，原神插件是 `always`
-/// （原神关着时也要能启动 BetterGI、收跑完的通知），外壳的内置插件表照这个补上（插件信息、自动化页分组、开局 / 退出复位、
-/// `ask()` 按局计数）。
+/// 关联的游戏（游戏库的游戏 id；以前老清单的 `games`）。原神插件是 `always`（原神关着时也要能启动 BetterGI、收跑完的通知），
+/// 关联的游戏写在清单的 `games`（第 4 步 9e-1，以前由外壳的内置插件表照这个补上），这里和清单一样（测试对着）。9e-1 审查：
+/// 产品代码里已经没人用它（宿主照清单认），只留给插件和外壳的测试对齐游戏 id。
 pub const GAMES: &[&str] = &[runs::GAME];
 
 pub const TOOL_LIST: &str = "genshin.list";

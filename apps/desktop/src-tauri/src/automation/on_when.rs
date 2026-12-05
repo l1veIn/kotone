@@ -353,8 +353,8 @@ pub(crate) fn take_ask(automation: &str, namespace: &str) -> Result<(), String> 
     shared.take_ask_at(automation, namespace, now)
 }
 
-/// 内置插件（都走插件桥，ADR 068 收尾删了老表）清单里的 `games`：走插件桥的照内置表合成（[`crate::plugins::host::builtin::Builtin::games`]，
-/// 加上 `[activation] on_game`）。
+/// 内置插件（都走插件桥，ADR 068 收尾删了老表）清单里的 `games`（[`kotone_plugin::Manifest::all_games`]：`[activation] on_game`
+/// 加上第 4 步 9e-1 起清单的可选 `games`）。
 pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
     crate::plugins::plugins::builtins()
         .map(|plugin| {
@@ -364,7 +364,8 @@ pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// 现在装着的插件各管哪些游戏：内置插件（[`builtin_game_plugins`]）、第三方插件清单的 `games`，插件桥的 `[activation] on_game`。
+/// 现在装着的插件各管哪些游戏：内置插件（[`builtin_game_plugins`]）、第三方插件清单的 `games`，插件桥上的插件清单的
+/// `[activation] on_game` 加上 `games`。
 /// （5a 审查以前第一项只看老表：原神搬上桥以后不再“管原神”，原神退出不复位它的状态表、`ask()` 不按局算。）
 fn game_plugins() -> GamePlugins {
     let mut plugins = builtin_game_plugins();
@@ -373,9 +374,11 @@ fn game_plugins() -> GamePlugins {
     }
     if let Some(host) = crate::plugins::host::host() {
         for id in host.ids() {
-            if let Some(kotone_plugin::manifest::Start::OnGame(games)) =
-                host.manifest(&id).and_then(|m| m.start())
-            {
+            let games = host
+                .manifest(&id)
+                .map(|m| m.all_games())
+                .unwrap_or_default();
+            if !games.is_empty() {
                 plugins.push((id, games));
             }
         }

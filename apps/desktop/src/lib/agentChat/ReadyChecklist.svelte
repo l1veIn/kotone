@@ -1,9 +1,11 @@
 <script lang="ts">
   /*
-   * 聊天页最上面的“准备好了吗”（ADR 051）：英雄联盟玩家从装好到打完一局要的几样，一行一样，✓ 或 ✗；
+   * 聊天页最上面的“准备好了吗”（ADR 051）：玩家从装好到打完一局要的几样，一行一样，✓ 或 ✗；
    * 每个 ✗ 一个按钮，当场改好或跳到改它的地方。全都 ✓ 就不显示。
    * 还没有能用的 API 连接时聊天页是 Key 卡片（那就是第一步），这一块只在她能回答以后出现（由聊天页决定）。
    * 状态都用现成的：API 连接清单、设置、`companion_status`（文字识别）、`get_elevation_status`、插件开关。
+   * 插件那几行照插件桥给的 `bridge.ready`（第 4 步 9e-1：哪个插件要一行、看哪个数据开关由插件给，界面不认插件 id；现在是英雄联盟的
+   * 读客户端）。
    */
   import { onMount, untrack } from "svelte";
   import { Check, X } from "@lucide/svelte";
@@ -19,6 +21,7 @@
   import { hotkeyLabel, normalizeHotkeyCombo } from "../hotkeyCombo";
   import { firstConflictName } from "../hotkeyNames";
   import { pluginEnabled, pluginName, pluginsStore, setPluginEnabled, setPluginSource, sourceEnabled, sourceName } from "../plugins";
+  import { bridgeOf } from "../pluginUi";
   import { openTarget } from "../stores/navigation";
   import { errText, settingsStore, toast } from "../stores/ui";
 
@@ -82,7 +85,11 @@
       toast(false, m.chat_ready_fix_failed({ error: errText(error) }));
     } finally { busy = null; }
   }
-  const lol = $derived($pluginsStore.find((p) => p.manifest.id === "lol") ?? null);
+  /** 要在这里占一行的插件（`bridge.ready`）和它要开着的数据开关。 */
+  const readyPlugins = $derived($pluginsStore.flatMap((p) => {
+    const source = bridgeOf(p)?.ready?.source;
+    return source ? [{ plugin: p, source }] : [];
+  }));
 
   async function fix(id: string, run: () => unknown) {
     if (busy) return;
@@ -128,21 +135,22 @@
           },
         });
     }
-    if (lol) {
-      const plugin = pluginName(lol.manifest);
-      const client = lol.manifest.sources.find((s) => s.id === "client");
-      const on = pluginEnabled(settings, lol.manifest);
-      const clientOn = !client || sourceEnabled(settings, lol.manifest, "client");
-      list.push(on && clientOn
-        ? { id: "lol", ok: true, text: m.chat_ready_plugin_ok({ plugin }) }
+    for (const { plugin: info, source: sourceId } of readyPlugins) {
+      const id = info.manifest.id;
+      const plugin = pluginName(info.manifest);
+      const source = info.manifest.sources.find((s) => s.id === sourceId);
+      const on = pluginEnabled(settings, info.manifest);
+      const sourceOn = !source || sourceEnabled(settings, info.manifest, sourceId);
+      list.push(on && sourceOn
+        ? { id, ok: true, text: m.chat_ready_plugin_ok({ plugin }) }
         : {
-          id: "lol", ok: false,
-          text: !on ? m.chat_ready_plugin_off({ plugin }) : m.chat_ready_source_off({ plugin, source: sourceName(lol.manifest, client!) }),
+          id, ok: false,
+          text: !on ? m.chat_ready_plugin_off({ plugin }) : m.chat_ready_source_off({ plugin, source: sourceName(info.manifest, source!) }),
           fix: {
             label: m.chat_ready_plugin_fix(),
             run: async () => {
-              if (!on) await setPluginEnabled("lol", true);
-              if (client && !sourceEnabled($settingsStore, lol.manifest, "client")) await setPluginSource("lol", "client", true);
+              if (!on) await setPluginEnabled(id, true);
+              if (source && !sourceEnabled($settingsStore, info.manifest, sourceId)) await setPluginSource(id, sourceId, true);
             },
           },
         });

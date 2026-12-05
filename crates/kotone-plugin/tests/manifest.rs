@@ -722,6 +722,30 @@ fn resources_rejections() {
     unreadable(&with(&format!("{region}rect = [0.8, 0.7, 1.0]\n")), "rect");
 }
 
+/// 第 4 步 9e-1：可选的 `games`（关联的游戏，和启动时机分开写；只加不减）。游戏 id 的规矩和 `on_game` 一样；关联的游戏是
+/// `on_game` 加上 `games`（去掉重复、照写的顺序）；不写的插件照旧（一直开着、按需启动的不挂在哪个游戏上）。
+#[test]
+fn games_are_optional_and_add_to_on_game() {
+    let manifest = parse(&with("games = [\"farmsim\"]\nactivation = \"always\"\n"));
+    assert!(manifest.validate(&Rules::default()).is_empty());
+    assert_eq!(manifest.games, ["farmsim"]);
+    assert_eq!(manifest.all_games(), ["farmsim"]);
+    let both = parse(&with(
+        "games = [\"farmsim\", \"fishing\"]\nactivation = { on_game = [\"fishing\", \"mining\"] }\n",
+    ));
+    assert!(both.validate(&Rules::default()).is_empty());
+    assert_eq!(both.all_games(), ["fishing", "mining", "farmsim"]);
+    let none = parse(&with("activation = \"always\"\n"));
+    assert!(none.games.is_empty() && none.all_games().is_empty());
+    assert!(!none.to_json().contains("games"), "不写就不写出去");
+    rejects(&with("games = [\"Farm Sim\"]\n"), "games");
+    let twice = parse(&with("games = [\"farmsim\", \"farmsim\"]\n"));
+    assert!(twice
+        .validate(&Rules::default())
+        .iter()
+        .any(|p| p.severity == Severity::Warning && p.at == "games"));
+}
+
 #[test]
 fn activation_rejections() {
     for ok in [

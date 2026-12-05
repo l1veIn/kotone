@@ -224,10 +224,7 @@ pub(crate) fn bridge_events(settings: &Settings) -> EventCatalog {
                 continue;
             }
             entry.off = crate::plugins::host::event_off(&manifest, on, settings, &entry.spec.needs);
-            // 和宿主那份一样（[`crate::plugins::host::catalog_entries_in`]）：英雄联盟的事件挂在 lol 上
-            if entry.games.is_empty() && b.events_in_games {
-                entry.games = b.games.iter().map(|g| g.to_string()).collect();
-            }
+            // 挂在哪些游戏上和宿主那份一样（[`crate::plugins::host::catalog_entries_in`]）：照清单（`on_game` 加上 `games`）
             let _ = catalog.add(entry);
         }
     }

@@ -8,47 +8,22 @@
 //!   以前的备份。旧文件不删；新的已经有了不覆盖。
 //! - 以前的五个推送开关 `plugins.cs2.pushes.*`：推送删了，成了自带的自动化（默认开）。玩家关过的在“变了什么”里记一笔
 //!   （[`PUSH_OFF_NOTES`]），开关本身不搬（自动化的实例这时还没记下来；和 5a 原神一样）。
+//! - 第 4 步 9e-1：只属于 CS2 的数据（推送 id 和那几笔、要照搬的文件夹）是插件 crate 给的（`upgrade::PUSH_OFF_NOTES`、
+//!   `upgrade::CARRIED`），外壳照通用的搬法（[`super::old_data`]）。
 
 use std::path::{Path, PathBuf};
 
 use kotone_core::settings::Settings;
 use kotone_plugin_cs2::{upgrade, ID};
 
-/// 以前的推送（老清单 `[[pushes]]` 的 id）→ 关过时记的一笔。
-pub(crate) const PUSH_OFF_NOTES: &[(&str, &str)] = &[
-    (
-        "bomb",
-        "CS2 的“下包倒数”卡片现在是自带的自动化“下包倒数”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "bomb-ten",
-        "CS2 的“炸弹还剩 10 秒”现在是自带的自动化“下包倒数”里的提醒（默认开）：你以前关过它，不想听的话在「自动化」页把“下包倒数”的“还剩几秒时提醒”调成 0",
-    ),
-    (
-        "match-point",
-        "CS2 的“赛点”现在是自带的自动化“赛点”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "halftime",
-        "CS2 的“半场”现在是自带的自动化“半场”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "match-end",
-        "CS2 的“比赛结束”卡片现在是自带的自动化“比赛结束”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
-    ),
-];
-
-/// 老插件目录里照搬进数据目录的文件夹。
-const CARRIED: &[&str] = &["backups"];
-
 /// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
 pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join("plugins").join(ID).join("data")
+    super::old_data::data_dir(home, ID)
 }
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
-    carry_files(home);
+    super::old_data::carry_files(home, ID, upgrade::CARRIED);
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
@@ -56,17 +31,10 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
     if let Some(gsi) = &plan.gsi {
         write_gsi(home, gsi);
     }
-    let mut changed = plan.changed;
     let mut notes = plan.notes;
-    for (push, note) in PUSH_OFF_NOTES {
-        if let Some(on) = entry.pushes.remove(*push) {
-            changed = true;
-            if !on {
-                notes.push((*note).into());
-            }
-        }
-    }
-    (changed, notes)
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    notes.extend(pushes.notes);
+    (plan.changed || pushes.changed, notes)
 }
 
 /// 以前设置里的端口和令牌写进数据目录（那里已经有了不覆盖）。
@@ -85,39 +53,10 @@ fn write_gsi(home: &Path, gsi: &serde_json::Value) {
     }
 }
 
-/// 老插件目录里的备份照搬进插件的数据目录（见模块说明）。没有的跳过；新的已经有了不覆盖。
-fn carry_files(home: &Path) {
-    let old = home.join("plugins").join(ID);
-    let new = data_dir(home);
-    for name in CARRIED {
-        let from = old.join(name);
-        let to = new.join(name);
-        if !from.is_dir() || to.exists() {
-            continue;
-        }
-        if let Err(error) = copy_dir(&from, &to) {
-            kotone_core::log::log(&format!(
-                "升级（ADR 072）：CS2 插件以前的 {name} 没搬过去：{error}"
-            ));
-        }
-    }
-}
-
-/// 复制一个文件夹里的文件（备份只有一层）。
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kotone_plugin_cs2::upgrade::PUSH_OFF_NOTES;
     use serde_json::{json, Value};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";

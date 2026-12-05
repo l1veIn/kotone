@@ -17,7 +17,8 @@ import { get, writable } from "svelte/store";
 import { isTauri } from "../ipc";
 import { m } from "../paraglide/messages.js";
 import { pluginsStore, pluginText } from "../plugins";
-import { PLUGIN_UI, bridgeAppTitle, bridgeOf, isBridgeAppUri, isKotoneView, movedPage, pluginOfUri, settingsUri, viewOf } from "../pluginUi";
+import { pluginUiFor } from "../mcpServers";
+import { bridgeAppTitle, bridgeOf, isBridgeAppUri, isKotoneView, movedPage, pluginOfUri, settingsUri, viewOf } from "../pluginUi";
 import { companionName } from "./companion";
 import { openTarget } from "./navigation";
 import { openPluginPage, pluginPageStack, pushPluginPage } from "./pluginPages";
@@ -91,12 +92,12 @@ const CHARACTER_LABELS: Record<string, () => string> = {
 const PLUGIN_SETTINGS = "plugin-settings:";
 
 /** 这个地址是不是一个插件的设置（App 里“去设置”的链接；她 `ui.open`、热键打开以前的设置页，8d-2b 审查）：是的话回插件 id。
- *  还在静态表里画设置的、走插件桥的内置插件才算（和 PluginView 里 App 的“去设置”一样）。 */
+ *  插件页有设置（第三方插件）的、走插件桥的内置插件才算（和 PluginView 里 App 的“去设置”一样）。 */
 export function pluginSettingsOf(uri: string, plugin?: string | null): string | null {
   const id = pluginOfUri(uri) ?? plugin ?? null;
   if (!id || uri !== settingsUri(id)) return null;
   const bridged = get(pluginsStore)?.some((p) => p.manifest.id === id && bridgeOf(p));
-  return PLUGIN_UI[id]?.settings || bridged ? id : null;
+  return pluginUiFor(id)?.settings || bridged ? id : null;
 }
 
 /** 设置的一页叫什么（“设置 · 模型”；原来在设置、现在在角色页的是“{她的名字} · 唤醒”；插件的设置是“英雄联盟 · 设置”）：热键的

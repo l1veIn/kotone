@@ -2,10 +2,12 @@
  * dev:web 和 e2e 用的英雄联盟“网上的统计”示例数据（ADR 038 第 3 步）：英雄页（峡谷 / 海斗）、强度榜、选英雄卡片。
  * 形状照后端 plugins/lol/src/stats_tools.rs 和 pushes/champ_select.rs。数字是编的（看上去合理就行），不是真实统计。
  */
+// 第 4 步 9e-1 审查：从 apps/desktop/src/lib/ipc/ 挪进英雄联盟插件的 e2e/（游戏的东西不进 apps/desktop/）；浏览器预览的插件后端
+// apps/desktop/src/lib/ipc/pluginsMock.ts 和这里的 mock.ts 照 `$plugins/lol/e2e/…` 引，测试在页面里用 `/@id/$plugins/lol/e2e/…` 引。
 // 类型用插件 App 自己的（plugins/lol/app/src/types.ts；第 4 步 8e 删了外壳那份 plugins/lol/ui/types.ts）
 import type {
   ChampionMayhem, ChampionRift, Champion as StatChampion, Named, RiftRow as TierRow, SourceChoice, TierData,
-} from "$plugins/lol/app/src/types";
+} from "../app/src/types";
 
 type TierRift = Extract<TierData, { mode: "rift" }>;
 type TierMayhem = Extract<TierData, { mode: "mayhem" }>;

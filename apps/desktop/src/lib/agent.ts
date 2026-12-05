@@ -5,8 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauri } from "./ipc";
 import { m } from "./paraglide/messages.js";
-import { sampleMatch } from "./ipc/lolMock";
-import { findSampleChampion, sampleChampionRift, sampleTierRift } from "./ipc/lolStatsMock";
+import { PREVIEW_PLUGIN_USAGE, previewPluginMessages } from "./ipc/pluginsMock";
 
 export interface ToolCall { id: string; name: string; arguments: string }
 /** 插件工具结果里给界面的那份（照 MCP Apps：structuredContent + 页面地址）。 */
@@ -241,24 +240,8 @@ const previewConversation: Conversation = {
     { role: "assistant", text: "交给我，写好了告诉你。", atMs: t0 + 125_500 },
     { role: "user", text: '<agent-report name="potion" label="写喝药脚本" status="done">已保存为自动化《自动喝药》。</agent-report>', source: "agent-report", atMs: t0 + 190_000 },
     { role: "assistant", text: "喝药脚本写好了，保存成了《自动喝药》，要现在打开吗？", atMs: t0 + 191_000 },
-    // 插件工具带页面的结果（ADR 038）：聊天里出一张卡片，点开在右侧栏
-    { role: "user", text: "查一下这把的战绩，对面谁是突破口", source: "chat", atMs: t0 + 240_000 },
-    { role: "assistant", text: "", atMs: t0 + 241_000, toolCalls: [{ id: "call-3", name: "lol.scout", arguments: "{}" }] },
-    { role: "tool", callId: "call-3", name: "lol.scout", content: '{"status":"ok","text":"每人最近 20 局……对面：- 疾风剑豪 亚索 · 近 20 局 6 胜 14 负 · 6 连败……隐藏了身份（客户端不给名字和战绩，不查）：我方 2 人"}', isError: false, untrusted: true, atMs: t0 + 242_000,
-      display: { structuredContent: sampleMatch(), ui: { uri: "ui://lol/cards/match" } } },
-    { role: "assistant", text: "对面亚索最近 20 局只赢 6 局，刚 6 连败，可以多找他。", atMs: t0 + 244_000 },
-    // 网上的统计（ADR 038 第 3 步）：英雄卡片
-    { role: "user", text: "亚索克制谁", source: "chat", atMs: t0 + 260_000 },
-    { role: "assistant", text: "", atMs: t0 + 261_000, toolCalls: [{ id: "call-4", name: "lol.champion", arguments: '{"champion":"亚索"}' }] },
-    { role: "tool", callId: "call-4", name: "lol.champion", content: '{"status":"ok","text":"亚索 上路（16.23 版本，国服全段位）：T1……"}', isError: false, untrusted: true, atMs: t0 + 262_000,
-      display: { structuredContent: sampleChampionRift(findSampleChampion("亚索")!), ui: { uri: "ui://lol/cards/champion" } } },
-    { role: "assistant", text: "掌盟的数据：亚索上路怕贾克斯、雷克顿、孙悟空，对斯莫德、斯维因好打。", atMs: t0 + 264_000 },
-    // 强度榜是插件的 MCP App（ADR 039 D5）：卡片里是同一个 App（inline）
-    { role: "user", text: "现在上单什么强", source: "chat", atMs: t0 + 280_000 },
-    { role: "assistant", text: "", atMs: t0 + 281_000, toolCalls: [{ id: "call-5", name: "lol.tier", arguments: '{"lane":"上"}' }] },
-    { role: "tool", callId: "call-5", name: "lol.tier", content: '{"status":"ok","text":"上路：……"}', isError: false, untrusted: true, atMs: t0 + 282_000,
-      display: { structuredContent: sampleTierRift("TOP"), ui: { uri: "ui://lol/cards/tier", params: { lane: "上" } } } },
-    { role: "assistant", text: "掌盟的数据：上路的强度榜在这里。", atMs: t0 + 284_000 },
+    // 插件工具带页面的结果（ADR 038）：聊天里出插件的卡片（第 4 步 9e-1 起示例在各插件的 e2e/mock.ts，本体不写游戏 id）
+    ...previewPluginMessages(t0),
   ],
   subagents: [{
     name: "potion", label: "写喝药脚本", conversationId: "c-preview-potion", status: "done",
@@ -410,7 +393,7 @@ const previewAgentListeners = new Set<(conversationId: string, event: AgentEvent
 
 /**
  * 浏览器预览：往现在的对话里放一条消息，像后端发 `appended` 一样通知聊天页。给预览假后端模拟“自动化 `ask()` 交给她”那一条系统消息
- * （第 4 步 6b：同传首页的“开始”跑自带的自动化，plugins/interpreter/ui/mock.ts）。桌面端不用。
+ * （第 4 步 6b：同传首页的“开始”跑自带的自动化，plugins/interpreter/e2e/mock.ts）。桌面端不用。
  */
 export function previewAppend(message: AgentMessage): void {
   if (isTauri) return;
@@ -739,7 +722,7 @@ export async function usageSummary(): Promise<UsageSummary> {
     byModel: [{ model: "deepseek/deepseek-flash", totals: today }],
     bySource: [
       { group: { kind: "companion" }, totals: today, items: [{ source: { kind: "companion", background: false }, totals: today }] },
-      { group: { kind: "plugin", id: "lol" }, totals: today, items: [{ source: { kind: "plugin", id: "lol" }, totals: today }] },
+      ...PREVIEW_PLUGIN_USAGE.map((source) => ({ group: source, totals: today, items: [{ source, totals: today }] })),
     ],
     days: [3, 2, 1, 0].map((ago) => {
       const day = new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);

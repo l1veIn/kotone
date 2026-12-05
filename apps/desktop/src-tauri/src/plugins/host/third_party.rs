@@ -717,6 +717,8 @@ pub fn offers(
                 plugin: m.id.clone(),
                 name: m.name.clone(),
                 overview: overview(&m.id),
+                // 第三方插件的工具归“应用”（`kotone_agent::catalog::group_of`）
+                group: None,
                 tools: p
                     .tools()
                     .into_iter()
@@ -1397,6 +1399,7 @@ mod tests {
             plugin: "srv".into(),
             name: "srv".into(),
             overview: overview("srv"),
+            group: None,
             tools: vec![
                 tool_spec("srv", &info("add", false), trusted),
                 tool_spec("srv", &info("get", true), trusted),

@@ -2,10 +2,12 @@
  * dev:web 和 e2e 用的英雄联盟示例数据（ADR 038 第 2 步）：这局、某人的战绩、一局的详情，形状照后端
  * plugins/lol/src/pages.rs。玩家名都是编的（玩家甲#1001……），不是真人。
  */
+// 第 4 步 9e-1 审查：从 apps/desktop/src/lib/ipc/ 挪进英雄联盟插件的 e2e/（游戏的东西不进 apps/desktop/）；浏览器预览的插件后端
+// apps/desktop/src/lib/ipc/pluginsMock.ts 和这里的 mock.ts 照 `$plugins/lol/e2e/…` 引，测试在页面里用 `/@id/$plugins/lol/e2e/…` 引。
 // 类型用插件 App 自己的（plugins/lol/app/src/types.ts；第 4 步 8e 删了外壳那份 plugins/lol/ui/types.ts）
 import type {
   Augment, Champion, GameData, HistoryPage, Item, MatchData, MatchPlayer, PlayerData, PlayerGame, Summary,
-} from "$plugins/lol/app/src/types";
+} from "../app/src/types";
 
 // i18n-ignore-start：整个文件是浏览器预览的示例数据（真实应用里来自英雄联盟客户端），不是界面文字
 const CHAMPIONS: Champion[] = [

@@ -385,6 +385,13 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
     // 设置（宿主照清单画的表单、数据开关）：页面链过去
     assert!(app.contains("ui://kotone/cs2/settings"));
     assert_eq!(cs2::GAMES, ["cs2"]);
+    // 第 4 步 9e-1：清单的 `games` 和它一样（外壳照清单认）
+    assert_eq!(
+        kotone_plugin::Manifest::from_toml(cs2::MANIFEST)
+            .unwrap()
+            .all_games(),
+        cs2::GAMES
+    );
 }
 
 /// 她调 `cs2.state` 的结果在打的时候用“这一局”的卡片显示（以前 `with_page` 只在打的时候带页面）：清单的 `result_card`（第 4 步 7b

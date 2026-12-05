@@ -810,6 +810,7 @@ fn program_catalog(saved: &[Automation]) -> Catalog {
         name: plugin.into(),
         overview: String::new(),
         tools,
+        group: None,
     };
     let offers = [
         offer(
@@ -1818,6 +1819,7 @@ fn game_voice_offer(overview: String) -> kotone_core::catalog::tool::Offer {
     kotone_core::catalog::tool::Offer {
         plugin: "game-voice".into(),
         name: "游戏语音".into(),
+        group: None,
         overview,
         tools: vec![
             ToolSpec::new("game-voice.status", "状态", schema.clone()).instant(),
@@ -2355,6 +2357,8 @@ async fn plugin_tools_come_from_the_plugin_offer() {
         name: "英雄联盟".into(),
         overview: "英雄联盟里查这局玩家的战绩".into(),
         tools: vec![scout, slow, page_only],
+        // 插件给的分组（第 4 步 9e-1：外壳的内置插件表给英雄联盟的是“游戏”，以前本体按插件 id 认）
+        group: Some("game"),
     };
     let catalog = Catalog::build(&specs, &[], &[offer]);
     let scout = catalog.get("lol.scout").unwrap();
@@ -2414,6 +2418,7 @@ async fn plugin_tool_calls_give_her_only_the_content() {
         plugin: "lol".into(),
         name: "英雄联盟".into(),
         overview: String::new(),
+        group: None,
         tools: vec![ToolSpec::new(
             "lol.scout",
             "查战绩",
@@ -2711,6 +2716,7 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
             plugin: "lol".into(),
             name: "英雄联盟".into(),
             overview: String::new(),
+            group: None,
             tools: vec![
                 ToolSpec::new("lol.scout", "查战绩", json!({"type": "object"})).instant(),
                 ToolSpec::new("lol.tier", "强度榜", json!({"type": "object"})),
@@ -2851,6 +2857,7 @@ fn slow_port(voice: bool) -> (KotonePort<FakeBuiltin, FakeAsker>, FakeBuiltin) {
         plugin: "slow".into(),
         name: "慢".into(),
         overview: String::new(),
+        group: None,
         tools: vec![
             ToolSpec::new("slow.5", "睡 5 秒", json!({"type": "object"}))
                 .instant()
@@ -3278,4 +3285,30 @@ fn plugin_skills_reach_her_as_name_and_one_line_then_full_text_on_demand() {
     let child = crate::prompt::child_prompt("星野", "整理", &snap.skills, false);
     assert!(child.contains("- game-library：用游戏库的工具找本机的游戏、启动"));
     assert!(!child.contains("全文里才有的一句"));
+}
+
+/// 第 4 步 9e-1：插件的工具归哪一组照插件给的（`Offer::group`，内置插件的宿主表给），不给的归“应用”；本体不按插件 id 认
+/// （以前英雄联盟、网易云的按 id 归“游戏”）。
+#[test]
+fn plugin_tools_take_the_group_their_plugin_gives() {
+    use kotone_core::catalog::tool::{Offer, ToolSpec};
+    let offer = |plugin: &str, group: Option<&'static str>| Offer {
+        plugin: plugin.into(),
+        name: plugin.into(),
+        overview: String::new(),
+        tools: vec![ToolSpec::new(
+            &format!("{plugin}.look"),
+            "看",
+            json!({"type": "object"}),
+        )],
+        group,
+    };
+    let entries = crate::catalog::plugin_entries(&[offer("a", Some("game")), offer("b", None)]);
+    let group = |name: &str| entries.iter().find(|e| e.name == name).unwrap().group;
+    assert_eq!(group("a.look"), "game");
+    assert_eq!(group("b.look"), "app");
+    // 本体不认插件 id：哪个插件的都一样
+    for id in ["lol", "music"] {
+        assert_eq!(crate::catalog::group_of(&format!("{id}.x")), "app");
+    }
 }

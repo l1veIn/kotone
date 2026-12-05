@@ -18,6 +18,9 @@ description = "驱动你装的 BetterGI：一键跑一条龙、配置组或计�
 # 启动它、玩家点了“跑一条龙”也要能跑；原神关着时 BetterGI 发来的“跑完了”也要收得到。照 on_game 这些都做不了，所以照以前一直开着，
 # 见进度日志 5a“ADR 和代码对不上”）
 activation = "always"
+# 关联的游戏（插件标准 0.2 可选的 `games`，第 4 步 9e-1）：一直开着（不按游戏启动），插件信息“对应的游戏”、事件挂在哪个游戏下、
+# 开局 / 退出复位状态表、ask() 按局计数都照它
+games = ["genshin"]
 
 [[tools]]
 name = "genshin.list"

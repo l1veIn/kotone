@@ -1,7 +1,7 @@
 // 原神插件（ADR 047 第 3 期，驱动 BetterGI）：左侧栏「插件」里有它的卡片（默认关）；打开时弹一次“风险和许可”（米哈游的用户协议、
 // BetterGI 的 GPL-3.0）；页面上是 BetterGI 在哪、它的通知 Webhook 有没有指向 Kotone（一键填好）、能跑的一条龙配置 / 配置组 / 计划
 // 和“跑”按钮（受原神游戏配置的“允许自动化输入”管；BetterGI 开着时只能交计划）、最近的运行、怎么停（没有停止接口，如实说）。
-// 浏览器预览的后端是 plugins/genshin/ui/mock.ts（假的 BetterGI；`window.__kotoneGenshin` 切开着 / 不允许自动化输入 / 没找到）。
+// 浏览器预览的后端是 plugins/genshin/e2e/mock.ts（假的 BetterGI；`window.__kotoneGenshin` 切开着 / 不允许自动化输入 / 没找到）。
 // 第 4 步 5a（ADR 068）原神走插件桥：BetterGI 在哪成了清单声明的设置（宿主照清单画的表单），以前的推送“BetterGI 的运行”成了
 // 自带的自动化“BetterGI 任务进度”（列在「设置」的“这个插件带的自动化”里）。
 // 第 4 步 5b：首页是插件自己的 MCP App（plugins/genshin/app/home.html，「插件」里点开看到；页面由 apps/desktop/vite.config.ts 的
@@ -37,7 +37,7 @@ async function appFrame(page: Page, name: "home" | "run"): Promise<Frame> {
   return page.frames().filter((f) => pattern.test(f.url())).at(-1)!;
 }
 
-/** 预览里 BetterGI 被“启动”过的（plugins/genshin/ui/mock.ts：页面点了“跑”以后真的调到了 genshin.run）。 */
+/** 预览里 BetterGI 被“启动”过的（plugins/genshin/e2e/mock.ts：页面点了“跑”以后真的调到了 genshin.run）。 */
 const started = (page: Page) => page.evaluate(() => (window as unknown as { __kotoneGenshinStarted?: { kind: string; name: string }[] }).__kotoneGenshinStarted ?? []);
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls?: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
 

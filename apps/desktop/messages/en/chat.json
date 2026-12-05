@@ -377,7 +377,6 @@
   "chat_card_lines_old_summary_more": "{count} sentences · into {target} · the latest {shown} here",
   "chat_card_lines_old_heard": "Heard: {text}",
   "chat_card_lines_old_heard_in": "Heard ({app}): {text}",
-  "chat_plugin_card_full": "See it all in Kotone",
   "chat_plugin_card_expand": "Expand",
   "chat_ui_open_toast": "“{title}” is waiting in the right sidebar",
   "chat_ui_open_open": "Open",

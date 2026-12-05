@@ -1,49 +1,64 @@
 /**
  * dev:web 的插件后端（ADR 038）：照桌面端 `plugins.rs` 列出内置插件、按设置现算开关、
- * 插件页面调工具。英雄联盟的工具返回示例数据（lolMock.ts），页面和聊天卡片照真的显示；
- * 同传（第 4 步 6a 起走插件桥，默认开；6b 起首页是插件自己的 MCP App）照 plugins/interpreter/ui/mock.ts：首页的“开始”跑插件带的自动化，
+ * 插件页面调工具。英雄联盟的工具返回示例数据（plugins/lol/e2e/lolMock.ts），页面和聊天卡片照真的显示；
+ * 同传（第 4 步 6a 起走插件桥，默认开；6b 起首页是插件自己的 MCP App）照 plugins/interpreter/e2e/mock.ts：首页的“开始”跑插件带的自动化，
  * 聊天里放那句 `ask()` 的系统消息、她的后台开一路（模拟的）；“停止”调 interpreter.stop。
- * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/ui/mock.ts），列表里多一个
+ * 游戏库（走插件桥的内置插件，ADR 069 第 4 期）的清单、工具和页面照插件 crate（plugins/game-library/e2e/mock.ts），列表里多一个
  * `bridge`（翻译、页面、是不是游戏库），和桌面端 `builtin::describe` 一样。语音输入（ADR 070 第 1 期，也走插件桥）同样照它自己的
- * plugins/voice-input/ui/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/ui/mock.ts：
+ * plugins/voice-input/e2e/mock.ts：识别记录、文字处理两页。游戏语音（第 4 步 3c 起也走插件桥，默认关）照 plugins/game-voice/e2e/mock.ts：
  * 首页和“她对队友说了”的卡片，驱动、默认麦克风是模拟的；页面上的“说一句”经地基的入口 `game_voice.say`。网易云音乐（第 4 步 4b
- * 起也走插件桥，默认开）照 plugins/music/ui/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
- * 起也走插件桥，默认关）照 plugins/genshin/ui/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
- * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/ui/mock.ts：首页和“下包倒数”“这一局”两种卡片（7b 起是插件自己的 MCP App），
+ * 起也走插件桥，默认开）照 plugins/music/e2e/mock.ts：音乐页、侧栏的小播放条、“登录过期”卡片，网易云和播放器是模拟的。原神（第 4 步 5a
+ * 起也走插件桥，默认关）照 plugins/genshin/e2e/mock.ts：首页和“BetterGI 任务进度”的卡片（5b 起是插件自己的 MCP App），BetterGI 是模拟的。
+ * CS2（第 4 步 7a 起也走插件桥，默认开）照 plugins/cs2/e2e/mock.ts：首页和“下包倒数”“这一局”两种卡片（7b 起是插件自己的 MCP App），
  * cfg 目录是假的。英雄联盟（第 4 步 8d-2b 起也走插件桥，默认开）的清单（8e 起）、`bridge`、页面、设置表单和“操作客户端”的偏好照
- * plugins/lol/ui/mock.ts，工具的示例数据还在这里（lolMock.ts、lolStatsMock.ts）。
+ * plugins/lol/e2e/mock.ts，工具的示例数据在 plugins/lol/e2e/lolMock.ts、lolStatsMock.ts（9e-1 审查从这里挪过去），按工具名回哪一份
+ * 还在这里。
  */
 import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } from "../plugins";
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
-import { CS2_PAGES, cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/ui/mock";
-import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/ui/mock";
-import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/ui/mock";
+import { CS2_PAGES, cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/e2e/mock";
+import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/e2e/mock";
+import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/e2e/mock";
 import {
   GAME_VOICE_AUTOMATIONS, GAME_VOICE_PAGES, gameVoiceBridge, gameVoiceCall, gameVoiceManifest, gameVoiceRunAutomation, gameVoiceSettingsForm,
   gameVoiceTools,
-} from "$plugins/game-voice/ui/mock";
+} from "$plugins/game-voice/e2e/mock";
 import {
   VOICE_INPUT_PAGES, voiceInputBridge, voiceInputCall, voiceInputManifest, voiceInputSettingsForm, voiceInputTools,
-} from "$plugins/voice-input/ui/mock";
+} from "$plugins/voice-input/e2e/mock";
 import {
   INTERPRETER_AUTOMATIONS, INTERPRETER_PAGES, interpreterBridge, interpreterCall, interpreterManifest, interpreterRunAutomation,
   interpreterSettingsForm, interpreterTools,
-} from "$plugins/interpreter/ui/mock";
-/** 测试往同传首页“最近听到的”里放一句原文（plugins/interpreter/ui/mock.ts）。 */
-export { interpreterHeard } from "$plugins/interpreter/ui/mock";
+} from "$plugins/interpreter/e2e/mock";
+/** 测试往同传首页“最近听到的”里放一句原文（plugins/interpreter/e2e/mock.ts）。 */
+export { interpreterHeard } from "$plugins/interpreter/e2e/mock";
 import {
   MUSIC_CSP, MUSIC_PAGES, musicBridge, musicCall, musicManifest, musicSettingsForm, musicTools, musicTurnedOff,
-} from "$plugins/music/ui/mock";
+} from "$plugins/music/e2e/mock";
 import {
   findSamplePlayer, sampleGame, sampleHistory, sampleMatch, samplePlayer, sampleSummary, sampleToday, type SamplePhase,
-} from "./lolMock";
+} from "$plugins/lol/e2e/lolMock";
 import {
   findSampleChampion, sampleChampionList, sampleChampionMayhem, sampleChampionRift, sampleChampSelect, sampleTierMayhem,
   sampleTierRift,
-} from "./lolStatsMock";
-import { LOL_PAGES, lolBridge, lolControlCall, lolManifest, lolSettingsForm } from "$plugins/lol/ui/mock";
+} from "$plugins/lol/e2e/lolStatsMock";
+import {
+  LOL_PAGES, LOL_PREVIEW_TOOLS, LOL_PREVIEW_USAGE, lolBridge, lolControlCall, lolManifest, lolPreviewAutomation, lolPreviewMessages,
+  lolSettingsForm,
+} from "$plugins/lol/e2e/mock";
+
+// 聊天页、用量页、「自动化」页浏览器预览里插件那一部分的示例（第 4 步 9e-1：本体不写游戏 id，示例在各插件的 e2e/mock.ts；现在只有
+// 英雄联盟的）
+/** 预览对话里她调插件工具、结果用插件卡片显示的那几段。`t0`：对话开始的时间。 */
+export const previewPluginMessages = (t0: number) => [...lolPreviewMessages(t0)];
+/** 用量页按来源分的示例里的插件。 */
+export const PREVIEW_PLUGIN_USAGE = [LOL_PREVIEW_USAGE];
+/** 「自动化」页预览里插件的工具（程序里能不能调）。 */
+export const PREVIEW_PLUGIN_TOOLS = { ...LOL_PREVIEW_TOOLS };
+/** 「自动化」页预览里玩家自己写的、按插件的事触发的自动化。 */
+export const previewPluginAutomations = (t0: number) => [lolPreviewAutomation(t0)];
 
 /** 英雄联盟工具的结果卡片（0.2 清单 `[[tools]] result_card`，第 4 步 8d-2b 起；以前是 `ui://kotone/lol/<页面>`）。 */
 const CARD = (name: string) => `ui://lol/cards/${name}`;

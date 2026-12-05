@@ -25,10 +25,12 @@ const pluginCatalogs = pluginIds.flatMap((id) => [
   { dir: join(pluginsDir, id, "app", "messages"), inlang: false },
 ].filter(({ dir }) => isFile(join(dir, "zh-CN.json")))
   .map(({ dir, inlang }) => ({ id, inlang, zh: join(dir, "zh-CN.json"), en: join(dir, "en.json") })));
-/** 插件在宿主里的页面（ui/），和插件自己的 MCP App（app/src/，ADR 039 D5；文案也用 `m.<键>(…)` 取）。 */
-const pluginUiFiles = () => pluginIds.flatMap((id) => ["ui", join("app", "src")].flatMap((dir) => {
-  try { return walk(join(pluginsDir, id, dir), [".svelte", ".ts"]); } catch { return []; }
-}));
+/** 插件自己的 MCP App（app/src/，ADR 039 D5；文案也用 `m.<键>(…)` 取），和浏览器预览的模拟（e2e/mock.ts：第 4 步 9e-1 从插件的 ui/ 挪来，
+ * 以前在 ui/ 里一样查）。 */
+const pluginUiFiles = () => pluginIds.flatMap((id) => [
+  ...(() => { try { return walk(join(pluginsDir, id, "app", "src"), [".svelte", ".ts"]); } catch { return []; } })(),
+  ...[join(pluginsDir, id, "e2e", "mock.ts")].filter(isFile),
+]);
 /** 插件的名字、说明、数据开关的名字 / 说明 / 风险提示、登记的游戏事件的名字（`event_<名字>`，lib/automationTriggers.ts）由宿主按约定的键取
  * （lib/plugins.ts 的 pluginText），插件登记的命令在热键表里的名字（`command_<命令>_name`，lib/hotkeyNames.ts）、许可和出处的
  * 标题 / 正文（`notice_<条目>_title|body`，“风险和许可”弹窗）也是，代码里不直接写 m.xxx。（以前还有内置推送的
@@ -169,7 +171,7 @@ function ignoredLines(text: string): Set<number> {
 test("the frontend keeps its words in messages/zh-CN, not in code", () => {
   const hits: string[] = [];
   for (const file of [...walk(join(app, "src"), [".svelte", ".ts"]), ...pluginUiFiles()]) {
-    // 预览用的模拟数据不是界面文字（网易云的假歌单、假歌名第 4 步 4b 搬进了 plugins/music/ui/mock.ts，那里用 i18n-ignore 标着）
+    // 预览用的模拟数据不是界面文字（网易云的假歌单、假歌名第 4 步 4b 搬进了插件的模拟，现在在 plugins/music/e2e/mock.ts，那里用 i18n-ignore 标着）
     if (/browserMock\.ts$|persona\.ts$|vite-env\.d\.ts$/.test(file)) continue;
     const text = readFileSync(file, "utf8");
     const ignored = ignoredLines(text);

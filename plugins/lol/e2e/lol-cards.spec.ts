@@ -1,7 +1,8 @@
 // 第 4 步 8b-2（ADR 068“推送怎么拆”）：英雄联盟的四张大卡片（开局战绩、这局总结、今天的状态、选英雄）不是推送了，是插件自带的自动化
-// 放的卡片：地址是新的 `ui://lol/cards/<kind>`，卡片上只带 `{kind, key}`。英雄联盟 8d 才上插件桥：这之前新地址由旧页面接住
-// （plugins/lol/ui/index.ts 的 newPages），旧页面拿到 `{kind, key}` 时自己调只给页面的 `lol.card` 取数据（app/src/host.ts 的
-// viaCard），看起来和以前的推送卡片一样；同一张卡片原地更新时再取一次。老对话里以前推送的卡片（旧地址、带整份数据）照旧显示，不调
+// 放的卡片：地址是新的 `ui://lol/cards/<kind>`，卡片上只带 `{kind, key}`。8d-2b 起英雄联盟走插件桥，新地址是清单 `[[cards]]` 的卡片
+// （宿主照 `ui://<插件 id>/…` 交给 McpAppFrame；8d 以前由 plugins/lol/ui/index.ts 的 newPages 接住，那个文件 8e 删了、9e-1 删了
+// `PLUGIN_UI`），App 拿到 `{kind, key}` 时自己调只给页面的 `lol.card` 取数据（app/src/host.ts 的 viaCard），看起来和以前的推送卡片
+// 一样；同一张卡片原地更新时再取一次。老对话里以前推送的卡片（旧地址、带整份数据）照旧显示，不调
 // `lol.card`。
 // 和 lol-pushes.spec.ts 一样：@tauri-apps/api/mocks 模拟 agent_* 命令和 kotone://push 事件，插件的命令交给浏览器预览的
 // pluginsMock（`lol.card` 给示例数据，window.__kotoneLolCards 可以换），卡片里是真的 App（test:e2e 先打包）。
@@ -69,7 +70,7 @@ async function open(page: Page, cards: number[], old = false, setup: { lolCards?
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    const { sampleMatch } = await import("/src/lib/ipc/lolMock.ts");
+    const { sampleMatch } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
     // 自带的自动化放的卡片（后端 companion/agent/cards.rs 的 card_push：来源“插件名 · 自动化名”、trigger 是实例 id、名字是自动化的名字、
     // 带一句摘要，页面是新地址，数据只有 {kind, key}、那一行字和 rev）
     const card = (index: number, rev?: number) => {
@@ -198,7 +199,7 @@ test("the bundled champ-select card follows a reroll (same key, a new rev: the p
   await app.evaluate(() => { (window as unknown as { __mark: number }).__mark = 7; });
   // 重随成了斯莫德：插件那边这一次选英雄的数据变了，自动化同一个 key 再放一次（{kind, key}、一行字，rev 是第几件）
   const reroll = async (ended: boolean, rev: number) => page.evaluate(async ({ cardKey, key, ended, rev }) => {
-    const { sampleChampSelect } = await import("/src/lib/ipc/lolStatsMock.ts");
+    const { sampleChampSelect } = await import("/@id/$plugins/lol/e2e/lolStatsMock.ts");
     Object.assign(window, { __kotoneLolCards: { [`champ_select:${key}`]: sampleChampSelect("mayhem", "斯莫德", ended) } }); // i18n-ignore
     const t = window.lolCardsTest;
     await t.push({ kind: "updated", conversationId: "c-1", plugin: "lol", trigger: "lol.champ-select", key: cardKey, held: false, alert: false,
@@ -240,7 +241,7 @@ test("the bundled today card updated in place (a new rev) is fetched again right
   const before = (await cardCalls(page)).length;
   // 又打了一局回到房间：插件那边今天 6 局了，自动化同一个 key 再放一次（rev 6）
   await page.evaluate(async ({ cardKey, key }) => {
-    const { sampleToday } = await import("/src/lib/ipc/lolMock.ts");
+    const { sampleToday } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
     Object.assign(window, { __kotoneLolCards: { [`today:${key}`]: sampleToday(6, String(key)) } });
     const t = window.lolCardsTest;
     await t.push({ kind: "updated", conversationId: "c-1", plugin: "lol", trigger: "lol.today", key: cardKey, held: false, alert: false,
@@ -270,7 +271,7 @@ test("champ-select: a not_kept answer does not stop the fallback poll; while the
   await expect(app.getByTestId("lol-card-fallback")).toHaveText(c.summary, { timeout: 10_000 });
   // 插件那边算出来了（没有新的一件，事实没变）：兜底的再取拿到
   await page.evaluate(async ({ key }) => {
-    const { sampleChampSelect } = await import("/src/lib/ipc/lolStatsMock.ts");
+    const { sampleChampSelect } = await import("/@id/$plugins/lol/e2e/lolStatsMock.ts");
     Object.assign(window, { __kotoneLolCards: { [`champ_select:${key}`]: sampleChampSelect("mayhem", "斯莫德") } }); // i18n-ignore
   }, { key: c.key });
   await expect(app.getByTestId("lol-champ-select-row").first()).toContainText("斯莫德", { timeout: 10_000 });

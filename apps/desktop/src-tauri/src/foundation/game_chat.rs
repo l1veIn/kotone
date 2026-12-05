@@ -450,8 +450,9 @@ mod tests {
         for builtin in crate::plugins::host::builtin::BUILTINS {
             let m = kotone_plugin::Manifest::from_toml(builtin.manifest).unwrap();
             for method in m.methods.iter().filter(|m| !m.windows.is_empty()) {
+                // 方法挂的游戏是插件关联的游戏（第 4 步 9e-1 起照清单的 `games` / `on_game`，以前照外壳内置表的 `games`）
                 for game in &method.games {
-                    assert!(builtin.games.contains(&game.as_str()), "{} {game}", m.id);
+                    assert!(m.all_games().contains(game), "{} {game}", m.id);
                 }
                 for window in &method.windows {
                     let w = window.to_ascii_lowercase();

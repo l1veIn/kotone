@@ -3,9 +3,9 @@
   // compact = 聊天里的卡片（只读快照）；否则是完整页面。没登记的地址说一句打不开。
   // 插件做成 MCP App 的页面（ADR 039 D5）放进 McpAppFrame：卡片是 inline，完整页面是 fullscreen；App 要开本插件的
   // 另一个页面时照旧交给 onOpen，卡片里的 App 请求全屏时交给 onFullscreen（聊天卡片：在右侧栏打开）。
-  // 走插件桥的插件的页面（ADR 066：`ui://<插件 id>/…`，不在静态表里）一律是 MCP App，归属由后端按“哪个插件给的”认。
+  // 走插件桥的插件的页面（ADR 066：`ui://<插件 id>/…`）一律是 MCP App，归属由后端按“哪个插件给的”认。
   import { pluginCall } from "$lib/plugins";
-  import { PLUGIN_UI, isBridgeAppUri, settingsUri, viewOf, type PluginBridge } from "$lib/pluginUi";
+  import { isBridgeAppUri, settingsUri, viewOf, type PluginBridge } from "$lib/pluginUi";
   import { openTarget } from "$lib/stores/navigation";
   import { m } from "$lib/paraglide/messages.js";
   import McpAppFrame from "./McpAppFrame.svelte";
@@ -30,12 +30,7 @@
   const found = $derived(viewOf(uri));
   /** App 要开的页面：本插件的设置（App 里的“去设置”）在插件页打开，别的交给 onOpen。 */
   function openFromApp(next: string, nextParams?: Record<string, unknown>) {
-    const plugin = found?.plugin;
-    if (plugin && next === settingsUri(plugin) && PLUGIN_UI[plugin]?.settings) {
-      openTarget({ page: "plugin", id: plugin, params: { view: "settings" } });
-      return;
-    }
-    // 走插件桥的内置插件的页面在右侧栏里点“改设置”（游戏语音首页的“设备与混音设置”）：插件页的设置（清单画的表单），不往右侧栏里叠
+    // 走插件桥的插件的页面在右侧栏里点“改设置”（游戏语音首页的“设备与混音设置”）：插件页的设置（清单画的表单），不往右侧栏里叠
     if (!found && pluginId && next === settingsUri(pluginId)) {
       openTarget({ page: "plugin", id: pluginId, params: { view: "settings" } });
       return;
@@ -54,7 +49,7 @@
   };
 </script>
 
-{#if found?.view.app || (!found && isBridgeAppUri(uri))}
+{#if !found && isBridgeAppUri(uri)}
   <McpAppFrame {uri} {pluginId} {params} {data} displayMode={compact ? "inline" : "fullscreen"}
     onOpenPage={openFromApp} onRequestFullscreen={onFullscreen} {onPhase} />
 {:else if View}

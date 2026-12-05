@@ -76,6 +76,11 @@ pub struct Manifest {
     /// 什么时候启动："always"、"on_demand"，或 { on_game = [...] }。不写 = 第一次有人用它的工具时启动。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation: Option<Activation>,
+    /// 关联的游戏（游戏 id，和游戏库里的一样，例如 "farmsim"）：插件信息里的“对应的游戏”；「自动化」页的事件目录照插件信息
+    /// 把这个插件的事件分在这些游戏下面；这些游戏新开一局、退出时复位它在状态表里的命名空间；`ask()` 按这些游戏的每局计数。
+    /// `activation` 的 `on_game` 写了的游戏本来就算，不用再写。不写 = 只算 `on_game` 的（一直开着、按需启动的插件不挂在哪个游戏上）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<String>,
     /// 硬依赖的插件 id：它们没装或没开，这个插件不启动。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<String>,
@@ -609,6 +614,20 @@ impl Manifest {
             None => Some(Start::OnDemand),
             Some(activation) => activation.start(),
         }
+    }
+
+    /// 关联的游戏：`activation` 的 `on_game` 加上 `games`（去掉重复，照写的顺序）。
+    pub fn all_games(&self) -> Vec<String> {
+        let mut games = match self.start() {
+            Some(Start::OnGame(games)) => games,
+            _ => Vec::new(),
+        };
+        for game in &self.games {
+            if !games.contains(game) {
+                games.push(game.clone());
+            }
+        }
+        games
     }
 }
 

@@ -3,84 +3,45 @@
 //! - 设置：老插件表不照清单存（`settingsVersion` 0）。这里照插件的 [`upgrade::plan`] 换成清单 `[settings]` 第 1 版（BetterGI 的
 //!   目录照搬、记一笔）。只跑一次。
 //! - 以前的推送开关 `plugins.genshin.pushes.runs`（玩家关过“BetterGI 的运行”）：推送删了，成了自带的自动化“BetterGI 任务进度”
-//!   （默认开）。玩家关过的在“变了什么”里记一笔（[`PUSH_OFF_NOTE`]），开关本身不搬（自动化的实例这时还没记下来）。
+//!   （默认开）。玩家关过的在“变了什么”里记一笔（插件的 `upgrade::PUSH_OFF_NOTES`），开关本身不搬（自动化的实例这时还没记下来）。
 //! - 老插件目录 `<KOTONE_HOME>/plugins/genshin/` 里的接收端地址（`webhook.json`：端口和令牌）、运行记录（`runs.json`）、改 BetterGI
 //!   配置前的备份（`backups/`）：照搬进插件的数据目录（`<KOTONE_HOME>/plugins/genshin/data/`）。令牌不变，BetterGI 里填好的通知
 //!   地址照旧能用，卸载时的 cleanup 也找得到以前的备份。旧文件不删；新的已经有了不覆盖。
+//!
+//! 第 4 步 9e-1：只属于这个插件的数据（以前的推送 id 和关过时记的那一笔、要照搬的文件）是插件 crate 给的（`upgrade` 模块），外壳照通用的
+//! 搬法（[`super::old_data`]）。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use kotone_core::settings::Settings;
 use kotone_plugin_genshin::{upgrade, ID};
 
-/// 以前那条推送的 id（老清单 `[[pushes]]`）。
-const OLD_PUSH: &str = "runs";
-/// 老插件目录里照搬进数据目录的文件、文件夹。
-const CARRIED: &[&str] = &["webhook.json", "runs.json", "backups"];
-
-/// 玩家关过以前的推送“BetterGI 的运行”时记的一笔。
-pub(crate) const PUSH_OFF_NOTE: &str = "原神的“BetterGI 的运行”卡片成了自带的自动化“BetterGI 任务进度”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉";
-
-/// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
-pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join("plugins").join(ID).join("data")
-}
-
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
-    carry_files(home);
+    super::old_data::carry_files(home, ID, upgrade::CARRIED);
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    let mut changed = plan.changed;
     let mut notes = plan.notes;
-    if let Some(on) = entry.pushes.remove(OLD_PUSH) {
-        changed = true;
-        if !on {
-            notes.push(PUSH_OFF_NOTE.into());
-        }
-    }
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    notes.extend(pushes.notes);
+    let changed = plan.changed || pushes.changed;
     (changed, notes)
-}
-
-/// 老插件目录里的那几样照搬进插件的数据目录（见模块说明）。没有的跳过；新的已经有了不覆盖。
-fn carry_files(home: &Path) {
-    let old = home.join("plugins").join(ID);
-    let new = data_dir(home);
-    for name in CARRIED {
-        let from = old.join(name);
-        let to = new.join(name);
-        if !from.exists() || to.exists() {
-            continue;
-        }
-        if let Err(error) = std::fs::create_dir_all(&new).and_then(|()| copy(&from, &to)) {
-            kotone_core::log::log(&format!(
-                "升级（ADR 072）：原神插件以前的 {name} 没搬过去：{error}"
-            ));
-        }
-    }
-}
-
-/// 复制一个文件，或者一个文件夹里的文件（备份只有一层）。
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                std::fs::copy(entry.path(), to.join(entry.file_name()))?;
-            }
-        }
-        Ok(())
-    } else {
-        std::fs::copy(from, to).map(|_| ())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    /// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
+    fn data_dir(home: &Path) -> PathBuf {
+        crate::plugins::old_data::data_dir(home, ID)
+    }
+
+    /// 以前那条推送关过时记的一笔（插件 crate 给的，第 4 步 9e-1 从外壳挪过去）。
+    const PUSH_OFF_NOTE: &str = kotone_plugin_genshin::upgrade::PUSH_OFF_NOTES[0].1;
     use serde_json::{json, Value};
 
     fn settings_with(entry: Value) -> Settings {

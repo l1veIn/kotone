@@ -35,6 +35,8 @@ export const voiceInputBridge = {
   library: false,
   // 声明的热键（清单 `[[resources]] kind = "hotkey"`，和桌面端 `builtin::describe` 一样）：插件「设置」里那一节“热键”
   hotkeys: [{ id: "talk", label: "语音输入", description: "按住说话键说一句，处理一下，发到游戏聊天" }],
+  // 替玩家往游戏聊天里发的工具（副作用 input，和 builtin::describe 一样）
+  typesIntoGames: ["voice-input.resend"],
 };
 
 const MODEL_AND_PAGE: PluginVisibility[] = ["model", "app"];

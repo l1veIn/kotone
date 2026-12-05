@@ -35,6 +35,16 @@ pub const RETIRED_EVENT_NOTE: &str = "同传重做了：译文由她用卡片显
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
 const RESERVED: &[&str] = &["trusted"];
 
+/// 以前的推送开关 `plugins.interpreter.pushes.lines`（“这局的同传”，推送第 4 步 6c 删了，ADR 071 第 3 期）→ 玩家关过时“变了什么”
+/// 里记的一笔（ADR 072：推送开关关过的记一笔）。外壳照通用的搬法去掉开关、记这一笔（第 4 步 9e-1 从外壳挪来，一字没改）。
+///
+/// 要属实：她当同传时每一句都用 card 记进聊天里的“这局的同传”卡片（选了弹幕时 `floating = false`，悬浮窗不出那一行、只出弹幕，
+/// 聊天里照样记），没有开关能让聊天里不记。
+pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
+    "lines",
+    "同传以前自己放的“这局的同传”卡片没有了，它的开关也去掉了：聊天里的“这局的同传”卡片现在由她记，同传时一直会记。你以前关过这张卡片，悬浮窗里只想出弹幕的话，在「插件」→「同传」→「设置」把“怎么显示”改成弹幕",
+)];
+
 /// 升级这一次要做的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {

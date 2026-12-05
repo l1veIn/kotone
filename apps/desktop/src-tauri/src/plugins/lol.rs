@@ -1,7 +1,12 @@
 //! 英雄联盟插件（ADR 068，代码在 `plugins/lol/`，第 4 步 8d-2b 搬上插件桥）在外壳这边的那一点：启动时的升级（ADR 072）。
 //!
+//! 这些升级步骤只属于英雄联盟，但要在宿主启动、插件桥起来以前改玩家的设置和热键表，插件自己做不了：是 ADR 072 一次性升级的
+//! **长期例外**（`crates/kotone-core/tests/no_game_ids.rs` 文件头写着），0.3 不再认 rc.17 时删。第 4 步 9e-1 起插件特有的数据
+//! （“变了什么”的原文、旧推送 / 旧命令 / 旧方法的 id、`SHOUTS_CHECKED`）由插件的 `kotone_plugin_lol::upgrade` 导出，这里只引用；
+//! 步骤本身（[`move_shout_hotkeys_in`]、`moved_but_stopped`、`rename_chat_method`、`carry_data_once`……）这一期不挪。
+//!
 //! - 第 4 步 8b-1：对局中的六个推送开关 `plugins.lol.pushes.*`（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）
-//!   推送删了，成了自带的自动化（默认开）。玩家关过的在“变了什么”里记一笔（[`PUSH_OFF_NOTES`]），开关本身不搬（和 CS2、原神
+//!   推送删了，成了自带的自动化（默认开）。玩家关过的在“变了什么”里记一笔（插件的 `upgrade::PUSH_OFF_NOTES`），开关本身不搬（和 CS2、原神
 //!   一样：自动化的实例这时还没记下来）。
 //! - 第 4 步 8b-2：剩下的五个（开局战绩、这局总结、今天的状态、选英雄、海克斯三选一）也成了自带的自动化（默认开），关过的同样记一笔；
 //!   推送开关 `plugins.lol.pushes` 整个去掉（英雄联盟一条推送都没有了，认不得的也不留）。关过“海克斯三选一”的，插件设置
@@ -18,98 +23,47 @@
 //!   `watch_augments`；数据来源、不用下载识别模型、操作客户端的偏好写进插件数据目录的 `prefs.json` / `control.json`），写不成的
 //!   什么都不改、下次启动再迁；[`SHOUTS_CHECKED`] 留在原处。旧数据目录（`<KOTONE_HOME>/plugins/lol`）里的卡片快照、统计缓存、
 //!   技能缓存、图片缓存在插件桥的数据目录（它里面的 `data/`）还没有时复制一次（只复制、不删旧的）。
+//! - 第 4 步 9e-1：只属于英雄联盟的数据（以前的推送 id 和关过时记的那几笔、三选一那一条、四条喊话的旧命令 id、选人阶段发聊天的
+//!   旧方法 id、搬喊话键时记的那几笔的说法）是插件 crate 给的（`kotone_plugin_lol::upgrade`），外壳照通用的搬法
+//!   （[`super::old_data`]）和这里的步骤搬。
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use kotone_core::hotkey_bindings::Binding;
 use kotone_core::settings::{Settings, SettingsRepository};
+use kotone_plugin_lol::upgrade::{self, shout_notes};
 use kotone_plugin_lol::ID;
 use kotone_script::library::AutomationLibrary;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
-
-/// 以前的推送（清单 `[[pushes]]` 的 id）→ 关过时记的一笔。
-pub(crate) const PUSH_OFF_NOTES: &[(&str, &str)] = &[
-    (
-        "enemy-ult",
-        "英雄联盟的“关键等级”现在是自带的自动化“对面大招好了”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "enemy-item",
-        "英雄联盟的“出成装了”现在是自带的自动化“出装提醒”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉，或者把“范围”调成只报关键装备",
-    ),
-    (
-        "spell-ready",
-        "英雄联盟的“技能转好了”现在是自带的自动化“召唤师技能转好”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "objective",
-        "英雄联盟的“资源快刷了”现在是自带的自动化“资源刷新提醒”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "enemies-down",
-        "英雄联盟的“对面阵亡”现在是自带的自动化“对面倒了一片”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "my-death",
-        "英雄联盟的“你阵亡时”卡片现在是自带的自动化“我阵亡时看对面装备”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "opening",
-        "英雄联盟的“开局战绩”现在是自带的自动化“加载时双方战绩”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "summary",
-        "英雄联盟的“这局总结”现在是自带的自动化“这局总结”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "today",
-        "英雄联盟的“今天的状态”现在是自带的自动化“今日胜负”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "champ-select",
-        "英雄联盟的“选英雄”卡片现在是自带的自动化“选英雄时强度和出装”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
-    ),
-    (
-        "augment-pick",
-        "英雄联盟的“海克斯三选一”现在是自带的自动化“海斗三选一”（默认开）：你以前关过它，不想要的话在「自动化」页把它关掉；三选一时看不看画面照你以前的（关着），在英雄联盟的设置里“三选一时看画面”打开",
-    ),
-];
-
-/// 插件设置里“三选一时看不看画面”那一项（插件的 `pushes::SETTING_WATCH_AUGMENTS`，默认开）。
-const WATCH_AUGMENTS: &str = "watchAugments";
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
-    let mut changed = false;
-    let mut notes = Vec::new();
-    for (push, note) in PUSH_OFF_NOTES {
-        if let Some(on) = entry.pushes.remove(*push) {
-            changed = true;
-            if !on {
-                notes.push((*note).into());
-                // 8b-2：以前关掉三选一的推送就不截屏识别，照旧不截屏（待玩家定）
-                if *push == "augment-pick" && !entry.settings.contains_key(WATCH_AUGMENTS) {
-                    entry.settings.insert(WATCH_AUGMENTS.into(), false.into());
-                }
-            }
-        }
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    let mut changed = pushes.changed;
+    // 8b-2：以前关掉三选一的推送就不截屏识别，照旧不截屏（待玩家定）
+    if pushes.off.contains(&upgrade::WATCH_AUGMENTS_PUSH)
+        && !entry.settings.contains_key(upgrade::OLD_WATCH_AUGMENTS)
+    {
+        entry
+            .settings
+            .insert(upgrade::OLD_WATCH_AUGMENTS.into(), false.into());
     }
     // 8b-2：英雄联盟一条推送都没有了，开关整个去掉（认不得的 id 也不留）
     if !entry.pushes.is_empty() {
         entry.pushes.clear();
         changed = true;
     }
-    (changed, notes)
+    (changed, pushes.notes)
 }
 
 /// 插件的数据目录（插件桥给插件的，`HostConfig::home`；在旧插件表时的数据目录 `<KOTONE_HOME>/plugins/lol` 里面）。
 pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join("plugins").join(ID).join("data")
+    super::old_data::data_dir(home, ID)
 }
 
 /// 搬上插件桥的那一段升级（见模块说明，第 4 步 8d-2b）：设置改了没有、给玩家的“变了什么”（存过操作客户端的偏好时记一笔“照旧”，
@@ -120,7 +74,7 @@ pub(crate) fn upgrade_to_bridge(settings: &mut Settings, home: &Path) -> (bool, 
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (renamed, Vec::new());
     };
-    match kotone_plugin_lol::upgrade::upgrade(
+    match upgrade::upgrade(
         &data_dir(home),
         &mut entry.settings_version,
         &mut entry.settings,
@@ -139,7 +93,10 @@ pub(crate) fn upgrade_to_bridge(settings: &mut Settings, home: &Path) -> (bool, 
 /// `[[methods]] lol.chat_client` 的 `lol/chat_client`（同一件事）。玩家在 `gameMethods` 里给哪个游戏的发聊天选过旧的，换成新的
 /// （8d-2b 审查；选方法的界面还没有，玩家看不到，不记“变了什么”）。返回改了没有；只认发聊天这个入口，再跑一次什么都不改。
 fn rename_chat_method(choices: &mut kotone_core::output::method::MethodChoices) -> bool {
-    let (old, new) = (format!("{ID}/client"), format!("{ID}/chat_client"));
+    let (old, new) = (
+        format!("{ID}/{}", upgrade::OLD_CHAT_METHOD),
+        format!("{ID}/{}", upgrade::CHAT_METHOD),
+    );
     let mut changed = false;
     for entries in choices.values_mut() {
         if let Some(id) = entries.get_mut(kotone_core::output::method::GAME_CHAT_SEND) {
@@ -155,11 +112,11 @@ fn rename_chat_method(choices: &mut kotone_core::output::method::MethodChoices) 
 /// 旧数据目录里的缓存复制到插件桥的数据目录：只在那里还没有时做一次（插件桥上的插件跑过就有了）。
 fn carry_data_once(home: &Path) {
     let new = data_dir(home);
-    let old = home.join("plugins").join(ID);
+    let old = super::old_data::old_dir(home, ID);
     if new.exists() || !old.is_dir() {
         return;
     }
-    match kotone_plugin_lol::upgrade::carry_data(&old, &new) {
+    match upgrade::carry_data(&old, &new) {
         Ok(0) => {}
         Ok(n) => kotone_core::log::log(&format!(
             "升级（ADR 072）：英雄联盟以前的缓存带过去了 {n} 个文件"
@@ -170,18 +127,12 @@ fn carry_data_once(home: &Path) {
     }
 }
 
-/// 以前的四条一键喊话的命令 id（清单 `[[commands]]`，完整名 `<插件 id>.<命令 id>`）。第 4 步 8b-3 起就是英雄联盟自带的那四条
-/// 自动化的文件名（`automations/<命令 id>.luau`），完整名就是实例 id（[`shouts`]）。本体不写游戏 id 的字符串（`no_game_ids`）。
-const SHOUT_IDS: [&str; 4] = [
-    "shout-enemy-flash",
-    "shout-enemy-records",
-    "shout-ally-records",
-    "shout-premade",
-];
-
 /// 以前的四条命令的完整名 = 四条实例的 id（`<插件 id>.<命令 id>`）。
 pub(crate) fn shouts() -> Vec<String> {
-    SHOUT_IDS.iter().map(|id| format!("{ID}.{id}")).collect()
+    upgrade::OLD_SHOUT_COMMANDS
+        .iter()
+        .map(|id| format!("{ID}.{id}"))
+        .collect()
 }
 
 /// 以前调一键喊话的工具（它的权限设成每次问 / 禁止时，以前绑的喊话键按不了）。
@@ -189,8 +140,8 @@ const OLD_SHOUT_TOOL: &str = kotone_plugin_lol::tools::TOOL_SHOUT;
 
 /// 插件设置里记着“一键喊话的权限看过了”（[`move_shout_hotkeys_in`] 第一次看到四条实例都在时看一次 [`shout_was_refused`]，
 /// 记下以后不再看：玩家之后在新版里改权限、开关这四条都不会被这里改回去）。和语音输入的 `upgrade_no_default_key` 一样是升级用的
-/// 记号，不给界面。
-pub(crate) const SHOUTS_CHECKED: &str = "upgrade_shouts_checked";
+/// 记号，不给界面；键名插件 crate 给（插件的设置升级不动它）。
+pub(crate) use upgrade::SHOUTS_CHECKED;
 
 /// 运行自动化的工具：她那一行里它设成每次问 / 禁止时，绑在自动化上的键按不了（热键上没法问，`hotkey_bind::state`）。
 const RUN_AUTOMATION: &str = "automation.run";
@@ -257,9 +208,7 @@ fn moved_but_stopped(settings: &Settings, table: &kotone_core::permissions::Tabl
         .get(ID)
         .is_some_and(|game| !game.automation_input)
     {
-        notes.push(
-            "英雄联盟在「设置 → 权限」里设成了不允许自动化输入：搬过来的喊话键现在是运行英雄联盟自带的自动化，发队伍聊天要往游戏里按键，按了会被拒（以前的一键喊话不看这个开关）。要用就去「设置 → 权限」把英雄联盟的“允许自动化输入”打开".to_string(),
-        );
+        notes.push(shout_notes::NO_AUTOMATION_INPUT.to_string());
     }
     // 她那一行里“运行自动化”设成每次问 / 禁止：绑在自动化上的键按不了
     let run = match settings.agent.permissions.rules.get(RUN_AUTOMATION) {
@@ -268,9 +217,7 @@ fn moved_but_stopped(settings: &Settings, table: &kotone_core::permissions::Tabl
         _ => None,
     };
     if let Some(rule) = run {
-        notes.push(format!(
-            "你在「设置 → 权限」里把 {RUN_AUTOMATION}（运行自动化）设成了{rule}：搬过来的喊话键现在是运行自动化，热键上没法问，按了不会发（以前的一键喊话不看这条）。要用就去「设置 → 权限」把它改成允许"
-        ));
+        notes.push(shout_notes::run_refused(RUN_AUTOMATION, rule));
     }
     notes
 }
@@ -356,12 +303,7 @@ pub(crate) fn move_shout_hotkeys_in(
         Ok(saved) => {
             let mut notes: Vec<String> = moved
                 .iter()
-                .map(|(id, key)| {
-                    let name = name(id);
-                    format!(
-                        "英雄联盟的一键喊话“{name}”现在是英雄联盟自带的自动化，键 {key} 照旧能按：「设置 → 热键」里那一行是“运行自动化「{name}」”，不想要就在「自动化」页把它关掉"
-                    )
-                })
+                .map(|(id, key)| shout_notes::moved(&name(id), key))
                 .collect();
             if !moved.is_empty() && !refused {
                 notes.extend(moved_but_stopped(&saved, table));
@@ -382,14 +324,10 @@ pub(crate) fn move_shout_hotkeys_in(
                         .iter()
                         .map(|id| format!("“{}”", name(id)))
                         .collect();
-                    let keys = if moved.is_empty() {
-                        ""
-                    } else {
-                        "绑的喊话键按了不发，"
-                    };
-                    notes.push(format!(
-                        "你以前在权限里把 {OLD_SHOUT_TOOL} 设成了每次问或禁止，{keys}她也喊不了。一键喊话现在是英雄联盟自带的自动化，开着的话按键和她都能直接发、不再经过这条权限，所以英雄联盟的{}先关着；要用就在「自动化」页打开",
-                        names.join("、")
+                    notes.push(shout_notes::turned_off(
+                        OLD_SHOUT_TOOL,
+                        !moved.is_empty(),
+                        &names.join("、"),
                     ));
                 }
             }
@@ -406,9 +344,7 @@ pub(crate) fn move_shout_hotkeys_in(
                 "升级（ADR 072）：英雄联盟一键喊话的键没搬成，下次启动再搬：{why}"
             ));
             MovedShouts {
-                notes: vec![format!(
-                    "以前英雄联盟一键喊话的键这次没搬成（{why}）：下次打开 Kotone 再搬，在那之前按了没反应"
-                )],
+                notes: vec![shout_notes::not_moved(&why)],
                 ..MovedShouts::default()
             }
         }
@@ -444,6 +380,8 @@ pub(crate) fn move_shout_hotkeys(app: &AppHandle, library: &AutomationLibrary) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 第 4 步 9e-1 从外壳挪进插件 crate 的数据（一字没改）
+    use kotone_plugin_lol::upgrade::{OLD_WATCH_AUGMENTS as WATCH_AUGMENTS, PUSH_OFF_NOTES};
     use serde_json::Value;
 
     fn settings_with(entry: Value) -> Settings {

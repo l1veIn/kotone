@@ -51,7 +51,7 @@ interface MockStore {
   engines: EngineInfo[];
   profiles: MockGame[];
   models: ModelInfo[];
-  /** 识别记录（只给诊断包数条数用；识别记录本身在语音输入插件里，预览数据在 plugins/voice-input/ui/mock.ts，ADR 070） */
+  /** 识别记录（只给诊断包数条数用；识别记录本身在语音输入插件里，预览数据在 plugins/voice-input/e2e/mock.ts，ADR 070） */
   history: unknown[];
 }
 
@@ -550,7 +550,7 @@ export async function knownGames(): Promise<import("../ipc").KnownGame[]> {
   return mock.profiles.map((p) => ({ id: p.id, name: p.displayName, processNames: [...p.processNames] }));
 }
 
-/** 只给测试放数据用（游戏库的页面另有它自己的预览数据，`plugins/game-library/ui/mock.ts`）：热键表里“游戏的按键”还从这份读
+/** 只给测试放数据用（游戏库的页面另有它自己的预览数据，`plugins/game-library/e2e/mock.ts`）：热键表里“游戏的按键”还从这份读
  * （e2e/hotkeys-page.spec.ts 加一个带控制台通道的游戏）。 */
 export async function saveProfile(profile: MockGame): Promise<void> {
   const i = mock.profiles.findIndex((p) => p.id === profile.id);

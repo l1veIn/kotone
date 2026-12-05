@@ -1,5 +1,10 @@
 //! 语音输入插件（ADR 070，走插件桥的内置插件，代码在 `plugins/voice-input/`）在外壳这边的那一点：启动时的升级（ADR 072）。
 //!
+//! 这些升级步骤只属于语音输入，但要在宿主启动、插件桥起来以前改玩家的设置和热键表：是 ADR 072 一次性升级的**长期例外**
+//! （`crates/kotone-core/tests/no_game_ids.rs` 文件头写着），0.3 不再认 rc.17 时删。这里还留着的插件特有的表（“变了什么”的
+//! 那八九条原文：识别记录复制了 / 没复制成、频道切换和文字处理的键、语音输入的方式……）9e-2 挪进
+//! `kotone_plugin_voice_input::upgrade`，和英雄联盟、CS2 那几个一样外壳只引用。
+//!
 //! 0.1 的文字处理（`postProcessing`）和识别记录（`history`）是本体的设置，读配置时原样挪进插件自己的设置
 //! （`plugins.voice-input.settings`，`kotone_core::settings` 的 `RETIRED_VOICE_INPUT_IN_PLUGIN`）。这里照插件的
 //! [`kotone_plugin_voice_input::upgrade::plan`] 换成插件的设置（文字处理恢复默认、识别记录记几条照旧），再把以前的识别记录

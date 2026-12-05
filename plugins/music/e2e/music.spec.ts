@@ -1,7 +1,7 @@
 // 网易云音乐插件（ADR 034 第五节、ADR 038 第 4 步、ADR 068 第 4 步 4b）：第 4 步 4b 起页面是插件自己的 MCP App——音乐页
 // plugins/music/app/home.html（「插件」里点开），左侧栏底部的小播放条 app/mini.html（清单 `[sidebar]`，ADR 066 的固定位置，在放的
 // 时候才有东西），“登录过期”的卡片 app/cards/login.html（插件自带的自动化“登录过期提醒”放的）。浏览器预览里页面由
-// apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给，工具照插件 crate 回（plugins/music/ui/mock.ts：
+// apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给，工具照插件 crate 回（plugins/music/e2e/mock.ts：
 // 网易云和播放器是模拟的）。
 // 音乐页从左侧栏「插件」的卡片点开（左侧栏没有单个插件；在放的时候左侧栏底部有小播放条）。登录（网易云官方登录页的窗口，预览里
 // 没有窗口；或者插件自己出的二维码）→ 发现（每日推荐、私人 FM、我的歌单）→ 放歌和控制（页面里点的“放”记成玩家开的）；搜索结果里
@@ -40,7 +40,7 @@ const appShot = (testInfo: TestInfo, name: string) => join(testInfo.project.test
 const round7Shot = (testInfo: TestInfo, name: string) => join(testInfo.project.testDir, "..", "target", "plugin-shots", "round7", `${name}.png`);
 const preview = (page: Page, step: string) =>
   page.evaluate((s) => (window as unknown as { __kotoneMusicPreview: (s: string) => unknown }).__kotoneMusicPreview(s), step);
-/** 页面里点的“放”有没有记成玩家开的（plugins/music/ui/mock.ts 照 pageClicksMock 记的）。 */
+/** 页面里点的“放”有没有记成玩家开的（plugins/music/e2e/mock.ts 照 pageClicksMock 记的）。 */
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __kotoneMusicStarted?: { tool: string; playerStarted: boolean }[] }).__kotoneMusicStarted ?? []);
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls?: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);

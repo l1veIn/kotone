@@ -377,7 +377,6 @@
   "chat_card_lines_old_summary_more": "{count} 句 · 译成{target} · 这里是最近 {shown} 句",
   "chat_card_lines_old_heard": "原话：{text}",
   "chat_card_lines_old_heard_in": "原话（{app}）：{text}",
-  "chat_plugin_card_full": "在 Kotone 里看完整的",
   "chat_plugin_card_expand": "展开",
   "chat_ui_open_toast": "「{title}」在右侧栏等你看",
   "chat_ui_open_open": "打开",

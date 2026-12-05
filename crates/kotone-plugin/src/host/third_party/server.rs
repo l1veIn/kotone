@@ -427,7 +427,8 @@ impl Server {
         self.lock().plan.manifest.clone()
     }
 
-    /// 挂在哪些游戏上（接桥的：`activation.on_game`；适配清单：观察项挂的游戏；0.1 清单的 `games` 照旧）。
+    /// 挂在哪些游戏上（接桥的：`activation.on_game` 加上 0.2 清单可选的 `games`（第 4 步 9e-1，[`m::games_of`]）；适配清单：观察项挂的
+    /// 游戏；0.1 清单的 `games` 照旧）。
     pub fn games(&self) -> Vec<String> {
         let state = self.lock();
         match &state.plan.legacy {

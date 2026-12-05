@@ -23,5 +23,5 @@
       "@tauri-apps/plugin-dialog": ["./node_modules/@tauri-apps/plugin-dialog"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts", "../../plugins/*/ui/**/*.ts", "../../plugins/*/ui/**/*.svelte"]
+  "include": ["src/**/*.ts", "src/**/*.svelte", "vite.config.ts", "../../plugins/*/e2e/mock.ts", "../../plugins/*/e2e/*Mock.ts"]
 }

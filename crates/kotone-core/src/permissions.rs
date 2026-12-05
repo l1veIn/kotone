@@ -986,7 +986,7 @@ pub const UNTRUSTED_SOURCES: &[(&str, &str)] = &[
         "能力 / 工具 untrusted = true（第三方插件，外壳 `plugins::host::third_party`）",
     ),
     (
-        "读别人写的字的工具结果：在线文字识别、读游戏聊天、game.look、lol.scout……",
+        "读别人写的字的工具结果：在线文字识别、读游戏聊天、game.look、插件查别人战绩这类工具……",
         "能力目录 .untrusted(true)",
     ),
     (

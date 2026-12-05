@@ -603,6 +603,7 @@ impl Manifest {
             }
             Some(Start::Always) => {}
         }
+        check_games(&self.games, "games", out);
     }
 
     fn check_dependencies(&self, out: &mut Out) {

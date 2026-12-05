@@ -3,29 +3,23 @@
 //! - 设置：0.1.x 的 `music` 段由本体读配置时原样挪进 `plugins.music.settings`；老插件表不照清单存（`settingsVersion` 0）。这里照
 //!   插件的 [`upgrade::plan`] 换成清单 `[settings]` 第 1 版（音质恢复默认、音量照搬，都在“变了什么”里记一笔）。只跑一次。
 //! - 以前的推送开关 `plugins.music.pushes.login`（玩家关过“登录过期”）：推送删了，成了自带的自动化“登录过期提醒”（默认开）。
-//!   玩家关过的在“变了什么”里记一笔（[`PUSH_OFF_NOTE`]），开关本身不搬（自动化的实例这时还没记下来）。
+//!   玩家关过的在“变了什么”里记一笔（插件的 `upgrade::PUSH_OFF_NOTES`），开关本身不搬（自动化的实例这时还没记下来）。
 //! - 以前推送记着的“这一次过期”（老插件目录 `<KOTONE_HOME>/plugins/music/login-push.json`，`{"key": "login:<编号>"}`）：照搬成
 //!   插件的数据目录里的 [`login::FILE`]（`{"expiredAt": 编号}`），升级以后还没登录时还是同一次过期（卡片的 key 一样是
 //!   `login:<编号>`）。旧文件不删；新的已经有了不覆盖。
 //! - 登录凭据（凭据库里的 `music:netease`）名字没变，插件经宿主的 `secret` 读（`builtin::LEGACY_SECRETS`），这里不碰。
+//!
+//! 第 4 步 9e-1：只属于这个插件的数据（以前的推送 id 和关过时记的那一笔、以前记着过期的文件和怎么换成新的）是插件 crate 给的（`upgrade` 模块），外壳照通用的
+//! 搬法（[`super::old_data`]）。
 
 use std::path::{Path, PathBuf};
 
 use kotone_core::settings::Settings;
 use kotone_plugin_music::{login, upgrade, ID};
-use serde_json::{json, Value};
-
-/// 以前那条推送的 id（老清单 `[[pushes]]`）。
-const OLD_PUSH: &str = "login";
-/// 以前推送记着这一次过期的文件（老插件目录里）。
-const OLD_EXPIRY: &str = "login-push.json";
-
-/// 玩家关过以前的推送“登录过期”时记的一笔。
-pub(crate) const PUSH_OFF_NOTE: &str = "网易云音乐的“登录过期”卡片成了自带的自动化“登录过期提醒”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉";
 
 /// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
 pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join("plugins").join(ID).join("data")
+    super::old_data::data_dir(home, ID)
 }
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
@@ -35,38 +29,27 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    let mut changed = plan.changed;
     let mut notes = plan.notes;
-    if let Some(on) = entry.pushes.remove(OLD_PUSH) {
-        changed = true;
-        if !on {
-            notes.push(PUSH_OFF_NOTE.into());
-        }
-    }
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    notes.extend(pushes.notes);
+    let changed = plan.changed || pushes.changed;
     (changed, notes)
 }
 
 /// 以前推送记着的这一次过期照搬进插件的数据目录（见模块说明）。没有旧文件、读不懂、新的已经有了：什么都不做。
 fn carry_expiry(home: &Path) {
-    let old = home.join("plugins").join(ID).join(OLD_EXPIRY);
+    let old = super::old_data::old_dir(home, ID).join(upgrade::OLD_EXPIRY_FILE);
     let new = data_dir(home).join(login::FILE);
     if new.exists() {
         return;
     }
-    let Some(at) = std::fs::read_to_string(&old)
+    let Some(text) = std::fs::read_to_string(&old)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| {
-            v["key"]
-                .as_str()
-                .and_then(|key| key.strip_prefix("login:"))
-                .and_then(|n| n.parse::<u64>().ok())
-        })
+        .and_then(|text| upgrade::expiry_from_old(&text))
     else {
         return;
     };
-    let written = std::fs::create_dir_all(data_dir(home))
-        .and_then(|()| std::fs::write(&new, json!({ "expiredAt": at }).to_string()));
+    let written = std::fs::create_dir_all(data_dir(home)).and_then(|()| std::fs::write(&new, text));
     if let Err(error) = written {
         kotone_core::log::log(&format!(
             "升级（ADR 072）：网易云音乐以前记着的登录过期没搬过去：{error}"
@@ -77,7 +60,9 @@ fn carry_expiry(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    /// 以前那条推送关过时记的一笔（插件 crate 给的，第 4 步 9e-1 从外壳挪过去）。
+    const PUSH_OFF_NOTE: &str = kotone_plugin_music::upgrade::PUSH_OFF_NOTES[0].1;
+    use serde_json::{json, Value};
 
     fn settings_with(entry: Value) -> Settings {
         let mut settings = Settings::default();
@@ -131,11 +116,18 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let old_dir = home.path().join("plugins").join(ID);
         std::fs::create_dir_all(&old_dir).unwrap();
-        std::fs::write(old_dir.join(OLD_EXPIRY), r#"{"key":"login:1700000000000"}"#).unwrap();
+        std::fs::write(
+            old_dir.join(upgrade::OLD_EXPIRY_FILE),
+            r#"{"key":"login:1700000000000"}"#,
+        )
+        .unwrap();
         upgrade(&mut Settings::default(), home.path());
         let expiry = login::Expiry::load(Some(data_dir(home.path())));
         assert_eq!(expiry.pending(), Some(1_700_000_000_000));
-        assert!(old_dir.join(OLD_EXPIRY).exists(), "旧文件不删");
+        assert!(
+            old_dir.join(upgrade::OLD_EXPIRY_FILE).exists(),
+            "旧文件不删"
+        );
         let new = data_dir(home.path()).join(login::FILE);
         assert_eq!(
             serde_json::from_str::<Value>(&std::fs::read_to_string(&new).unwrap()).unwrap(),

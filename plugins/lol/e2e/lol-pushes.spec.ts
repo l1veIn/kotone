@@ -50,7 +50,7 @@ async function open(page: Page, options: { ocr?: boolean; width?: number } = {})
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    const { sampleChampSelect } = await import("/src/lib/ipc/lolStatsMock.ts");
+    const { sampleChampSelect } = await import("/@id/$plugins/lol/e2e/lolStatsMock.ts");
     // i18n-ignore-start：示例对话
     const select = (me = "艾瑞莉娅", ended = false) => ({
       role: "notice", text: "英雄联盟 推送：选英雄", atMs: T - 30_000,

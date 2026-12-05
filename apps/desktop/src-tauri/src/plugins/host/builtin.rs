@@ -61,18 +61,17 @@ pub struct Builtin {
     /// 没有它，调了回 `{status: "disabled"}`（和搬上桥以前插件自己回的一样，[`call`]）。新清单的工具没有 `needs`
     /// （事件、页面才有），搬上来以前就有的照旧写在这里。
     pub needs: &'static [(&'static str, &'static [&'static str])],
-    /// 关联的游戏（游戏 id，插件 crate 自己给，外壳不写游戏 id）：搬上桥以前老清单的 `games`。合成的老清单照列
-    /// （[`entry_of`]）——插件信息里“对应的游戏”、自动化页按游戏分组、开局 / 退出游戏复位哪些命名空间、`ask()` 按局
-    /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
-    /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
-    pub games: &'static [&'static str],
-    /// 清单登记的事件在事件目录里挂在 [`Self::games`] 上（第 4 步 8d-3）：不按游戏启动（`activation = "always"`）的插件的事件
-    /// 宿主照清单挂不上游戏，她看到的事件目录里写成“所有认得的游戏”。英雄联盟以前（老插件表）挂在 lol 上，搬上桥以后照旧
-    /// （8d-2b 审查发现丢了）。别的插件现在的样子不动（CS2 按游戏启动，宿主本来就挂在 cs2 上；原神现在不挂），所以一个个开。
-    pub events_in_games: bool,
     /// 学过做法的开源项目（名字，地址）：插件信息里的“参考”（ADR 049 D7）。0.2 清单没有这一节，搬上桥以前老清单的
     /// `[[references]]` 由插件 crate 给，外壳照列进合成的老清单（第 4 步 8d-2b 加的：英雄联盟的 LeagueAkari、aramhex）。
     pub references: &'static [(&'static str, &'static str)],
+    /// 聊天页最上面的「准备好了吗」（ADR 051）里给这个插件一行：插件开着、这个数据开关（清单 `[[sources]]` 的 id）开着才算好，
+    /// 不好时按钮当场打开（`plugins_list` 的 `bridge.ready`）。第 4 步 9e-1 起由插件 crate 给（插件 crate 导出的 `READY_SOURCE`，
+    /// 这里只引用；以前外壳的聊天页认英雄联盟）。
+    pub ready_source: Option<&'static str>,
+    /// 她的工具清单里这个插件的工具归哪一组（`kotone_agent::catalog::GROUPS` 的 id；`tools.find` 按组找）：None 归“应用”。第 4 步
+    /// 9e-1 以前 `kotone_agent::catalog::group_of` 按插件 id 把英雄联盟、网易云的归“游戏”，照旧由插件 crate 导出的 `TOOL_GROUP`
+    /// 给，这里只引用。
+    pub tool_group: Option<&'static str>,
 }
 
 /// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
@@ -169,10 +168,11 @@ pub const BUILTINS: &[Builtin] = &[
         old_pages: kotone_plugin_lol::OLD_PAGES,
         // 以前老工具说明的 needs（读客户端数据、用网上的统计、操作客户端）
         needs: kotone_plugin_lol::tools::TOOL_NEEDS,
-        // 以前的老清单 games = ["lol"]（新清单 `activation = "always"`，不按游戏启动）
-        games: kotone_plugin_lol::GAMES,
-        events_in_games: true,
         references: kotone_plugin_lol::REFERENCES,
+        // 聊天页「准备好了吗」里一行：插件开着、读客户端开着（LoL happy path，ADR 051；第 4 步 9e-1 以前外壳的聊天页认英雄联盟）
+        ready_source: kotone_plugin_lol::READY_SOURCE,
+        // 她的工具清单里归“游戏”组（第 4 步 9e-1 以前 kotone-agent 按插件 id 认）
+        tool_group: kotone_plugin_lol::TOOL_GROUP,
     },
     // CS2（ADR 036 D9 / 047 第 3 期 / 068，第 4 步 7a 从老插件表搬上来）：收 CS2 官方游戏状态接口的数据，事件、状态表和自带的
     // 四条自动化（下包倒数、赛点、半场、比赛结束：以前的五个推送）。排在最前面：插件页、她的清单里照旧在 LoL 后面、游戏库前面
@@ -205,10 +205,9 @@ pub const BUILTINS: &[Builtin] = &[
             (kotone_plugin_cs2::TOOL_STATE, &[kotone_plugin_cs2::SOURCE]),
             (kotone_plugin_cs2::TOOL_ROUNDS, &[kotone_plugin_cs2::SOURCE]),
         ],
-        // 以前的老清单 games = ["cs2"]
-        games: kotone_plugin_cs2::GAMES,
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
     Builtin {
         manifest: kotone_plugin_game_library::MANIFEST,
@@ -246,9 +245,9 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_game_library::SKILLS,
         old_pages: &[],
         needs: &[],
-        games: &[],
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
     // 语音输入（ADR 070）：文字处理和识别记录（以前本体的 postprocess.* / history.*），自带“语音输入”那条自动化（第 2 期）
     Builtin {
@@ -294,9 +293,9 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_voice_input::SKILLS,
         old_pages: &[],
         needs: &[],
-        games: &[],
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
     // 游戏语音（ADR 020 / 068，第 4 步 3b 从老插件表搬上来）：虚拟麦克风 VB-CABLE、转发、入口 game_voice.say 的方法
     Builtin {
@@ -332,9 +331,9 @@ pub const BUILTINS: &[Builtin] = &[
         // 3c 以前的首页、“她对队友说了”页面（外壳里的 Svelte）
         old_pages: kotone_plugin_game_voice::OLD_PAGES,
         needs: &[],
-        games: &[],
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
     // 网易云音乐（ADR 034 / 038 / 068，第 4 步 4a 从老插件表搬上来）：她的 music.player（以前叫 music）、音乐页的 music.*、
     // 登录过期的事件和自带的“登录过期提醒”
@@ -377,9 +376,10 @@ pub const BUILTINS: &[Builtin] = &[
         // 插件的音乐页
         old_pages: kotone_plugin_music::OLD_PAGES,
         needs: &[],
-        games: &[],
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        // 她的工具清单里归“游戏”组（第 4 步 9e-1 以前 kotone-agent 按插件 id 认）
+        tool_group: kotone_plugin_music::TOOL_GROUP,
     },
     // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
     Builtin {
@@ -434,11 +434,9 @@ pub const BUILTINS: &[Builtin] = &[
                 &[kotone_plugin_genshin::SOURCE],
             ),
         ],
-        // 以前的老清单 games = ["genshin"]：插件信息“对应原神”、自动化页按原神分组、原神退出时复位它的状态表、ask() 按局计数
-        // （5a 审查：搬上桥时丢了）
-        games: kotone_plugin_genshin::GAMES,
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
     // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；6c 删了旧的显示一句的工具、推送“这局的同传”和外壳替它做
@@ -489,9 +487,9 @@ pub const BUILTINS: &[Builtin] = &[
         skills: kotone_plugin_interpreter::SKILLS,
         old_pages: kotone_plugin_interpreter::OLD_PAGES,
         needs: &[],
-        games: &[],
-        events_in_games: false,
         references: &[],
+        ready_source: None,
+        tool_group: None,
     },
 ];
 
@@ -698,14 +696,6 @@ pub fn legacy_secret(key: &str) -> Option<&'static str> {
     })
 }
 
-/// 走插件桥的内置插件登记的事件在事件目录里挂在哪些游戏上（[`Builtin::events_in_games`] 开着的给 [`Builtin::games`]，别的
-/// 照宿主给的不动：空）。
-pub fn event_games(plugin: &str) -> &'static [&'static str] {
-    find(plugin)
-        .filter(|b| b.events_in_games)
-        .map_or(&[], |b| b.games)
-}
-
 /// 这个插件是不是走插件桥的内置插件；是的话给它那一行。
 pub fn find(plugin: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| parse(b).id == plugin)
@@ -746,7 +736,13 @@ pub fn describe(builtin: &Builtin) -> Value {
         "library": library,
         // 工具的显示名（清单 `[[tools]] title`）：界面找不到中文名时用（聊天里工具那一行、后台的事、「设置 → 权限」）
         "tools": manifest.tools.iter().filter_map(|t| t.title.as_ref().map(|title| json!({"name": t.name, "title": title}))).collect::<Vec<_>>(),
+        // 副作用标了 `input` 的工具（替玩家往游戏聊天里发，[`types_into_games`]）：聊天里那一行折叠时写发出去的字（第 4 步 9e-1，
+        // 以前界面认英雄联盟的一键喊话）
+        "typesIntoGames": builtin.side_effects.iter().filter(|(_, effects)| effects.contains(&"input")).map(|(name, _)| *name).collect::<Vec<_>>(),
     });
+    if let Some(source) = builtin.ready_source {
+        out["ready"] = json!({"source": source});
+    }
     // 左侧栏底部的小页面（清单 `[sidebar]`，ADR 066 固定位置，同一时间只给一个插件：界面照 `ui.sidebarApp` 挑谁占着）
     if let Some(sidebar) = &manifest.sidebar {
         out["sidebar"] = json!({"uri": sidebar.uri});
@@ -831,15 +827,9 @@ pub fn entries() -> &'static [Arc<PluginEntry>] {
 /// 包成老插件契约的 `Plugin`，叫 `BridgePlugin`）。
 pub(crate) fn entry_of(builtin: &Builtin) -> PluginEntry {
     let bridge = parse(builtin);
-    // 关联的游戏：内置表补的（老清单的 `games`）加上按游戏启动的（`[activation] on_game`）
-    let mut games: Vec<String> = builtin.games.iter().map(|g| g.to_string()).collect();
-    if let Some(kotone_plugin::manifest::Start::OnGame(on_game)) = bridge.start() {
-        games.extend(
-            on_game
-                .into_iter()
-                .filter(|g| !builtin.games.contains(&g.as_str())),
-        );
-    }
+    // 关联的游戏：清单的 `games` 加上按游戏启动的（`[activation] on_game`，[`kotone_plugin::Manifest::all_games`]）。第 4 步 9e-1
+    // 以前清单没有 `games`，由内置表补（`Builtin::games`，搬上桥以前老清单的 `games`）
+    let games = bridge.all_games();
     // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进插件表
     let tools = bridge
         .tools
@@ -1739,6 +1729,61 @@ mod tests {
             "talk"
         );
         assert_eq!(describe(find("cs2").unwrap())["hotkeys"], json!([]));
+    }
+
+    /// 第 4 步 9e-1：聊天页「准备好了吗」里给哪个插件一行、看哪个数据开关（`bridge.ready`），和聊天里哪些工具的那一行写发出去的字
+    /// （`bridge.typesIntoGames`）都由插件桥给，界面不认插件 id；她的工具分组由内置插件表给，kotone-agent 不认插件 id。以前只认
+    /// 英雄联盟（读客户端）、它的一键喊话、英雄联盟和网易云归“游戏”：照旧是它们。
+    #[test]
+    fn the_ready_row_the_tools_that_type_and_the_tool_group_come_from_the_plugin_table() {
+        for builtin in BUILTINS {
+            let manifest = parse(builtin);
+            let described = describe(builtin);
+            match builtin.ready_source {
+                Some(source) => {
+                    assert!(
+                        manifest.sources.iter().any(|s| s.id == source),
+                        "{}",
+                        manifest.id
+                    );
+                    assert_eq!(described["ready"], json!({"source": source}));
+                }
+                None => assert!(described.get("ready").is_none(), "{}", manifest.id),
+            }
+            let typing: Vec<&str> = described["typesIntoGames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap())
+                .collect();
+            for tool in manifest.tools.iter().map(|t| t.name.as_str()) {
+                assert_eq!(typing.contains(&tool), types_into_games(tool), "{tool}");
+            }
+        }
+        let ready: Vec<String> = BUILTINS
+            .iter()
+            .filter(|b| b.ready_source.is_some())
+            .map(|b| parse(b).id)
+            .collect();
+        assert_eq!(ready, [kotone_plugin_lol::ID]);
+        // 她的工具清单里归“游戏”组的插件（第 4 步 9e-1 以前 kotone-agent 按插件 id 认）：照旧是英雄联盟和网易云，别的归“应用”
+        let game: Vec<String> = BUILTINS
+            .iter()
+            .filter(|b| b.tool_group.is_some())
+            .map(|b| {
+                assert_eq!(b.tool_group, Some("game"));
+                parse(b).id
+            })
+            .collect();
+        assert_eq!(game, [kotone_plugin_lol::ID, kotone_plugin_music::ID]);
+        assert_eq!(
+            describe(find(kotone_plugin_lol::ID).unwrap())["typesIntoGames"],
+            json!([kotone_plugin_lol::tools::TOOL_SHOUT])
+        );
+        assert_eq!(
+            describe(find("voice-input").unwrap())["typesIntoGames"],
+            json!(["voice-input.resend"])
+        );
     }
 
     /// 控制台通道的开关搬进了游戏库（ADR 069 第 4 期）：游戏库往 autoexec.cfg 写的那一行，发聊天时地基照旧认得（同一个格式，

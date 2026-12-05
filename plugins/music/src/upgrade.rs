@@ -24,6 +24,30 @@ pub const VOLUME: &str = "volume";
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
 const RESERVED: &[&str] = &["trusted"];
 
+/// 以前的推送开关 `plugins.music.pushes.login`（“登录过期”）→ 玩家关过时“变了什么”里记的一笔。推送删了，成了自带的自动化
+/// “登录过期提醒”（默认开），开关本身不搬（自动化的实例这时还没记下来）。外壳照通用的搬法去掉开关、记这一笔（第 4 步 9e-1 从
+/// 外壳挪来，一字没改）。
+pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
+    "login",
+    "网易云音乐的“登录过期”卡片成了自带的自动化“登录过期提醒”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
+)];
+
+/// 以前推送记着“这一次过期”的文件（老插件目录 `<KOTONE_HOME>/plugins/music/` 里，`{"key": "login:<编号>"}`）。
+pub const OLD_EXPIRY_FILE: &str = "login-push.json";
+
+/// 以前推送记着的这一次过期 → 插件数据目录里 [`crate::login::FILE`] 的内容（`{"expiredAt": 编号}`）：升级以后还没登录时还是同一次
+/// 过期（卡片的 key 一样是 `login:<编号>`）。读不懂的是 None。外壳照通用的搬法写（新的已经有了不覆盖，旧文件不删）。
+pub fn expiry_from_old(old: &str) -> Option<String> {
+    let at = serde_json::from_str::<Value>(old)
+        .ok()?
+        .get("key")?
+        .as_str()?
+        .strip_prefix("login:")?
+        .parse::<u64>()
+        .ok()?;
+    Some(serde_json::json!({ "expiredAt": at }).to_string())
+}
+
 /// 升级这一次要做的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {

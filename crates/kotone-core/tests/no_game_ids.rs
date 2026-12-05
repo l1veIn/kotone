@@ -5,8 +5,13 @@
 //!   不算；插件（`plugins/`）和 e2e（`apps/desktop/e2e`）不扫。**测试代码不扫**（`tests/` 目录、`tests.rs` / `*_tests.rs` /
 //!   `tests_*.rs`、`#[cfg(test)]` 的模块、浏览器预览的假后端 `*Mock.ts`）：它们拿真的游戏 id 当测试数据（录下来的对局、以前的
 //!   游戏配置对拍），不是本体认得哪个游戏——ADR 没写测试算不算，按“本体的行为不认游戏”理解，报告里写了，待玩家定。
-//!   还没重做的老插件经老 api 带进本体的、升级用的、工具说明里举的例子，暂时挪不动的列在 [`ALLOWED`]：每个文件写明几处、
-//!   为什么、哪一期删；处数变了（多了或少了）这个测试就失败，要回来改这张表。
+//!   留着的列在 [`ALLOWED`]（第 4 步 9e-1 删完了 068 收尾的项，剩下长期留着的和第三方预设那一期的）：每个文件写明几处、
+//!   为什么、什么时候删；处数变了（多了或少了）这个测试就失败，要回来改这张表。
+//! - **长期例外：外壳 `apps/desktop/src-tauri/src/plugins/<插件>.rs` 里的升级步骤**（ADR 072 一次性升级：英雄联盟的
+//!   `move_shout_hotkeys_in`、`moved_but_stopped`、`rename_chat_method`、`carry_data_once`……，语音输入的搬键和文字处理）。它们只属于
+//!   某一个插件，但要在宿主启动、插件桥起来以前改玩家的设置和热键表，插件自己做不了。插件特有的数据（提示原文、旧 id、要搬的
+//!   文件名）第 4 步 9e-1 起由插件 crate 导出（`kotone_plugin_<插件>::upgrade`），外壳的这几个文件只引用，所以这里扫不出游戏 id；
+//!   语音输入那张表 9e-2 挪。0.3 不再认 rc.17（0.2.0 以前的数据）时连同这些步骤一起删。
 //! - 游戏中心和游戏配置的名字（`GameProfile`、`activeProfileId`、`games::Hub`）grep 不到；升级时丢掉旧设置要认得
 //!   `activeProfileId` 的那几处列在 [`OLD_NAMES_ALLOWED`]。
 
@@ -20,38 +25,12 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
-/// 暂时挪不动的：（文件，几处，为什么、哪一期删）。
+/// 留着的：（文件，几处，为什么）。第 4 步 9e-1（ADR 068 收尾）删完了 ADR 068 收尾要删的项：她的工具分组、聊天页的开箱清单和喊话
+/// 卡片、浏览器预览的示例数据、工具说明和热键说明里举的例子都挪进了插件或换成了通用的。剩下的：长期留着的（插件 id 的保留名、
+/// 测试用的服务器、升级认得旧数据、快照还原表里已经发出去的旧原文）；第三方插件预设挪出 `crates/` 那一期一起删的；她的设置说明
+/// `plugins.*` 逐个写内置插件的 id（改成照插件清单生成那一期删）。
 const ALLOWED: &[(&str, usize, &str)] = &[
-    // ---- 还没重做的英雄联盟插件经老 api / 老界面带进本体的（ADR 068 收尾那一期删）----
-    // 第 4 步 8e 删了五项：pluginUi.ts（宿主编进来的英雄联盟界面）、PluginCard / McpAppFrame / Floating（悬浮窗里的对局页特判，
-    // 换成清单 `[[cards]] page`；8e 审查又删了 `floating`，悬浮窗里一律只有摘要）、companion/agent/cards.rs（点开局战绩开对局页，
-    // 换成后端照清单的 `card_page_of`）。下面几项英雄联盟这几小期没碰，留给 068 收尾（8e 审查改了理由的字，项和处数没动）
-    (
-        "crates/kotone-agent/src/catalog.rs",
-        1,
-        "她的工具分组把英雄联盟插件的工具归到“游戏”组；插件自己报分组以后删（068 收尾删）",
-    ),
-    (
-        "apps/desktop/src/lib/agentChat/ReadyChecklist.svelte",
-        5,
-        "聊天页的“英雄联盟开箱清单”（LoL happy path）；挪进插件（068 收尾删）",
-    ),
-    (
-        "apps/desktop/src/lib/agentChat/ToolCallCard.svelte",
-        1,
-        "英雄联盟喊话工具的卡片特判；068 收尾删",
-    ),
-    (
-        "apps/desktop/src/lib/agent.ts",
-        10,
-        "浏览器预览里的示例对话和用量（英雄联盟插件的工具和页面）；换成插件自己的预览数据（068 收尾删）",
-    ),
-    (
-        "apps/desktop/src/lib/automation.ts",
-        6,
-        "浏览器预览里的示例自动化（英雄联盟、绝区零一条龙）；068 收尾删英雄联盟的 / 第三方预设挪走那一期换掉",
-    ),
-    // ---- 第三方插件的预设（绝区零一条龙，ADR 047）：预设挪进插件目录那一期删 ----
+    // ---- 第三方插件的预设（绝区零一条龙，ADR 047）：预设挪进插件目录那一期删（不是 068 收尾）----
     (
         "crates/kotone-plugin/src/host/third_party/manifest.rs",
         2,
@@ -62,7 +41,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         2,
         "“一条龙跑完放一行字”模板（要绝区零一条龙的预设）；同上",
     ),
-    // ---- 第三方插件不许冒用的名字：本体要认得 ----
+    (
+        "apps/desktop/src/lib/automation.ts",
+        2,
+        "浏览器预览里和后端 library::templates() 一样的“一条龙跑完放一行字”模板；同上（英雄联盟的示例 9e-1 挪进了插件的 e2e/mock.ts）",
+    ),
+    // ---- 长期：第三方插件不许冒用的名字，本体要认得 ----
     (
         "crates/kotone-plugin/src/naming.rs",
         3,
@@ -73,7 +57,15 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         1,
         "测试用的第三方插件服务器（examples/，只给测试和手工试）；不删",
     ),
-    // ---- 升级（ADR 072）：认得旧数据才搬得走 ----
+    // ---- 她的设置说明（plugins.*）：逐个写内置插件的 id，她照它替玩家开关插件 ----
+    (
+        "crates/kotone-core/src/config/foundation.rs",
+        1,
+        "她的设置说明 plugins.* 逐个写内置插件的 id 和名字（lol（英雄联盟、cs2（CS2、genshin（原神……：她照它写 \
+         plugins.<id>.enabled，外壳的 every_plugin_is_in_her_settings_guide 查每个内置插件都写着）；改成照插件清单生成那一期删\
+         （9e-2 和游戏库、语音输入两个缺口一起由玩家定）",
+    ),
+    // ---- 长期：升级（ADR 072）认得旧数据才搬得走 ----
     (
         "crates/kotone-core/src/settings.rs",
         2,
@@ -84,36 +76,13 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         3,
         "升级时认得以前内置的两条英雄联盟自动化（ADR 067 第 5 期）；同上",
     ),
-    // ---- 工具 / 配置说明里举的例子（英雄联盟插件的工具名、页面地址）：说明文字有快照锁着，068 收尾一起换成通用例子 ----
-    (
-        "crates/kotone-core/src/catalog/capability.rs",
-        1,
-        "说明里举的例子 lol.shout；068 收尾删",
-    ),
-    (
-        "crates/kotone-core/src/catalog/host/automation.rs",
-        2,
-        "说明里举的例子 lol.*；068 收尾删",
-    ),
-    (
-        "crates/kotone-core/src/catalog/host/foundation.rs",
-        4,
-        "说明里举的例子 ui://kotone/lol/…、lol.*；068 收尾删",
-    ),
-    (
-        "crates/kotone-core/src/permissions.rs",
-        1,
-        "权限说明里举的例子 lol.scout；068 收尾删",
-    ),
+    // ---- 长期：快照还原表里已经发出去的旧原文（快照不重新生成，四个出口的快照测试照它还原回去再比）----
     (
         "crates/kotone-core/src/catalog/host/mod.rs",
-        6,
-        "说明里举的例子 lol.scout，和快照测试还原用的 069 第 4 期以前的 on.event 说明（lol.*）、第 4 步 8d-2b 审查以前的 ui.open 说明（REWORDED_IN_068_8D 的两段：ui://lol/…、ui://kotone/lol/…）；068 收尾删",
-    ),
-    (
-        "crates/kotone-core/src/config/foundation.rs",
-        2,
-        "配置说明里举的例子（plugins.lol……）；068 收尾删",
+        11,
+        "还原表里以前的说明：REWORDED_IN_068_9E 的四段和 UI_OPEN_PAGE_068_9E（9e-1 以前举的 lol.shout、lol.scout、lol.*、\
+         ui://lol/…、ui://kotone/lol/match）、REWORDED_IN_068_8D 的两段（8d-2b 审查前后的 ui.open）、ON_EVENT_069_4 的两段\
+         （on.event 的 lol.*）、REWORDED_IN_061 的 automation.run 那两段（lol.scout）；快照还在就留着",
     ),
 ];
 

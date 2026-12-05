@@ -14,7 +14,8 @@
   import { changedLocations, openLocation } from "../stores/navigation";
   import { openExternal } from "$lib/ipc";
   import PluginCard from "./PluginCard.svelte";
-  import { pluginToolLabel } from "../pluginUi";
+  import { pluginToolLabel, pluginTypesIntoGames } from "../pluginUi";
+  import { pluginsStore } from "../plugins";
   import ThirdPartyAskActions from "./ThirdPartyAskActions.svelte";
 
   let { tool, runActive = false, ask, onAnswer, onOpenCard }: {
@@ -32,15 +33,16 @@
   const presentation = $derived(toolPresentation(tool.status, runActive));
   const title = $derived(pluginToolLabel(tool.call.name) ?? toolCallLabel(tool.call.name, tool.call.arguments));
   const saved = $derived(tool.call.name.startsWith("saved."));
-  /** 发到游戏聊天（game_chat.send，英雄联盟一键喊话 lol.shout 也走这个入口）：折叠时那一行就写发的字
-   * （2026-11-27 玩家：“要，直接显示发的字”）。game_chat.send 取参数的 text；lol.shout 的字是插件现生成的，取结果里的第一行
-   * （只看不发的 preview 不算）。多行取第一行，太长截断。 */
+  /** 发到游戏聊天（game_chat.send，插件替玩家发的工具也走这个入口）：折叠时那一行就写发的字
+   * （2026-11-27 玩家：“要，直接显示发的字”）。game_chat.send 取参数的 text；插件替玩家发的工具（`bridge.typesIntoGames`，
+   * 例如一键喊话）的字是插件现生成的，取结果 `lines` 的第一行（只看不发的 preview 不算；结果里没有 `lines` 的不写）。多行取第一行，
+   * 太长截断。第 4 步 9e-1 以前这里认英雄联盟一键喊话的工具名。 */
   const sentText = $derived.by(() => {
     const firstLine = (text: unknown) => (typeof text === "string" ? text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "" : "");
     let text = "";
     try {
       if (tool.call.name === "game_chat.send") text = firstLine((JSON.parse(tool.call.arguments || "{}") as { text?: unknown }).text);
-      else if (tool.call.name === "lol.shout" && tool.status === "completed") {
+      else if (tool.status === "completed" && pluginTypesIntoGames(tool.call.name, $pluginsStore)) {
         const result = JSON.parse(tool.content ?? "") as { preview?: boolean; lines?: unknown[] };
         if (!result.preview && Array.isArray(result.lines)) text = firstLine(result.lines[0]);
       }

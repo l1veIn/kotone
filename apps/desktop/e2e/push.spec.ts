@@ -50,7 +50,7 @@ async function open(page: Page, options: { legacy?: boolean; held?: "update" | "
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    const { sampleMatch } = await import("/src/lib/ipc/lolMock.ts");
+    const { sampleMatch } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
     // i18n-ignore-start：示例对话
     const record = (key: string, title: string, data: unknown) => ({
       plugin: "lol", pluginName: "英雄联盟", trigger: key.startsWith("opening") ? "opening" : "summary",

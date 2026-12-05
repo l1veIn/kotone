@@ -1,7 +1,7 @@
 // 语音输入插件（ADR 070 第 1 期）的两页：「识别记录」「文字处理」是它的 MCP App（plugins/voice-input/app/records.html、
 // processing.html），在「插件」里点开「语音输入」看到，上面一排切换。怎么处理在插件页的「设置」里改（宿主照清单画的表单，
 // 页面里的“改设置”“改”打开它）。浏览器预览里页面由 apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给
-// （和桌面端的回环代理一样），工具照插件 crate 回（plugins/voice-input/ui/mock.ts：她没有 Key，自带的屏蔽词表、两条示例记录）。
+// （和桌面端的回环代理一样），工具照插件 crate 回（plugins/voice-input/e2e/mock.ts：她没有 Key，自带的屏蔽词表、两条示例记录）。
 // 以前的“语音输入”位置（以前的对话里引用着）落到这里；里面的“语音识别”还归本体。
 import { expect, test, type Frame, type Page } from "@playwright/test";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";
@@ -18,7 +18,7 @@ async function appFrame(page: Page, name: "records" | "processing"): Promise<Fra
   return page.frames().find((f) => pattern.test(f.url()))!;
 }
 
-/** 「插件」里点开「语音输入」。`seed`：预览数据（ui/mock.ts 的 `__kotoneVoiceInputSeed`），页面加载前放。 */
+/** 「插件」里点开「语音输入」。`seed`：预览数据（e2e/mock.ts 的 `__kotoneVoiceInputSeed`），页面加载前放。 */
 async function openVoiceInput(page: Page, seed?: unknown) {
   await page.setViewportSize({ width: 1280, height: 860 });
   if (seed) await page.addInitScript((s) => { (window as unknown as { __kotoneVoiceInputSeed: unknown }).__kotoneVoiceInputSeed = s; }, seed);

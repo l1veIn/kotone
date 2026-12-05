@@ -7,22 +7,19 @@
 //! （`<KOTONE_HOME>/plugins/game-voice/data/default-mic.json`，已经有了的不覆盖）。只跑一次：换过以后没有旧键。
 //!
 //! 以前的推送开关 `plugins.game-voice.pushes.said`（玩家关过“她对队友说了”）：推送删了，成了自带的自动化“替你说了一句以后留一张
-//! 卡片”（默认开）。玩家关过的在“变了什么”里记一笔（[`PUSH_OFF_NOTE`]），开关本身不搬（自动化的实例这时还没记下来）。
+//! 卡片”（默认开）。玩家关过的在“变了什么”里记一笔（插件的 `upgrade::PUSH_OFF_NOTES`），开关本身不搬（自动化的实例这时还没记下来）。
+//!
+//! 第 4 步 9e-1：只属于这个插件的数据（以前的推送 id 和关过时记的那一笔）是插件 crate 给的（`upgrade` 模块），外壳照通用的
+//! 搬法（[`super::old_data`]）。
 
 use std::path::{Path, PathBuf};
 
 use kotone_core::settings::Settings;
 use kotone_plugin_game_voice::{remembered, upgrade, ID};
 
-/// 以前那条推送的 id（老清单 `[[pushes]]`）。
-const OLD_PUSH: &str = "said";
-
-/// 玩家关过以前的推送“她对队友说了”时记的一笔。
-pub(crate) const PUSH_OFF_NOTE: &str = "游戏语音的“她对队友说了”卡片成了自带的自动化“替你说了一句以后留一张卡片”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉";
-
 /// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
 pub(crate) fn data_dir(home: &Path) -> PathBuf {
-    home.join("plugins").join(ID).join("data")
+    super::old_data::data_dir(home, ID)
 }
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
@@ -31,14 +28,10 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.enabled, &mut entry.settings);
-    let mut changed = plan.changed;
     let mut notes = plan.notes;
-    if let Some(on) = entry.pushes.remove(OLD_PUSH) {
-        changed = true;
-        if !on {
-            notes.push(PUSH_OFF_NOTE.into());
-        }
-    }
+    let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
+    notes.extend(pushes.notes);
+    let changed = plan.changed || pushes.changed;
     if !plan.remembered.is_empty() {
         let data = data_dir(home);
         if remembered::path(&data).exists() {
@@ -57,6 +50,8 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 以前那条推送关过时记的一笔（插件 crate 给的，第 4 步 9e-1 从外壳挪过去）。
+    const PUSH_OFF_NOTE: &str = kotone_plugin_game_voice::upgrade::PUSH_OFF_NOTES[0].1;
     use serde_json::{json, Value};
 
     fn settings_with(entry: Value) -> Settings {

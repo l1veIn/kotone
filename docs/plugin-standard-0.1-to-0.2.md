@@ -57,6 +57,7 @@ Kotone 0.2 照玩家 `mcp.json` 里的一项起你的服务器，按它给的清
 |---|---|
 | `"games": ["zzz"]` | `activation = { on_game = ["zzz"] }`：这个游戏开了才起你的进程，关了过 60 秒停 |
 | 不写 = 不挂在游戏上 | `activation = "always"`（Kotone 开着就一直开着）或 `"on_demand"`（第一次有人用工具时起，不写就是它） |
+| `"games": ["zzz"]`，但要一直开着（不等游戏开） | `activation = "always"` 加顶层的 `games = ["zzz"]`（可选，第 4 步 9e-1 加的）：一直开着；「自动化」页里你的事件照样分在这个游戏下面，这个游戏新开一局时复位你的状态表命名空间，`ask()` 按它的每局计数（标准 3.7） |
 
 要定时查东西的（有观察项的）插件要在跑：用 `always` 或 `on_game`。Steam 插件用 `always`。
 

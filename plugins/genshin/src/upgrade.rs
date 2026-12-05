@@ -22,6 +22,19 @@ pub const PATH_MAX: usize = 260;
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
 const RESERVED: &[&str] = &["trusted"];
 
+/// 以前的推送开关 `plugins.genshin.pushes.runs`（“BetterGI 的运行”）→ 玩家关过时“变了什么”里记的一笔。推送删了，成了自带的
+/// 自动化“BetterGI 任务进度”（默认开），开关本身不搬（自动化的实例这时还没记下来）。外壳照通用的搬法去掉开关、记这一笔（第 4 步
+/// 9e-1 从外壳挪来，一字没改）。
+pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
+    "runs",
+    "原神的“BetterGI 的运行”卡片成了自带的自动化“BetterGI 任务进度”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
+)];
+
+/// 老插件目录（`<KOTONE_HOME>/plugins/genshin/`）里照搬进数据目录的：接收端地址（`webhook.json`：端口和令牌，令牌不变，BetterGI
+/// 里填好的通知地址照旧能用）、运行记录、改 BetterGI 配置前的备份（卸载时的 cleanup 也找得到）。外壳照通用的搬法复制（旧的
+/// 不删；新的已经有了不覆盖）。
+pub const CARRIED: &[&str] = &["webhook.json", "runs.json", "backups"];
+
 /// 升级这一次要做的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {

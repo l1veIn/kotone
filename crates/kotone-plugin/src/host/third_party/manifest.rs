@@ -15,7 +15,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::{Manifest, ReadError, Rules, Start};
+use crate::{Manifest, ReadError, Rules};
 
 use super::tools::short_text;
 
@@ -237,12 +237,9 @@ pub fn stub_manifest(id: &str) -> Manifest {
     .expect("合成的清单字段都对")
 }
 
-/// 清单里挂的游戏（`activation = { on_game = [...] }`）。
+/// 清单里挂的游戏（`activation = { on_game = [...] }` 加上第 4 步 9e-1 起的可选 `games`，[`Manifest::all_games`]）。
 pub fn games_of(manifest: &Manifest) -> Vec<String> {
-    match manifest.start() {
-        Some(Start::OnGame(games)) => games,
-        _ => Vec::new(),
-    }
+    manifest.all_games()
 }
 
 // ---------- Kotone 带的适配清单 ----------
@@ -422,6 +419,7 @@ pub fn event_fields(schema: &Value) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Start;
 
     /// 三种：0.2 的读成清单；0.1 的读出游戏、事件、风险；坏的说原因。
     #[test]

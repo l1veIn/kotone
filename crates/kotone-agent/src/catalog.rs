@@ -271,8 +271,7 @@ pub fn group_of(name: &str) -> &'static str {
         "models" | "speech" | "stt" | "wake" => "models",
         "shell" | "file" => "computer",
         "browser" => "browser",
-        "music" | "lol" => "game",
-        // 别的（插件的工具，游戏库、语音输入……，没有单列的）都归“应用”；按关键词查照样找得到（说明里有）
+        // 别的（插件的工具：插件没给分组的，游戏库、语音输入……，[`plugin_entries`]）都归“应用”；按关键词查照样找得到（说明里有）
         _ => "app",
     }
 }
@@ -667,18 +666,25 @@ fn spec_entry(spec: &kotone_core::catalog::tool::ToolSpec, source: Source) -> To
     }
 }
 
-/// 开着的插件给她的工具（宿主已经按开关、`visibility` 和数据开关挑好）。
+/// 开着的插件给她的工具（宿主已经按开关、`visibility` 和数据开关挑好）。分组照插件给的（[`Offer::group`]，第 4 步 9e-1 以前
+/// 本体按插件 id 把英雄联盟、网易云的归“游戏”）；没给的照工具名（插件的都归“应用”）。
+///
+/// [`Offer::group`]: kotone_core::catalog::tool::Offer::group
 pub fn plugin_entries(offers: &[kotone_core::catalog::tool::Offer]) -> Vec<ToolEntry> {
     offers
         .iter()
         .flat_map(|offer| {
             offer.tools.iter().filter(|t| t.for_model()).map(|t| {
-                spec_entry(
+                let mut entry = spec_entry(
                     t,
                     Source::Plugin {
                         plugin: offer.plugin.clone(),
                     },
-                )
+                );
+                if let Some(group) = offer.group {
+                    entry.group = group;
+                }
+                entry
             })
         })
         .collect()

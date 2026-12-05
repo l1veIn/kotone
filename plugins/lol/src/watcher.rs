@@ -96,7 +96,7 @@ const CONCURRENCY: usize = 2;
 const SCOUT_WAIT: Duration = Duration::from_secs(12);
 /// 英雄联盟的游戏配置 id（报事件时的 `game`）。
 const LOL: &str = "lol";
-/// “读客户端数据”开关（plugin.toml 的 sources）。
+/// “读客户端数据”开关（plugin.toml 的 sources）。外壳的聊天页「准备好了吗」里这个插件占一行也看它（内置插件表的 `ready_source`，第 4 步 9e-1）。
 pub const SOURCE_CLIENT: &str = "client";
 
 /// “读客户端数据”不可用的原因：客户端没开。

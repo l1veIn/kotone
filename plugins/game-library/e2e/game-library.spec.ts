@@ -1,7 +1,7 @@
 // 「游戏库」页（ADR 069 第 4 期）：原来本体的「游戏列表」页（GamePage.svelte）挪进游戏库插件，成了它的 MCP App
 // （plugins/game-library/app/main.html）。左侧栏的「游戏列表」（名字没改，改不改待玩家定）和「插件」里点开它是同一个页面。浏览器预览里页面由
 // apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给（和桌面端的回环代理一样），工具照插件 crate 回
-// （plugins/game-library/ui/mock.ts）。
+// （plugins/game-library/e2e/mock.ts）。
 // 前四条从 apps/desktop/e2e/game-profile.spec.ts 搬来（那个文件删了）：启动路径、自动检测、本机的游戏、控制台通道；删掉的两条
 // （陪玩说明只读、英雄联盟那一节和游戏事件）和去掉的断言写在最后的说明里。后面几条是这一期新的：导出导入、删掉自己加的、战网和更新、
 // 英文界面、游戏库关着时侧栏的说明。悬浮窗里走插件桥的内置插件的卡片只显示摘要在 apps/desktop/e2e/plugin-app-host.spec.ts。
@@ -24,7 +24,7 @@ async function libraryFrame(page: Page): Promise<Frame> {
   return frame;
 }
 
-/** 左侧栏点「游戏列表」（打开的是游戏库的页面）。`seed`：游戏库预览数据（ui/mock.ts 的 `__kotoneGameLibrarySeed`），页面加载前放。 */
+/** 左侧栏点「游戏列表」（打开的是游戏库的页面）。`seed`：游戏库预览数据（e2e/mock.ts 的 `__kotoneGameLibrarySeed`），页面加载前放。 */
 async function openLibrary(page: Page, { width = 1280, height = 820, seed }: { width?: number; height?: number; seed?: unknown } = {}) {
   await page.setViewportSize({ width, height });
   if (seed) await page.addInitScript((s) => { (window as unknown as { __kotoneGameLibrarySeed: unknown }).__kotoneGameLibrarySeed = s; }, seed);

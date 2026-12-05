@@ -274,6 +274,10 @@ pub fn split_id(id: &str) -> Option<(&str, &str)> {
 
 /// 插件 id。
 pub const ID: &str = "music";
+
+/// 她的工具清单里这个插件的工具归哪一组（kotone-agent 的组 id，`tools.find` 按组找）：“游戏”。外壳的内置插件表照引用
+/// （`tool_group`，第 4 步 9e-1 以前 kotone-agent 按插件 id 认）；要不要进清单待玩家定。
+pub const TOOL_GROUP: Option<&str> = Some("game");
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
 /// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里放名字和一句描述（放歌马上做、怎么路由写在描述里，插件开着她就

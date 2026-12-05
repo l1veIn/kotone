@@ -4,8 +4,8 @@ import { screenshot } from "./screenshot.cjs";
 
 // 聊天里的卡片不在里面滚（2026-11-27 rc.14 试玩：“卡片有最大高度，然后就出现了卡片内部一个滚动……这种滚动嵌套非常不好，
 // 很卡而且吃性能”）：卡片里的 MCP App（McpAppFrame，inline）多高显示多高，iframe 是 App 的整个高度、不出滚动条，滚轮落在
-// 卡片上时滚的是聊天页；只有超过防呆上限（2000）才截，底部渐隐 +“展开”。悬浮窗的小窗里（截到列表能放下的、“在 Kotone 里
-// 看完整的”）在 floating.spec.ts。用 @tauri-apps/api/mocks 模拟 agent_* 命令；英雄联盟的卡片是真的 MCP App
+// 卡片上时滚的是聊天页；只有超过防呆上限（2000）才截，底部渐隐 +“展开”。悬浮窗的小窗里只有卡片的摘要（ADR 066，8e 起；
+// 以前截到列表能放下的、“在 Kotone 里看完整的”9e-1 删了），在 floating.spec.ts。用 @tauri-apps/api/mocks 模拟 agent_* 命令；英雄联盟的卡片是真的 MCP App
 // （vite.config.ts 的 mcpAppsDevServer 给，test:e2e 先打包）。
 
 test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
@@ -24,7 +24,7 @@ async function open(page: Page) {
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    const { sampleMatch } = await import("/src/lib/ipc/lolMock.ts");
+    const { sampleMatch } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
     // i18n-ignore-start：示例对话
     const opening = { role: "notice", text: "英雄联盟 推送：开局战绩", atMs: T - 60_000,
       push: { plugin: "lol", pluginName: "英雄联盟", trigger: "opening", title: "开局战绩", key: KEY,

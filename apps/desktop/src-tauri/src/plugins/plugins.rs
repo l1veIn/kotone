@@ -594,6 +594,8 @@ fn offers_among<'a>(
                 name: m.name.clone(),
                 // 能力概览里的一句：“名字：说明”（ADR 068 收尾以前是合成的老清单里 `[agent] overview`，写的就是这个）
                 overview: format!("{}：{}", m.name, m.description),
+                // 她的工具清单里归哪一组：内置插件表给的（第 4 步 9e-1，以前本体按插件 id 认英雄联盟、网易云）
+                group: super::host::builtin::find(&m.id).and_then(|b| b.tool_group),
                 tools: p
                     .tools()
                     .into_iter()
@@ -1556,6 +1558,8 @@ mod tests {
     /// 她和它自己的页面能调。
     #[test]
     fn third_party_tools_stay_inside_kotone() {
+        // 往全局第三方插件表里临时放插件：和提示词夹具那条测试不同时跑（[`third_party_table`]）
+        let _table = third_party_table();
         let id = "zz-remote-test";
         crate::plugins::host::third_party::insert_for_test(
             crate::plugins::host::third_party::test_plugin(id, 2),
@@ -1653,9 +1657,9 @@ visible_to = ["page"]
             skills: &[],
             old_pages: &[],
             needs: &[],
-            games: &[],
-            events_in_games: false,
             references: &[],
+            ready_source: None,
+            tool_group: None,
         }];
         let audiences = Audiences::of(&builtins);
         let plugin = Arc::new(entry_of(&builtins[0]));
@@ -2039,14 +2043,19 @@ visible_to = ["page"]
 
     /// 她的系统提示里和插件有关的部分（能力概览里每个插件那一行“名字：说明”、主会话规矩后面插件的“工作方式”），照默认设置和
     /// 内置插件全开、再加一个第三方插件各生成一遍。
+    ///
+    /// 第 4 步 9e-1：内置插件那一半直接照 [`offers_among`] 拿（就是 [`offers_for`] 去掉全局第三方插件表那一半），第三方的只拿这里
+    /// 自己的一个——以前用 [`offers_for`]，并行跑的别的测试（`third_party_tools_stay_inside_kotone` 往全局表里临时放了
+    /// zz-remote-test）赶上了就多出一行，夹具对不上（和这一期的改动无关的测试之间串数据）。
     fn prompt_with_plugins() -> String {
         let mut out = String::new();
-        let mut all_on = kotone_core::settings::Settings::default();
-        for p in builtins() {
-            all_on.plugins.entry(p.id.clone()).or_default().enabled = Some(true);
-        }
-        for settings in [kotone_core::settings::Settings::default(), all_on] {
-            let mut offers = offers_for(&settings);
+        for settings in prompt_settings() {
+            let mut offers = offers_among(
+                &settings,
+                builtins(),
+                super::super::host::builtin::audiences(),
+                Audience::Companion,
+            );
             offers.extend(super::super::host::third_party::offers(
                 &settings,
                 &[super::super::host::third_party::test_plugin("zz-prompt-9c", 2).entry()],
@@ -2070,12 +2079,47 @@ visible_to = ["page"]
         out
     }
 
+    /// 生成提示词夹具用的两份设置：默认的，和内置插件全开的。
+    fn prompt_settings() -> [kotone_core::settings::Settings; 2] {
+        let mut all_on = kotone_core::settings::Settings::default();
+        for p in builtins() {
+            all_on.plugins.entry(p.id.clone()).or_default().enabled = Some(true);
+        }
+        [kotone_core::settings::Settings::default(), all_on]
+    }
+
+    /// 动全局第三方插件表（`third_party::insert_for_test`）的测试和提示词夹具那条共用的锁（第 4 步 9e-1 审查）：拿着它时别的
+    /// 拿锁的测试不会往表里临时放插件。
+    static THIRD_PARTY_TABLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn third_party_table() -> std::sync::MutexGuard<'static, ()> {
+        THIRD_PARTY_TABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
     #[test]
     fn her_prompt_is_unchanged_by_068_9c() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/prompt-before-068-9c.txt");
+        let _table = third_party_table();
+        // 9e-1 审查：夹具照 [`offers_among`] 拿内置插件那一半（不读全局第三方插件表）。它要和真的 [`offers_for`] 一样——去掉别的
+        // 测试临时放进全局表里的插件（不是内置的）以后
+        for settings in prompt_settings() {
+            let real: Vec<Offer> = offers_for(&settings)
+                .into_iter()
+                .filter(|o| builtins().any(|b| b.id == o.plugin))
+                .collect();
+            let among = offers_among(
+                &settings,
+                builtins(),
+                super::super::host::builtin::audiences(),
+                Audience::Companion,
+            );
+            assert_eq!(real, among);
+        }
         let now = prompt_with_plugins();
         // 检出时可能是 CRLF（core.autocrlf）
         let before = std::fs::read_to_string(&path)

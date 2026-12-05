@@ -8,6 +8,7 @@ import { onBus } from "./bus";
 import type { DeliveryKind } from "./assistant";
 import type { FieldSpec } from "./pluginSettings";
 import { m } from "./paraglide/messages.js";
+import { PREVIEW_PLUGIN_TOOLS, previewPluginAutomations } from "./ipc/pluginsMock";
 
 export type RunStatus = "pending" | "running" | "finished" | "failed" | "cancelled" | "missed";
 
@@ -334,10 +335,10 @@ function previewUses(source: string): { usesWindow: boolean; asks: boolean } {
 // i18n-ignore-start：预览里模拟后端给的工具说明和原因
 const PREVIEW_TOOLS: Record<string, { title: string; state: ToolState; reason: string }> = {
   "music.player": { title: "放歌（网易云音乐，Kotone 自己放，马上出声）", state: "ready", reason: "" },
-  "lol.match": { title: "英雄联盟这局现在的样子（马上返回）：模式、游戏时间、比分", state: "ready", reason: "" },
   "settings.update": { title: "Deep-merge a partial settings patch, exactly like saving in the settings page: values are validated…", state: "confirm", reason: "会修改设置" },
   "game_chat.send": { title: "把一段话发到当前游戏的聊天", state: "blocked", reason: "game_chat.send 会往游戏里打字或按键，程序里不能调：用程序自己的 chat() / key() / click()" },
-  "lol.scout": { title: "查这局 10 个人的战绩", state: "blocked", reason: "lol.scout 的结果是别人写的字，程序拿不到（只回 status），调了也白调" },
+  // 插件的工具（第 4 步 9e-1 起示例在各插件的 e2e/mock.ts，本体不写游戏 id）
+  ...PREVIEW_PLUGIN_TOOLS,
 };
 const previewMissing = (name: string) => /^(automation|saved)\./.test(name)
   ? `程序里不能调自动化自己的工具（${name}）：会绕圈，也能绕过确认`
@@ -394,7 +395,7 @@ let previewRuns: AutomationRun[] = [
   },
 ];
 /** 预览里存着的自动化：调的工具和要不要允许每次照源码现算（`describePreview`）。 */
-type PreviewAutomation = Omit<Automation, "tools" | "needsConfirm">;
+export type PreviewAutomation = Omit<Automation, "tools" | "needsConfirm">;
 let previewAutomations: PreviewAutomation[] = [
   {
     id: "preview-auto-1", name: "界面示例：连按某键", description: "每隔一段时间按一次指定的键", createdBy: "user", createdAtMs: t0, updatedAtMs: t0,
@@ -425,17 +426,8 @@ let previewAutomations: PreviewAutomation[] = [
     action: { kind: "program", source: REMIND_BOTH },
     usesWindow: false, asks: false,
   },
-  {
-    // 玩家自己写的一条“让她做”，按游戏事件触发、关着（英雄联盟插件带的那条“进加载界面播报突破口”是插件的实例，不在这里）
-    id: "preview-auto-3", name: "界面示例：进加载界面看对面",
-    description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用。",
-    createdBy: "user", createdAtMs: t0, updatedAtMs: t0, params: [],
-    action: { kind: "program", source: "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")" },
-    // 老用户以前存的样子：游戏中心的“阶段变化”（ADR 069 第 4 期删了，不会再发生；本体不写插件的事件名，进加载界面现在是英雄联盟插件
-    // 自己登记的事）。阶段选择随游戏中心删了，说明只写“阶段变化”
-    on: { event: ["game.phase_changed"], game: "lol", match: { to: "loading" }, oncePerMatch: true, enabled: false },
-    usesWindow: false, asks: true,
-  },
+  // 玩家自己写的一条“让她做”，按游戏事件触发、关着（第 4 步 9e-1 起示例在各插件的 e2e/mock.ts）
+  ...previewPluginAutomations(t0),
 ];
 /** 和后端 `library::templates()` 一样的模板（名字和说明界面按 id 取文案，这里的只是后端给的原文）。 */
 const previewTemplates: AutomationTemplate[] = [

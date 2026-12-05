@@ -1,6 +1,7 @@
-// 插件页面的登记（ADR 038）：以前每个内置插件在 plugins/<id>/ui/index.ts 里给出它的图标、页面和游戏配置页里的小节，这里按插件 id
-// 列出来。第 4 步 8e 起内置插件全都走插件桥（最后一个英雄联盟的页面也交给宿主通用的插件页 BridgePluginPage），这张表编译时是空的：
-// 第三方插件、走插件桥的内置插件读到清单时登记（$lib/mcpServers 的 REMOTE_UI / BRIDGE_UI），外壳里不写哪个插件的特例。
+// 插件页面（ADR 038 / 066）：以前每个内置插件在 plugins/<id>/ui/index.ts 里给出它的图标、页面和游戏配置页里的小节，这里有一张按插件 id
+// 登记的表 `PLUGIN_UI`。第 4 步 8e 起内置插件全都走插件桥（最后一个英雄联盟的页面也交给宿主通用的插件页 BridgePluginPage），9e-1
+// 收掉了那张表：宿主只认清单（ADR 066），插件页里放什么照插件列表定（$lib/mcpServers 的 `pluginUiOf`：第三方 REMOTE_UI、走插件桥的
+// 内置插件 BRIDGE_UI），外壳里不写哪个插件的特例。
 //
 // 左侧栏底部的一小块、聊天输入框上面的一条（以前网易云的小播放条、登录横条）第 4 步 4b 删了：侧栏底部是清单 `[sidebar]`
 // 的固定位置（$lib/sidebarApp），网易云“要登录”的横条没有了（登录过期走插件自带自动化的卡片）。
@@ -8,7 +9,7 @@
 // 页面照 MCP Apps：每个 `ui://kotone/<插件>/<页面>` 一个视图，同一个页面两种尺寸——聊天里的卡片（小、只读快照，
 // 她那一刻看到的样子）和完整页面（右侧栏、左侧栏的插件页里，能操作、会刷新）。宿主给页面一座桥（PluginBridge）：
 // 调本插件的工具（MCP Apps 的 callTool）、跳到本插件的另一个页面。
-// Kotone 自己画的卡片（不是插件的，例如她的后台的事放的一行一行的卡片 `ui://kotone/companion/lines`）也登记在这里（KOTONE_VIEWS），
+// Kotone 自己画的卡片（不是插件的，例如她的后台的事放的一行一行的卡片 `ui://kotone/companion/lines`）登记在这里（KOTONE_VIEWS），
 // 聊天卡片和右侧栏照同一条路显示。以前同传推送的“这局的同传”卡片（`ui://kotone/interpreter/lines`，第 4 步 6c 随推送删）在旧对话里
 // 照同传插件的 `bridge.oldPages` 落到这一种（数据一样是一行一行的）。
 import type { Component } from "svelte";
@@ -54,12 +55,9 @@ export interface PluginViewProps {
   bridge: PluginBridge;
 }
 
+/** Kotone 自己画的视图（[`KOTONE_VIEWS`]）。插件的页面都是插件给的 MCP App（[`isBridgeAppUri`]，宿主在 McpAppFrame 里显示），
+ * 不在这里（9e-1 审查删了以前给 MCP App 页面登记用的 `app`）。 */
 export interface PluginView {
-  /**
-   * 这个页面是插件给的 MCP App（独立的 HTML，ADR 039 D5）：宿主在 McpAppFrame 里显示它（完整页面 = fullscreen，
-   * 聊天卡片 = inline），`page` / `card` 不用写。
-   */
-  app?: boolean;
   /** 完整页面（Svelte，编进宿主）。 */
   page?: Component<PluginViewProps>;
   /** 聊天里的卡片（小、只读快照）；没有就不出卡片（App 的页面一直有卡片）。 */
@@ -70,25 +68,18 @@ export interface PluginView {
   cardTitle?: boolean;
 }
 
+/** 插件页里一个插件的样子（$lib/mcpServers 的 `pluginUiOf` 照插件列表给：第三方 REMOTE_UI、走插件桥的内置插件 BRIDGE_UI）。 */
 export interface PluginUi {
-  /** 左侧栏和插件列表里的图标。走插件桥的内置插件不登记在这里：宿主用走桥插件统一的。 */
+  /** 左侧栏和插件列表里的图标。 */
   icon?: Component;
-  /** 插件的 App：左侧栏「插件」里点卡片打开，占满内容区，用插件自己的界面（宿主只给顶上“← 插件”一条）。走插件桥的内置插件不写：
-   * 宿主放它清单里的页面（$lib/mcpServers 的 BRIDGE_UI）。 */
+  /** 插件的 App：左侧栏「插件」里点卡片打开，占满内容区（宿主只给顶上“← 插件”一条）。 */
   page?: Component<PluginPageProps>;
   /**
    * 插件的设置（数据开关、风险提示、插件自己的偏好），宿主的 Svelte 页面。登记了，插件页顶栏“← 插件 · 名字”旁边就有
    * 一个“设置”按钮打开它（插件的 App 是 MCP App 时，App 里不放设置：别的宿主没有 Kotone 的设置）。
    */
   settings?: Component<PluginPageProps>;
-  /** 按 `ui://` 地址的页面（照 MCP Apps 的 `_meta.ui.resourceUri`）。 */
-  views?: Record<string, PluginView>;
-  /** 聊天里工具那一行的名字（`lol.scout` → “查这局的战绩”）。 */
-  toolLabels?: Record<string, () => string>;
 }
-
-/** 编译时是空的（第 4 步 8e）：读到清单时登记第三方插件和走插件桥的内置插件（$lib/mcpServers）。 */
-export const PLUGIN_UI: Record<string, PluginUi> = {};
 
 /** `ui://kotone/<插件>/<页面>` 是哪个插件的；不是插件页面时 null。 */
 export function pluginOfUri(uri: string): string | null {
@@ -113,18 +104,16 @@ export function isKotoneView(uri: string): boolean {
   return Object.prototype.hasOwnProperty.call(KOTONE_VIEWS, uri);
 }
 
-/** 某个页面地址的视图（插件和页面都登记过才有；Kotone 自己画的卡片在 [`KOTONE_VIEWS`]）。 */
+/** 某个页面地址的宿主自己画的视图：只有 Kotone 自己画的卡片（[`KOTONE_VIEWS`]）。插件的页面都是插件给的 MCP App（[`isBridgeAppUri`]，
+ * 9e-1 收掉了按插件 id 登记 Svelte 视图的静态表）。 */
 export function viewOf(uri: string): { plugin: string; view: PluginView } | null {
-  if (isKotoneView(uri)) return { plugin: KOTONE_VIEWS[uri].owner, view: KOTONE_VIEWS[uri].view };
-  const plugin = pluginOfUri(uri);
-  const view = plugin ? PLUGIN_UI[plugin]?.views?.[uri] : undefined;
-  return plugin && view ? { plugin, view } : null;
+  return isKotoneView(uri) ? { plugin: KOTONE_VIEWS[uri].owner, view: KOTONE_VIEWS[uri].view } : null;
 }
 
 /**
- * 走插件桥的插件的 MCP App 页面（ADR 066：`ui://<插件 id>/…`，第三方插件的、以后迁过来的内置插件的）：宿主不靠上面那张静态表，
- * 一律交给 McpAppFrame（聊天里 inline，点开 fullscreen，悬浮窗和游戏里只显示卡片的摘要）。还在静态表里的老页面
- * （`ui://kotone/<插件>/<页面>`）照旧（ADR 068 一个个迁）。
+ * 插件的 MCP App 页面（ADR 066：`ui://<插件 id>/…`，走插件桥的内置插件和第三方插件的）：一律交给 McpAppFrame（聊天里 inline，
+ * 点开 fullscreen，悬浮窗和游戏里只显示卡片的摘要）。`ui://kotone/…` 是 Kotone 自己的（设置页、[`KOTONE_VIEWS`]），内置插件以前的
+ * 旧地址照 `bridge.oldPages` 换成现在的（[`movedPage`]）。
  */
 export function isBridgeAppUri(uri: string): boolean {
   return uri.startsWith("ui://") && !uri.startsWith("ui://kotone/") && uri.length > "ui://".length;
@@ -161,6 +150,10 @@ export interface BuiltinBridge {
   tools?: { name: string; title: string }[];
   /** 清单的 `[sidebar]`（ADR 066 侧栏的固定位置；第 4 步 4b 网易云的小播放条）：左侧栏底部放的小页面。 */
   sidebar?: { uri: string } | null;
+  /** 聊天页「准备好了吗」里给这个插件一行（第 4 步 9e-1，后端内置插件表的 `ready_source`）：插件开着、`source` 这个数据开关开着才算好。 */
+  ready?: { source: string } | null;
+  /** 替玩家往游戏聊天里发的工具（副作用标了 `input`，第 4 步 9e-1）：聊天里那一行折叠时写发出去的字。 */
+  typesIntoGames?: string[];
 }
 
 export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge | null {
@@ -177,14 +170,15 @@ export function movedPage(uri: string, plugins: PluginInfo[]): { uri: string; pl
   return null;
 }
 
-/** 插件工具在聊天里、后台的事、「设置 → 权限」里的名字；不是插件的工具（或没写）时 null。先看还在静态表里的内置插件（`toolLabels`），
- * 再看走插件桥的插件清单里工具的 `title`（`bridge.tools`，已经照插件自己的 messages/ 换成界面语言的）。工具名的前缀不一定是插件 id。
- * 改过名的旧工具（游戏语音以前的 `voice_chat.*`，旧对话里还有）照 `agent.ts` 里 `game.*` 的先例在 `toolLabels` 里留中文名。 */
+/** 这个工具是不是走插件桥的插件替玩家往游戏聊天里发的（`bridge.typesIntoGames`）。 */
+export function pluginTypesIntoGames(tool: string, plugins: PluginInfo[] = get(pluginsStore)): boolean {
+  return (plugins ?? []).some((plugin) => bridgeOf(plugin)?.typesIntoGames?.includes(tool));
+}
+
+/** 插件工具在聊天里、后台的事、「设置 → 权限」里的名字；不是插件的工具（或没写）时 null：走插件桥的插件清单里工具的 `title`
+ * （`bridge.tools`，已经照插件自己的 messages/ 换成界面语言的）。工具名的前缀不一定是插件 id。（9e-1 以前先看静态表里的
+ * `toolLabels`，那张表 8e 起是空的。） */
 export function pluginToolLabel(tool: string, plugins: PluginInfo[] = get(pluginsStore)): string | null {
-  for (const ui of Object.values(PLUGIN_UI)) {
-    const label = ui.toolLabels?.[tool];
-    if (label) return label();
-  }
   for (const plugin of plugins ?? []) {
     const title = bridgeOf(plugin)?.tools?.find((t) => t.name === tool)?.title;
     if (title) return title;

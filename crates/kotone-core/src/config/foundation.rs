@@ -161,7 +161,7 @@ pub const FIELDS: &[Field] = &[
     f("automationStopHotkey", "停下热键", "设置 → 热键", "停下：立刻停止她正在做的事（操作游戏、后台的事）和所有自动化，按住的键一起松开。也可以按 Esc（她操作游戏时）、说“停下”或用托盘菜单「停下」。空 = 不用（托盘仍能停）。", NONE, NOW),
     f("hotkeys.holdMs", "自动里按住多久算按住说话", "设置 → 热键", "毫秒，150–1000，缺省 300。呼叫键选了“自动”时：按下松开短于它 = 点了一下（说一句就走，说完自动停）；按住超过它 = 按住说话（松开就交出去）。", NONE, NOW),
     f("hotkeyBackend", "热键实现方式", "设置 → 系统", "游戏里热键不灵时可以换。", &[("auto", "自动"), ("llhook", "低层键盘钩子"), ("register", "系统热键注册")], NOW),
-    f("hotkeys.bindings", "热键表", "设置 → 热键", "全部热键存在这里：数组。玩家能绑的只有两种（0.2.0 起）：叫她（kotone.call）和运行一条自动化。命令的一条 {key, command}：kotone.call 呼叫、kotone.stop 停下（固定的系统键，能改键、不能删）；插件带的、按热键触发的自动化（默认没有键的要玩家绑）用 automation.list 查 id，绑法和别的自动化一样 {key, automation: \"<id>\", press: \"tap\" | \"hold\"}（按一下还是按住看它的说明）。玩家自己加的带 id（不写会补上）和可选的 label（名字）：快捷指令（叫她带一句话）{key, command: \"kotone.call\", say: \"帮我看看队友说了什么\", id, label}；运行一条已保存的自动化 {key, automation: \"自动化 id\", args: {…}, press: \"tap\" | \"hold\", id, label}（press 不写是按一下；hold 是按住：按下时开始跑，松开时程序里的 wait_release() 返回）。“调一个工具”“打开一个页面”不能再加了：要做的事先写成一条自动化（tool(\"名字\", 参数) / tool(\"ui.open\", {page = \"…\"})），再绑它；以前加的升级时已经变成了自动化。运行自动化照她的权限里 automation.run 的规则：允许的写进来就生效，设成每次问、禁止的按不了（热键上没法问）；自动化调的工具要问的，玩家在「自动化」页允许。同一个命令可以有几条（第一条是 assistant.hotkey、automationStopHotkey 这些字段的镜像；第二条起在「设置 → 热键」里行 id 是 <命令>~2）。每条可选 when：不写或 always = 一直管用；game = 认得的游戏窗口在最前面时才管用（不在游戏里时这个键原样给别的程序，鼠标侧键在桌面上照样是“后退”）；game:<游戏配置 id>（如 game:lol）= 只在这个游戏里。呼叫键（kotone.call）的一条可选 mode：auto 自动（点一下 = 说一句就走，按住超过 hotkeys.holdMs = 按住说话）、hold 按住说话（按住说，松开交出去）、one-shot 说一句就走、dictation 录音笔、continuous 一直听（接通通话）；不写就用全局的 assistant.callMode。玩家说“把呼叫键改成侧键，按住说话”：加一条 {key: \"Mouse5\", command: \"kotone.call\", mode: \"hold\", when: \"game\"}（侧键只在游戏里管用，原来的 Ctrl+~ 留着），或者把第一条的 key 换成 Mouse5、写 mode 和 when；只说“按住说话”就改 assistant.callMode。整组替换；只改一个键时照旧写 assistant.hotkey、automationStopHotkey 这些字段也行，会改进表里（改的是第一条）。改成和别的热键、Esc、游戏配置的聊天键一样的键会被拒绝（已经冲突着、这次没动的不拦）。看全部热键和冲突用 hotkeys.status，改之前用 hotkeys.conflicts 查。", NONE, NOW),
+    f("hotkeys.bindings", "热键表", "设置 → 热键", "全部热键存在这里：数组。玩家能绑的只有两种（0.2.0 起）：叫她（kotone.call）和运行一条自动化。命令的一条 {key, command}：kotone.call 呼叫、kotone.stop 停下（固定的系统键，能改键、不能删）；插件带的、按热键触发的自动化（默认没有键的要玩家绑）用 automation.list 查 id，绑法和别的自动化一样 {key, automation: \"<id>\", press: \"tap\" | \"hold\"}（按一下还是按住看它的说明）。玩家自己加的带 id（不写会补上）和可选的 label（名字）：快捷指令（叫她带一句话）{key, command: \"kotone.call\", say: \"帮我看看队友说了什么\", id, label}；运行一条已保存的自动化 {key, automation: \"自动化 id\", args: {…}, press: \"tap\" | \"hold\", id, label}（press 不写是按一下；hold 是按住：按下时开始跑，松开时程序里的 wait_release() 返回）。“调一个工具”“打开一个页面”不能再加了：要做的事先写成一条自动化（tool(\"名字\", 参数) / tool(\"ui.open\", {page = \"…\"})），再绑它；以前加的升级时已经变成了自动化。运行自动化照她的权限里 automation.run 的规则：允许的写进来就生效，设成每次问、禁止的按不了（热键上没法问）；自动化调的工具要问的，玩家在「自动化」页允许。同一个命令可以有几条（第一条是 assistant.hotkey、automationStopHotkey 这些字段的镜像；第二条起在「设置 → 热键」里行 id 是 <命令>~2）。每条可选 when：不写或 always = 一直管用；game = 认得的游戏窗口在最前面时才管用（不在游戏里时这个键原样给别的程序，鼠标侧键在桌面上照样是“后退”）；game:<游戏 id>（游戏库里的游戏 id）= 只在这个游戏里。呼叫键（kotone.call）的一条可选 mode：auto 自动（点一下 = 说一句就走，按住超过 hotkeys.holdMs = 按住说话）、hold 按住说话（按住说，松开交出去）、one-shot 说一句就走、dictation 录音笔、continuous 一直听（接通通话）；不写就用全局的 assistant.callMode。玩家说“把呼叫键改成侧键，按住说话”：加一条 {key: \"Mouse5\", command: \"kotone.call\", mode: \"hold\", when: \"game\"}（侧键只在游戏里管用，原来的 Ctrl+~ 留着），或者把第一条的 key 换成 Mouse5、写 mode 和 when；只说“按住说话”就改 assistant.callMode。整组替换；只改一个键时照旧写 assistant.hotkey、automationStopHotkey 这些字段也行，会改进表里（改的是第一条）。改成和别的热键、Esc、游戏配置的聊天键一样的键会被拒绝（已经冲突着、这次没动的不拦）。看全部热键和冲突用 hotkeys.status，改之前用 hotkeys.conflicts 查。", NONE, NOW),
     // ---- 声音 ----
     f("soundFeedback.record.enabled", "开始录音提示音", "设置 → 声音", "true（默认）：开始听玩家说一句话时（呼叫以后开始收音）放一声提示音，全屏游戏里没开悬浮窗也知道她在听；false = 不放。音量、声音见 soundFeedback.record.volume / soundFeedback.record.soundId。", NONE, NOW),
     f("soundFeedback.record.volume", "开始录音提示音音量", "设置 → 声音", "0–100。", NONE, NOW),
@@ -1179,6 +1179,13 @@ mod tests {
         "来卡片时弹出小窗",
         "推送时弹出小窗",
     )];
+    /// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）改了说明的设置（路径，现在的一段，以前的一段）：说明里举的英雄联盟的 id
+    /// 换成通用的说法。最先换回（再照 [`REWORDED_IN_068_9B`]、[`REWORDED_AFTER_073`] 换回更早的），快照不重新生成。
+    const REWORDED_IN_068_9E: &[(&str, &str, &str)] = &[(
+        "hotkeys.bindings",
+        "game:<游戏 id>（游戏库里的游戏 id）= 只在这个游戏里",
+        "game:<游戏配置 id>（如 game:lol）= 只在这个游戏里",
+    )];
     /// 第 4 步 9b 改了说明的设置（路径，现在的一段，以前的一段）：先换回 9b 以前的，再照 [`REWORDED_AFTER_073`] 换回更早的
     /// （同传那一段 9b 动过，要先还原 9b 才对得上 6b / 6c 那一条）。网易云那一段顺带把 4a 以后已经不对的“推送在 插件 → 网易云音乐 →
     /// 设置 → 推送：pushes.login”改成它自带的自动化“登录过期提醒”。
@@ -1313,7 +1320,11 @@ mod tests {
                     new_rest["label"] = Value::String(before.to_string());
                 }
             }
-            for (path, now, before) in REWORDED_IN_068_9B.iter().chain(REWORDED_AFTER_073) {
+            for (path, now, before) in REWORDED_IN_068_9E
+                .iter()
+                .chain(REWORDED_IN_068_9B)
+                .chain(REWORDED_AFTER_073)
+            {
                 if new["path"] == *path {
                     let text = new_description.as_ref().and_then(Value::as_str).unwrap();
                     assert_eq!(text.matches(now).count(), 1, "{path}");

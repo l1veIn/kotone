@@ -45,7 +45,7 @@ async function open(page: Page, options: { mode?: "rift" | "mayhem"; stage?: Sta
     const source = await (await fetch("/src/lib/ipc/pluginsMock.ts")).text();
     const browserUrl = /from\s+"(\/src\/lib\/ipc\/browserMock\.ts[^"]*)"/.exec(source)?.[1] ?? "/src/lib/ipc/browserMock.ts";
     const browser = await import(/* @vite-ignore */ browserUrl);
-    const { sampleChampSelect } = await import("/src/lib/ipc/lolStatsMock.ts");
+    const { sampleChampSelect } = await import("/@id/$plugins/lol/e2e/lolStatsMock.ts");
     // i18n-ignore-start：示例对话
     const card = (mode: "rift" | "mayhem", stage: Stage | null, control: boolean, ended = false) => ({
       role: "notice", text: "英雄联盟 推送：选英雄", atMs: T - 30_000,

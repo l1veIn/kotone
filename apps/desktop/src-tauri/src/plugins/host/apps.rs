@@ -666,17 +666,21 @@ mod tests {
         // `resources/list` 一直是空的，`exits::tool_service`）
     }
 
-    /// 哪些页面是 App，三处要一样（原则 16：边界写成测试）：
-    /// - Rust：插件的 `resource` 给不给（英雄联盟是 `plugins/lol/src/app.rs` 的 `APP_PAGES`）；
-    /// - 前端：`plugins/<id>/ui/index.ts` 的 `views` 里标了 `app: true` 的（宿主据此用 McpAppFrame 打开它）；
-    /// - 浏览器预览的模拟：`apps/desktop/src/lib/ipc/pluginsMock.ts` 的 `APP_PAGES`（连它记的数据开关和清单的 `needs`）。
+    /// 哪些页面是 App，以前三处要一样（原则 16：边界写成测试）：
+    /// - Rust：老插件表里插件的 `resource` 给不给（英雄联盟以前是 `plugins/lol/src/app.rs` 的 `APP_PAGES`）；
+    /// - 前端：以前 `plugins/<id>/ui/index.ts` 的 `views` 里标了 `app: true` 的（宿主据此用 McpAppFrame 打开它；第 4 步 9e-1 删了
+    ///   `PLUGIN_UI` 和视图的 `app`，插件的页面一律照 `ui://<插件 id>/…` 交给 McpAppFrame）；
+    /// - 浏览器预览的模拟：以前 `apps/desktop/src/lib/ipc/pluginsMock.ts` 的 `APP_PAGES`（连它记的数据开关和清单的 `needs`）。
+    ///
+    /// 现在三处都没有了（见下面 8d-2b 那一段），这条测试守着它们别再冒出来：哪个内置插件又有了 `ui/index.ts` 就查它一页 App
+    /// 也不标。
     ///
     /// 2026-11-25 前端和模拟标了五页、Rust 只有两页：真 Kotone 里战绩、单局详情、英雄打开就是“页面没有”，
     /// 浏览器预览和 Playwright 却照过。
     ///
     /// 第 4 步 8d-2b：最后一个（英雄联盟）也搬上了插件桥，旧插件表空了：三处都该一页没有。走插件桥的内置插件的页面是它清单里的
     /// （宿主照 `describe` 的 `pages` 打开），前端的 `ui/index.ts` 不再标 `app: true`，模拟里也不再有 `APP_PAGES`（英雄联盟的页面
-    /// 照插件桥那一套模拟，`plugins/lol/ui/mock.ts`）。
+    /// 照插件桥那一套模拟，`plugins/lol/e2e/mock.ts`）。
     #[test]
     fn app_pages_agree_with_the_frontend() {
         use std::collections::{BTreeMap, BTreeSet};

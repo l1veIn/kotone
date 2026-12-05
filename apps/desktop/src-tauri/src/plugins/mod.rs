@@ -9,6 +9,7 @@ pub mod host;
 pub mod interpreter;
 pub mod lol;
 pub mod music;
+pub(crate) mod old_data;
 #[allow(clippy::module_inception)]
 pub mod plugins;
 pub mod plugins_cmd;

@@ -356,8 +356,10 @@ fn catalog_description(tool: &str) -> String {
     // ADR 070 第 1 期 settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1）同样还原
     // 第 4 步 4a automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A）同样还原
     // 第 4 步 8d-2b 审查 ui.open 的说明不再说插件页面列在 resourceUri 里、例子换成新地址（REWORDED_IN_068_8D）同样还原
-    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
+    // 第 4 步 9e-1 说明里举的英雄联盟的例子换成通用的（REWORDED_IN_068_9E）最先还原（更早的几层照 9e-1 以前的说明比）
+    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_068_9E
         .iter()
+        .chain(kotone_core::catalog::host::REWORDED_IN_069_4)
         .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
         .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
         .chain(kotone_core::catalog::host::REWORDED_IN_068_8D)
@@ -1355,8 +1357,12 @@ fn as_before_075_3(mut current: Value) -> Value {
     let save = catalog.get(h::TOOL_AUTOMATION_SAVE).unwrap();
     // ADR 069 第 4 期审查 4：on.event 的说明去掉了 game.phase_changed 的例子（ON_EVENT_069_4）：先还原，下面照它比
     let mut save_input = save.input.clone();
-    let (now, was) = h::ON_EVENT_069_4;
     let event = &mut save_input["properties"]["on"]["properties"]["event"]["description"];
+    // 第 4 步 9e-1 换成通用的前缀（ON_EVENT_068_9E）先还原成 069 第 4 期的
+    let (now, was) = h::ON_EVENT_068_9E;
+    assert_eq!(*event, now);
+    *event = json!(was);
+    let (now, was) = h::ON_EVENT_069_4;
     assert_eq!(*event, now);
     *event = json!(was);
     let mut before = save_input.clone();
@@ -2030,6 +2036,27 @@ fn as_before_068_8b3(mut current: Value) -> Value {
     current
 }
 
+/// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）有意的变化：本体的工具说明里举的英雄联盟的例子换成通用的。说明（指纹）照
+/// `kotone_core::catalog::host::REWORDED_IN_068_9E` 还原（[`catalog_description`]，各层照它比）；`automation.save` 的 `on.event`
+/// 参数说明照 `ON_EVENT_068_9E` 还原（[`as_before_075_3`]）；`ui.open` 的参数 `page`、`params` 的说明照 `UI_OPEN_PAGE_068_9E`、`UI_OPEN_PARAMS_068_9E` 在这里还原
+/// （她的清单的 `parameters`、外部 Agent 的 `inputSchema`）。别的一字不变。
+fn as_before_068_9e(mut current: Value) -> Value {
+    let (now, was) = kotone_core::catalog::host::UI_OPEN_PAGE_068_9E;
+    for (exit, schema) in [("companion", "parameters"), ("external", "inputSchema")] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "ui.open");
+        let page = &mut list[at][schema]["properties"]["page"]["description"];
+        assert_eq!(*page, now, "{exit}");
+        *page = json!(was);
+        // 9e-1 审查：参数 `params` 的说明（UI_OPEN_PARAMS_068_9E）
+        let (now_params, was_params) = kotone_core::catalog::host::UI_OPEN_PARAMS_068_9E;
+        let params = &mut list[at][schema]["properties"]["params"]["description"];
+        assert_eq!(*params, now_params, "{exit}");
+        *params = json!(was_params);
+    }
+    current
+}
+
 /// 第 4 步 8d-2b（ADR 068）有意的变化：英雄联盟搬上插件桥（老表的样子照 0.2 清单合成，`plugins::host::builtin`）。她的清单、
 /// 外部 Agent 的列表里英雄联盟给她的工具名字、说明、参数、副作用、可不可信、给谁、位置都和以前一样。不同的几处，先查是这个样子，
 /// 再照快照放回去：
@@ -2177,7 +2204,7 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();
-    let current = as_before_068_8d(current, &before);
+    let current = as_before_068_8d(as_before_068_9e(current), &before);
     let current = as_before_068_8a(as_before_068_8b(as_before_068_8b3(current)));
     let current = as_before_068_4a(
         as_before_068_6a(

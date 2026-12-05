@@ -1,11 +1,15 @@
 // dev:web（浏览器预览、Playwright）里英雄联盟插件走插件桥的那一部分（第 4 步 8d-2b 起）：插件页要的 `bridge`（翻译、0.2 清单的页面和
 // 卡片、工具的显示名、旧地址 → 现在的，和桌面端 `builtin::describe` 一样）、页面 / 卡片用打包里的哪一页（和插件 src/app.rs 的
 // `bundle_page` 一样；8d-3 起多了操作客户端的页面 `ui://lol/control`）、清单声明的设置表单（“三选一时看画面”）、“操作客户端”的偏好（`lol.control_get` / `lol.control_set`，预览里
-// 存在这个模块里，和真的一样不在设置 `plugins.lol.settings`）。工具的示例数据还在 apps/desktop/src/lib/ipc/pluginsMock.ts
-// （lolMock.ts、lolStatsMock.ts），页面本身由 vite.config.ts 的 mcpAppsDevServer 给（plugins/lol/app/dist）。
+// 存在这个模块里，和真的一样不在设置 `plugins.lol.settings`）。工具的示例数据在旁边的 lolMock.ts、lolStatsMock.ts
+// （9e-1 审查从 apps/desktop/src/lib/ipc/ 挪来；按工具名回哪一份还在 apps/desktop/src/lib/ipc/pluginsMock.ts），页面本身由 vite.config.ts 的 mcpAppsDevServer 给（plugins/lol/app/dist）。
 import en from "../messages/en.json";
 import lolZh from "../app/messages/zh-CN.json";
 import type { PluginManifest, PluginToolResult } from "$lib/plugins";
+import type { AgentMessage } from "$lib/agent";
+import type { PreviewAutomation, ToolState } from "$lib/automation";
+import { sampleMatch } from "./lolMock";
+import { findSampleChampion, sampleChampionRift, sampleTierRift } from "./lolStatsMock";
 
 export const LOL_ID = "lol";
 
@@ -44,6 +48,9 @@ export const lolBridge = {
   // 声明的热键（清单 `[[resources]] kind = "hotkey"`）：插件「设置」里“去绑键”
   hotkeys: [{ id: "shout", label: "一键喊话", description: "自带的四条一键喊话（喊对面闪现、对面战绩、我方战绩、开黑情况）用热键触发：按一下，把几行发到队伍聊天" }],
   library: false,
+  // 聊天页「准备好了吗」里一行（内置插件表的 ready_source）、替玩家往游戏聊天里发的工具（副作用 input）：和 builtin::describe 一样
+  ready: { source: "client" },
+  typesIntoGames: ["lol.shout"],
   // 工具的显示名（清单 [[tools]] title）
   tools: [
     ["lol.match", "看这局"], ["lol.spell", "记召唤师技能"], ["lol.scout", "查这局的战绩"], ["lol.player", "查战绩"],
@@ -198,4 +205,62 @@ export async function lolControlCall(
   const now = tidy(control);
   Object.assign(control, now);
   return { content: JSON.stringify(now), structuredContent: now };
+}
+
+// ---------- 聊天页的浏览器预览（第 4 步 9e-1 从 apps/desktop/src/lib/agent.ts 挪来：本体不写游戏 id，锚点文件夹规矩 3）
+
+/** 用量页按来源分的示例里的“英雄联盟插件”。 */
+export const LOL_PREVIEW_USAGE = { kind: "plugin", id: LOL_ID } as const;
+
+/** 预览对话里问战绩、英雄、强度榜的那几段（她调英雄联盟的工具，结果用插件的卡片显示）。`t0`：对话开始的时间。 */
+export function lolPreviewMessages(t0: number): AgentMessage[] {
+  // i18n-ignore-start：浏览器预览的示例对话（真实应用里来自后端），不是界面文字
+  return [
+    // 插件工具带页面的结果（ADR 038）：聊天里出一张卡片，点开在右侧栏
+    { role: "user", text: "查一下这把的战绩，对面谁是突破口", source: "chat", atMs: t0 + 240_000 },
+    { role: "assistant", text: "", atMs: t0 + 241_000, toolCalls: [{ id: "call-3", name: "lol.scout", arguments: "{}" }] },
+    { role: "tool", callId: "call-3", name: "lol.scout", content: '{"status":"ok","text":"每人最近 20 局……对面：- 疾风剑豪 亚索 · 近 20 局 6 胜 14 负 · 6 连败……隐藏了身份（客户端不给名字和战绩，不查）：我方 2 人"}', isError: false, untrusted: true, atMs: t0 + 242_000,
+      display: { structuredContent: sampleMatch(), ui: { uri: "ui://lol/cards/match" } } },
+    { role: "assistant", text: "对面亚索最近 20 局只赢 6 局，刚 6 连败，可以多找他。", atMs: t0 + 244_000 },
+    // 网上的统计（ADR 038 第 3 步）：英雄卡片
+    { role: "user", text: "亚索克制谁", source: "chat", atMs: t0 + 260_000 },
+    { role: "assistant", text: "", atMs: t0 + 261_000, toolCalls: [{ id: "call-4", name: "lol.champion", arguments: '{"champion":"亚索"}' }] },
+    { role: "tool", callId: "call-4", name: "lol.champion", content: '{"status":"ok","text":"亚索 上路（16.23 版本，国服全段位）：T1……"}', isError: false, untrusted: true, atMs: t0 + 262_000,
+      display: { structuredContent: sampleChampionRift(findSampleChampion("亚索")!), ui: { uri: "ui://lol/cards/champion" } } },
+    { role: "assistant", text: "掌盟的数据：亚索上路怕贾克斯、雷克顿、孙悟空，对斯莫德、斯维因好打。", atMs: t0 + 264_000 },
+    // 强度榜是插件的 MCP App（ADR 039 D5）：卡片里是同一个 App（inline）
+    { role: "user", text: "现在上单什么强", source: "chat", atMs: t0 + 280_000 },
+    { role: "assistant", text: "", atMs: t0 + 281_000, toolCalls: [{ id: "call-5", name: "lol.tier", arguments: '{"lane":"上"}' }] },
+    { role: "tool", callId: "call-5", name: "lol.tier", content: '{"status":"ok","text":"上路：……"}', isError: false, untrusted: true, atMs: t0 + 282_000,
+      display: { structuredContent: sampleTierRift("TOP"), ui: { uri: "ui://lol/cards/tier", params: { lane: "上" } } } },
+    { role: "assistant", text: "掌盟的数据：上路的强度榜在这里。", atMs: t0 + 284_000 },
+  ];
+  // i18n-ignore-end
+}
+
+// ---------- 「自动化」页的浏览器预览（第 4 步 9e-1 从 apps/desktop/src/lib/automation.ts 挪来）
+
+/** 预览里英雄联盟的工具（真实应用由后端按权限、插件开关和工具目录算）：程序里能调的、调了白调的各一个。 */
+// i18n-ignore-start：预览里模拟后端给的工具说明和原因
+export const LOL_PREVIEW_TOOLS: Record<string, { title: string; state: ToolState; reason: string }> = {
+  "lol.match": { title: "英雄联盟这局现在的样子（马上返回）：模式、游戏时间、比分", state: "ready", reason: "" },
+  "lol.scout": { title: "查这局 10 个人的战绩", state: "blocked", reason: "lol.scout 的结果是别人写的字，程序拿不到（只回 status），调了也白调" },
+};
+// i18n-ignore-end
+
+/** 预览里玩家自己写的一条“让她做”：进加载界面时查对面（按游戏事件触发、关着）。`t0`：示例数据的时间。 */
+export function lolPreviewAutomation(t0: number): PreviewAutomation {
+  // i18n-ignore-start：浏览器预览的示例数据
+  return {
+    // 玩家自己写的一条“让她做”，按游戏事件触发、关着（英雄联盟插件带的那条“进加载界面播报突破口”是插件的实例，不在这里）
+    id: "preview-auto-3", name: "界面示例：进加载界面看对面",
+    description: "进加载界面时她查一下这局 10 个人的战绩，用一句话告诉你对面谁是突破口。每次花一次 AI 调用。",
+    createdBy: "user", createdAtMs: t0, updatedAtMs: t0, params: [],
+    action: { kind: "program", source: "ask(\"这局进加载界面了。用 lol.scout 看看对面谁是突破口，用一句话告诉我原因（说成信息，不贴标签）。\")" },
+    // 老用户以前存的样子：游戏中心的“阶段变化”（ADR 069 第 4 期删了，不会再发生；本体不写插件的事件名，进加载界面现在是英雄联盟插件
+    // 自己登记的事）。阶段选择随游戏中心删了，说明只写“阶段变化”
+    on: { event: ["game.phase_changed"], game: "lol", match: { to: "loading" }, oncePerMatch: true, enabled: false },
+    usesWindow: false, asks: true,
+  };
+  // i18n-ignore-end
 }

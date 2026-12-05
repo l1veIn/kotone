@@ -28,6 +28,14 @@ pub const OLD_MIC_GAIN: &str = "micGain";
 pub const OLD_PREVIOUS_DEFAULT: &str = "previousDefaultMic";
 pub const OLD_PREVIOUS_COMMUNICATIONS: &str = "previousCommunicationsMic";
 
+/// 以前的推送开关 `plugins.game-voice.pushes.said`（“她对队友说了”）→ 玩家关过时“变了什么”里记的一笔。推送删了，成了自带的自动化
+/// “替你说了一句以后留一张卡片”（默认开），开关本身不搬（自动化的实例这时还没记下来）。外壳照通用的搬法去掉开关、记这一笔（第 4 步
+/// 9e-1 从外壳挪来，一字没改）。
+pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
+    "said",
+    "游戏语音的“她对队友说了”卡片成了自带的自动化“替你说了一句以后留一张卡片”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
+)];
+
 /// 升级这一次要做的。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {

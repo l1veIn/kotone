@@ -225,6 +225,9 @@ pub struct Offer {
     pub overview: String,
     /// 给她的工具（`visibility` 含 `model`、要的数据开关都开着）。
     pub tools: Vec<ToolSpec>,
+    /// 她的工具清单里这个插件的工具归哪一组（`kotone_agent::catalog::GROUPS` 的 id，例如 `game`）：插件那一头给（内置插件的
+    /// 宿主表，第 4 步 9e-1 以前本体按插件 id 认）；不给的归“应用”。
+    pub group: Option<&'static str>,
 }
 
 #[cfg(test)]

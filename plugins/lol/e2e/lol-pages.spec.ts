@@ -1,7 +1,7 @@
 // 英雄联盟插件的页面都是插件的 MCP App（ADR 039 D5；docs/design/lol-app.md）：插件页整页是 App（自己的导航：主页 · 这局 · 战绩 ·
 // 英雄 · 强度榜），聊天里的卡片是同一个 App 的 inline，右侧栏是 fullscreen。插件的设置是宿主的页面（插件页顶栏的“设置”）。
 // 这里看 App 在 Kotone 里的样子和用法：这局的加载、结算、不在对局里；点人看战绩、点一局看单局详情、能返回；搜人；她 ui.open
-// 带参数打开；设置按钮。数据是浏览器预览的示例（apps/desktop/src/lib/ipc/lolMock.ts、lolStatsMock.ts）；App 是
+// 带参数打开；设置按钮。数据是浏览器预览的示例（plugins/lol/e2e/lolMock.ts、lolStatsMock.ts）；App 是
 // plugins/lol/app/dist（test:e2e 先打包）。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
 import { expect, test, type FrameLocator, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";

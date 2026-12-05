@@ -170,7 +170,54 @@ pub static REWORDED_IN_068_8D: &[(&str, &str, &str)] = &[(
     "Plugin pages (ui://kotone/<plugin>/<page>, listed with each plugin tool as _meta.ui.resourceUri; e.g. ui://kotone/lol/match this match, ui://kotone/lol/player a player's match history with params {puuid} or {riotId: \"name#tag\"}, ui://kotone/lol/game one game with params {gameId}) open in the right sidebar",
 )];
 
-/// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（现在的，以前的）。
+/// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）：本体的工具说明里举的英雄联盟的例子（工具名、页面地址）换成通用的。（工具，现在的
+/// 一段，以前的一段）：先照它还原，再照更早的几层（[`REWORDED_IN_068_8D`]、[`REWORDED_IN_061`]……）还原，四个出口的快照测试照它
+/// 还原回去再比，快照不重新生成。以前的一段是已经发出去的原文（长期留在这里，`no_game_ids` 的长期例外）。
+pub static REWORDED_IN_068_9E: &[(&str, &str, &str)] = &[
+    (
+        "automation.run",
+        "game_chat.send, game.act and plugin tools that send to the game chat for the player — use chat()",
+        "game_chat.send, lol.shout, game.act — use chat()",
+    ),
+    (
+        "automation.run",
+        "(ocr.recognize, game.look, a plugin's lookup of other players; game_chat.read is the exception",
+        "(ocr.recognize, game.look, lol.scout; game_chat.read is the exception",
+    ),
+    (
+        "automation.save",
+        "on {event: [types or a plugin's prefix like <plugin id>.*],",
+        "on {event: [types or prefix like lol.*],",
+    ),
+    (
+        "ui.open",
+        "Plugin pages (ui://<plugin id>/<page>, the pages a plugin's manifest declares, some with params such as {gameId}; the older ui://kotone/<plugin>/<page> addresses still open the page they moved to) open in the right sidebar",
+        "Plugin pages (e.g. ui://lol/match this match, ui://lol/player a player's match history with params {puuid} or {riotId: \"name#tag\"}, ui://lol/game one game with params {gameId}; the older ui://kotone/<plugin>/<page> addresses still open the page they moved to) open in the right sidebar",
+    ),
+];
+
+/// 第 4 步 9e-1：`ui.open` 的参数 `page` 的说明里的例子换成通用的（和 [`REWORDED_IN_068_9E`] 同一期）：（现在的，以前的）。
+pub static UI_OPEN_PAGE_068_9E: (&str, &str) = (
+    "页面地址，如 ui://<插件 id>/<页面>、ui://kotone/settings/plugins",
+    "页面地址，如 ui://kotone/lol/match、ui://kotone/settings/plugins",
+);
+
+/// 第 4 步 9e-1 审查：`ui.open` 的参数 `params` 的说明里的例子（英雄联盟战绩页的 puuid）换成通用的，各页的参数写在插件自己的
+/// 说明（SKILL.md 的“页面”）里：（现在的，以前的）。
+pub static UI_OPEN_PARAMS_068_9E: (&str, &str) = (
+    "页面的参数（可选，哪一页要什么写在那个插件的说明里），如 {\"id\": \"…\"}",
+    "页面的参数（可选），如 {\"puuid\": \"…\"}",
+);
+
+/// 第 4 步 9e-1：`automation.save` 的 `on.event` 参数说明里举的前缀换成通用的（和 [`REWORDED_IN_068_9E`] 同一期）：（现在的，
+/// 以前的 = [`ON_EVENT_069_4`] 那一期的“现在的”）。先照它还原，再照 [`ON_EVENT_069_4`] 还原。
+pub static ON_EVENT_068_9E: (&str, &str) = (
+    "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 <插件 id>.*",
+    ON_EVENT_069_4.0,
+);
+
+/// [`REWORDED_IN_069_4`] 那一期 `automation.save` 的 `on.event` 参数说明：（那一期的，以前的）。第 4 步 9e-1 起现在的是
+/// [`ON_EVENT_068_9E`]。
 pub static ON_EVENT_069_4: (&str, &str) = (
     "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 lol.*",
     "游戏事件类型，如 game.phase_changed，或某个游戏的前缀如 lol.*（全部名字见 game.state 的事件目录）",
@@ -249,9 +296,43 @@ mod tests {
         let defs: Vec<super::Def> = super::all_defs().into_iter().map(|(_, d)| d).collect();
         for (tool, now, before) in super::REWORDED_IN_061 {
             let def = defs.iter().find(|d| d.name == *tool).unwrap();
+            // 第 4 步 9e-1 又改过的那几段先照 REWORDED_IN_068_9E 还原（061 的那几段照 9e-1 以前的说明比）
+            let mut description = def.description.to_string();
+            for (t, now_9e, was_9e) in super::REWORDED_IN_068_9E {
+                if t == tool {
+                    description = description.replacen(now_9e, was_9e, 1);
+                }
+            }
+            assert_eq!(description.matches(now).count(), 1, "{tool}: {now}");
+            assert!(!description.contains(before), "{tool}: {before}");
+        }
+    }
+
+    /// 第 4 步 9e-1 换成通用例子的那几段（快照测试照它还原）都在现在的说明里、各一次，以前那段（举英雄联盟的例子）不在了；
+    /// 参数说明的两段也是。
+    #[test]
+    fn the_9e_rewording_is_in_the_descriptions() {
+        let defs: Vec<super::Def> = super::all_defs().into_iter().map(|(_, d)| d).collect();
+        for (tool, now, before) in super::REWORDED_IN_068_9E {
+            let def = defs.iter().find(|d| d.name == *tool).unwrap();
             assert_eq!(def.description.matches(now).count(), 1, "{tool}: {now}");
             assert!(!def.description.contains(before), "{tool}: {before}");
         }
+        let caps = super::host_capabilities();
+        let cap = |name: &str| caps.iter().find(|c| c.name == name).unwrap();
+        assert_eq!(
+            cap(super::TOOL_UI_OPEN).input["properties"]["page"]["description"],
+            super::UI_OPEN_PAGE_068_9E.0
+        );
+        assert_eq!(
+            cap(super::TOOL_UI_OPEN).input["properties"]["params"]["description"],
+            super::UI_OPEN_PARAMS_068_9E.0
+        );
+        assert_eq!(
+            cap(super::TOOL_AUTOMATION_SAVE).input["properties"]["on"]["properties"]["event"]
+                ["description"],
+            super::ON_EVENT_068_9E.0
+        );
     }
 
     /// ADR 045：自动化只剩程序。说明里有通知和交给她的函数、“用不用游戏窗口”的规矩和停下的范围；

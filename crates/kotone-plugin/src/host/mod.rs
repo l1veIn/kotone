@@ -2126,10 +2126,8 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                 },
                 adapter: manifest.id.clone(),
                 plugin: Some((manifest.id.clone(), manifest.name.clone())),
-                games: match manifest.start() {
-                    Some(Start::OnGame(games)) => games,
-                    _ => Vec::new(),
-                },
+                // 关联的游戏（`on_game` 加上清单的 `games`，第 4 步 9e-1：一直开着的内置插件英雄联盟、原神、CS2 也挂上）
+                games: manifest.all_games(),
                 off: None,
                 version: event.version,
                 external: event.external,

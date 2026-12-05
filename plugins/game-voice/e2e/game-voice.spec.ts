@@ -3,7 +3,7 @@
 // “她对队友说了”的卡片是 app/cards/said.html）。打开插件 → 没装虚拟麦克风 → 自动安装 → 转发在运行 → 测试音 → 说一句（经地基的入口
 // game_voice.say）→ 改 / 改回 Windows 默认麦克风 → 混入我的麦克风、我的麦克风在插件的「设置」里改（宿主照清单画的表单，存进 config.json
 // `plugins.game-voice.settings`，旧的 `voiceChat` 没有了）。浏览器预览里页面由 apps/desktop/vite.config.ts 的 mcpAppsDevServer 在
-// 127.0.0.1 的另一个端口上给，工具照插件 crate 回（plugins/game-voice/ui/mock.ts：安装与设备是模拟的）。
+// 127.0.0.1 的另一个端口上给，工具照插件 crate 回（plugins/game-voice/e2e/mock.ts：安装与设备是模拟的）。
 // 3c 审查：“说一句”跑插件带的自动化“试说一句”（页面调 kotone.automation.run，记为玩家；它经地基的入口 game_voice.say 说），页面不直接调
 // 入口；卡片的摘要带最新一句；页面拿不到时卡片退回显示摘要；插件工具在聊天里、「设置 → 权限」里显示清单里的名字。
 // 由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
@@ -35,7 +35,7 @@ async function appFrame(page: Page, name: "home" | "said"): Promise<Frame> {
   return page.frames().filter((f) => pattern.test(f.url())).at(-1)!;
 }
 
-/** 预览里“试说一句”经入口说过的话（plugins/game-voice/ui/mock.ts）。 */
+/** 预览里“试说一句”经入口说过的话（plugins/game-voice/e2e/mock.ts）。 */
 const saidByTrySay = (page: Page) => page.evaluate(() => (window as unknown as { __kotoneGameVoiceSaid?: string[] }).__kotoneGameVoiceSaid ?? []);
 
 /** “试说一句”（automations/try-say.luau）在预览里的实例；`enabled` 盖掉默认开。 */

@@ -48,7 +48,7 @@ async function open(page: Page, which: "summary" | "today", options: { rift?: bo
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    const { sampleSummary, sampleToday } = await import("/src/lib/ipc/lolMock.ts");
+    const { sampleSummary, sampleToday } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
     // i18n-ignore-start：示例对话
     const summaryData = sampleSummary();
     if (options.rift) for (const t of summaryData.teams) for (const p of t.players) p.augments = [];

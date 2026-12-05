@@ -1,7 +1,7 @@
 // 英雄联盟插件“用网上的统计”的页面（ADR 038 第 3 步；页面是插件的 MCP App，ADR 039 D5）：英雄页（峡谷：克制、
 // 出装、符文、加点；海斗：最好的海克斯，aramhex-data 要署名）、强度榜点一行进英雄页、聊天里的英雄卡片、每块数据的来源标签
 // 能换来源并记住（ADR 043 D8）、OP.GG 开关默认开（D9）、关掉“用网上的统计”后英雄页说一句并给“去设置”。原来的两个覆盖层改成了推送（ADR 043 D7），
-// 测试在 lol-pushes.spec.ts。数据是浏览器预览的示例（apps/desktop/src/lib/ipc/lolStatsMock.ts）。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
+// 测试在 lol-pushes.spec.ts。数据是浏览器预览的示例（plugins/lol/e2e/lolStatsMock.ts）。由 apps/desktop 的 Playwright 一起跑（plugins 项目）。
 import { expect, test, type FrameLocator, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { join } from "node:path";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";

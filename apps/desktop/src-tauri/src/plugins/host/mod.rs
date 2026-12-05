@@ -755,13 +755,8 @@ pub(crate) fn catalog_entries_in(
                 // 没有清单（不会发生）：只看插件开关
                 None => (!plugin_on).then(|| format!("「{}」插件关着", entry.adapter)),
             };
-            // 不按游戏启动、以前挂在游戏上的内置插件（英雄联盟，第 4 步 8d-3）照旧挂上
-            if entry.games.is_empty() {
-                entry.games = builtin::event_games(&entry.adapter)
-                    .iter()
-                    .map(|g| g.to_string())
-                    .collect();
-            }
+            // 不按游戏启动的插件也挂在清单写的 `games` 上（第 4 步 9e-1 起清单的可选字段，宿主的 `catalog_entries` 已经照它挂；
+            // 以前是外壳内置表里只给英雄联盟开的 `events_in_games`）
             entry
         })
         .collect();
@@ -1065,8 +1060,8 @@ mod tests {
             for event in &lol.events {
                 let entry = catalog.get(&event.name).unwrap();
                 assert_eq!(entry.adapter, "lol");
-                // 和旧插件表一样挂在 lol 上（0.2 清单 `activation = "always"`，宿主照清单挂不上；8d-2b 审查发现丢了，8d-3 由
-                // `Builtin::events_in_games` 补回）
+                // 和旧插件表一样挂在 lol 上（0.2 清单 `activation = "always"`；8d-2b 审查发现丢了，8d-3 由外壳内置表的
+                // `events_in_games` 补回，9e-1 起照清单可选的 `games`）
                 assert_eq!(entry.games, ["lol"], "{}", event.name);
                 assert_eq!(entry.off, None, "{}", event.name);
             }
@@ -1119,39 +1114,28 @@ mod tests {
             }
         }
 
-        // 挂游戏只给英雄联盟（第 4 步 8d-3）：原神、CS2 的事件还是原来的样子——原神不挂（不按游戏启动，没开
-        // `events_in_games`），CS2 两份目录一样（按游戏启动的照宿主给的）
+        // 挂游戏照清单（第 4 步 9e-1：0.2 清单可选的 `games` 加上 `on_game`；以前是外壳内置表里只给英雄联盟开的
+        // `events_in_games`）：英雄联盟挂 lol（和 8d-3 一样）；原神挂 genshin、CS2 挂 cs2（以前两个都不挂：都是一直开着、不按游戏
+        // 启动的，8d-3 的说明以为 CS2 按游戏启动）。两份目录一样，别的插件的游戏不混进来
         let genshin = kotone_plugin::Manifest::from_toml(kotone_plugin_genshin::MANIFEST).unwrap();
-        assert!(builtin::event_games("genshin").is_empty());
-        assert!(builtin::event_games("cs2").is_empty());
-        assert_eq!(builtin::event_games("lol"), ["lol"]);
         let [mine, bridged] = both(&Settings::default());
-        assert!(!genshin.events.is_empty());
-        for event in &genshin.events {
-            assert!(
-                mine.get(&event.name).unwrap().games.is_empty(),
-                "{}",
-                event.name
-            );
-            assert!(
-                bridged.get(&event.name).unwrap().games.is_empty(),
-                "{}",
-                event.name
-            );
-        }
-        for event in &cs2.events {
-            assert_eq!(
-                mine.get(&event.name).unwrap().games,
-                bridged.get(&event.name).unwrap().games,
-                "{}",
-                event.name
-            );
-            assert!(!mine
-                .get(&event.name)
-                .unwrap()
-                .games
-                .iter()
-                .any(|g| g == "lol"));
+        for manifest in [&lol, &genshin, &cs2] {
+            assert_eq!(manifest.all_games(), std::slice::from_ref(&manifest.id));
+            assert!(!manifest.events.is_empty());
+            for event in &manifest.events {
+                assert_eq!(
+                    mine.get(&event.name).unwrap().games,
+                    manifest.all_games(),
+                    "{}",
+                    event.name
+                );
+                assert_eq!(
+                    bridged.get(&event.name).unwrap().games,
+                    manifest.all_games(),
+                    "{}",
+                    event.name
+                );
+            }
         }
 
         // 只有本体的目录（没有英雄联盟插件）：一种 lol.* 都不认得

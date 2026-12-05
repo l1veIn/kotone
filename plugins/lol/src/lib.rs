@@ -86,8 +86,17 @@ pub const SKILLS: &[(&str, &str)] = &[("lol", include_str!("../skills/lol/SKILL.
 /// `messages/bridge/en.json`）。页面上的字是 App 自己的（`app/messages/<语言>.json`，`plugin_lol_*` 键，打进 App；外壳不再编它）。
 pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
 
-/// 插件管的游戏（游戏配置 id）。
+/// 插件管的游戏（游戏库的游戏 id）：和清单的 `games` 一样（第 4 步 9e-1，测试对着）。9e-1 审查：产品代码里已经没人用它（宿主照
+/// 清单认），只留给插件和外壳的测试对齐游戏 id。
 pub const GAMES: &[&str] = &["lol"];
+
+/// 聊天页最上面的「准备好了吗」（ADR 051，LoL happy path）里给这个插件一行：插件开着、读客户端（[`SOURCE_CLIENT`]）开着才算好。
+/// 外壳的内置插件表照引用（`ready_source`，第 4 步 9e-1 审查：以前外壳的表里写死）；要不要进清单待玩家定。
+pub const READY_SOURCE: Option<&str> = Some(SOURCE_CLIENT);
+
+/// 她的工具清单里这个插件的工具归哪一组（kotone-agent 的组 id，`tools.find` 按组找）：“游戏”。外壳的内置插件表照引用
+/// （`tool_group`，第 4 步 9e-1 以前 kotone-agent 按插件 id 认）；要不要进清单待玩家定。
+pub const TOOL_GROUP: Option<&str> = Some("game");
 
 /// 学过做法的项目（清单 0.1 的 `[[references]]`，0.2 清单里没有这一节：外壳照它在插件信息里列出来）。（名字，地址）
 pub const REFERENCES: &[(&str, &str)] = &[
@@ -309,6 +318,8 @@ mod tests {
         assert_eq!(m.id, "lol");
         assert_eq!(m.id, ID);
         assert_eq!(GAMES, ["lol"]);
+        // 第 4 步 9e-1：清单的 `games` 和它一样（外壳照清单认）
+        assert_eq!(m.all_games(), GAMES);
         let source = |id: &str| m.sources.iter().find(|s| s.id == id);
         assert!(source(SOURCE_CLIENT).is_some_and(|s| s.enabled_by_default && !s.risk.is_empty()));
         assert!(source(SOURCE_CHAT)
@@ -370,6 +381,26 @@ mod tests {
 
     /// 风险和许可（ADR 043 D8）：Riot 关于海克斯胜率的规定照原文写在“用网上的统计”的风险里；许可证要求的署名、
     /// 答应过 OP.GG 的用法、图片的出处、Riot 的声明都在 `[[notices]]` 里。
+    /// 第 4 步 9e-1 审查：本体 `ui.open` 的说明不再举英雄联盟的页面（游戏的东西不进本体），她靠这个插件的 SKILL.md 的“页面”
+    /// 一节知道有哪几页、参数怎么写。清单里每一页都要写在那里（加了页面忘了写，她就打不开）。
+    #[test]
+    fn every_page_is_in_the_skill() {
+        let m = plugin::manifest();
+        let (_, skill) = SKILLS.iter().find(|(name, _)| *name == "lol").unwrap();
+        let pages = skill
+            .split("\n## 页面")
+            .nth(1)
+            .expect("SKILL.md 要有“页面”一节");
+        assert!(!m.pages.is_empty());
+        for page in &m.pages {
+            assert!(
+                pages.contains(&format!("`{}`", page.uri)),
+                "SKILL.md 的“页面”里没有 {}",
+                page.uri
+            );
+        }
+    }
+
     #[test]
     fn risks_and_notices_cover_what_we_promised() {
         let m = plugin::manifest();
