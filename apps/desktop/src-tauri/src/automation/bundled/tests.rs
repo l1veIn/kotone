@@ -539,7 +539,6 @@ fn refreshes_do_not_overwrite_each_other() {
             let events = |s: &Settings| events(&host, s);
             super::refresh_in(
                 Some(&host),
-                &[],
                 &library,
                 &|| settings.read().unwrap().clone(),
                 &events,
@@ -563,7 +562,6 @@ fn refreshes_do_not_overwrite_each_other() {
     let events_now = |s: &Settings| events(&host, s);
     super::refresh_in(
         Some(&host),
-        &[],
         &library,
         &|| settings.read().unwrap().clone(),
         &events_now,
@@ -580,71 +578,55 @@ fn refreshes_do_not_overwrite_each_other() {
     tauri::async_runtime::block_on(host.shutdown());
 }
 
-/// 审查第 8 条：宿主不在时（还没起来、已经关了）的那次刷新只换旧插件表里内置插件那部分，宿主里的插件（这里是 hello）照上一次交的
-/// 留着：它的实例不从列表里消失。宿主回来以后照常整份换。
+/// 审查第 8 条：宿主不在时（还没起来、已经关了）的那次刷新，宿主里的插件（这里是 hello）照上一次交的留着：它的实例不从列表里
+/// 消失、开关照旧。宿主回来以后照常整份换。
 ///
-/// 第 4 步 8d-2b：英雄联盟搬上插件桥，旧插件表空了（068 收尾连这条路一起删）。这条路还在，这里换成一个旧插件表样子的替身
-/// （`builtin_tests::sample`，id 也叫 lol、带一条“这局完了”触发的自动化；以前用真的英雄联盟带的“打完一局夸一句”，现在叫
-/// “英雄联盟这局打得特别好或特别差时她说几句”，它已经在插件桥的宿主里）。
+/// 第 9c 期以前这里还查“只换旧插件表里内置插件那部分”（拿一个旧插件表样子的替身 `builtin_tests::sample`，id 也叫 lol：宿主不在时
+/// 它的实例照换、关了标“插件关着”、不重复）：旧插件表 ADR 068 收尾删了，宿主不在时没有别的可换，那一半跟着删。
 #[test]
 fn a_refresh_without_the_host_keeps_the_hosts_plugins() {
     let home = tempfile::tempdir().unwrap();
     let host = host_with_hello(home.path(), &hello_dir(), true);
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
     let settings = Settings::default();
-    let cheer = "--[[kotone
-id = \"game-end-cheer\"
-name = \"示例\"
-default_enabled = true
-                 on = { event = [\"lol.done\"], game = \"lol\" }
-]]
-ask(\"x\")
-";
-    let sample = crate::automation::builtin_tests::sample(vec![(
-        "game-end-cheer".into(),
-        cheer.to_string(),
-    )]);
-    let registry = std::slice::from_ref(&sample);
-    let sample_events =
-        crate::automation::builtin_tests::events(kotone_plugin_api::Plugin::manifest(&*sample));
-    let events = |s: &Settings| {
-        let mut catalog = events(&host, s);
-        for entry in sample_events.entries() {
-            let _ = catalog.add(entry.clone());
-        }
-        catalog
-    };
+    let events = |s: &Settings| events(&host, s);
+    super::refresh_in(Some(&host), &library, &|| settings.clone(), &events, &|| {}).unwrap();
+    let before = library.get(ID).expect("宿主在：hello 的实例记上了");
+    // 宿主不在：hello 照留（玩家关了别的插件也一样）
+    let mut off = Settings::default();
+    off.plugins.entry("lol".into()).or_default().enabled = Some(false);
+    super::refresh_in(None, &library, &|| off.clone(), &events, &|| {}).unwrap();
+    let after = library.get(ID).expect("宿主里的插件的实例不消失");
+    assert_eq!(
+        after.instance.map(|i| i.blocked),
+        before.instance.map(|i| i.blocked)
+    );
+    let plugins: Vec<String> = library.bundles().into_iter().map(|b| b.plugin).collect();
+    assert_eq!(
+        plugins.iter().filter(|p| *p == "hello").count(),
+        1,
+        "不重复：{plugins:?}"
+    );
+    // 宿主回来：照常整份换（关了 hello：标着插件关着）
+    let mut hello_off = Settings::default();
+    hello_off.plugins.entry("hello".into()).or_default().enabled = Some(false);
     super::refresh_in(
         Some(&host),
-        registry,
         &library,
-        &|| settings.clone(),
+        &|| hello_off.clone(),
         &events,
         &|| {},
     )
     .unwrap();
-    assert!(library.get(ID).is_some());
-    assert!(library.get("lol.game-end-cheer").is_some());
-    // 宿主不在：hello 照留，英雄联盟那部分照换（关了插件：标着插件关着）
-    let mut off = Settings::default();
-    off.plugins.entry("lol".into()).or_default().enabled = Some(false);
-    super::refresh_in(None, registry, &library, &|| off.clone(), &events, &|| {}).unwrap();
-    assert!(library.get(ID).is_some(), "宿主里的插件的实例不消失");
     assert_eq!(
         library
-            .get("lol.game-end-cheer")
+            .get(ID)
             .unwrap()
             .instance
             .unwrap()
             .blocked
             .as_deref(),
         Some("pluginOff")
-    );
-    let plugins: Vec<String> = library.bundles().into_iter().map(|b| b.plugin).collect();
-    assert_eq!(
-        plugins.iter().filter(|p| *p == "lol").count(),
-        1,
-        "内置的不重复：{plugins:?}"
     );
     tauri::async_runtime::block_on(host.shutdown());
 }

@@ -106,16 +106,8 @@ pub async fn plugin_resource(app: AppHandle, plugin: String, uri: String) -> Res
                 .content(),
         );
     }
-    if super::host::apps::owner(&uri).map(|p| p.manifest().id.as_str()) != Some(plugin.as_str()) {
-        return Err(format!("{plugin} 的页面不能读 {uri}"));
-    }
-    let settings = app
-        .state::<crate::SharedState>()
-        .settings
-        .read()
-        .unwrap()
-        .clone();
-    Ok(super::host::apps::read(&settings, &uri)?.content())
+    // （以前还有老插件表里的插件的页面，表空了，ADR 068 收尾删了）
+    Err(format!("{plugin} 的页面不能读 {uri}"))
 }
 
 /// 打开插件的一个 MCP App（`ui://kotone/<插件>/<页面>`，ADR 039 D5）：回环代理上沙盒代理页的地址（每个插件一个源，
@@ -140,26 +132,8 @@ pub async fn plugin_app(
     if !uri.starts_with("ui://kotone/") {
         return remote_app(&app, &uri, plugin.as_deref()).await;
     }
-    let settings = app
-        .state::<crate::SharedState>()
-        .settings
-        .read()
-        .unwrap()
-        .clone();
-    let resource = super::host::apps::read(&settings, &uri)?;
-    let plugin = super::host::apps::owner(&uri).ok_or_else(|| format!("没有资源 {uri}"))?;
-    let page = uri.rsplit('/').next().unwrap_or_default();
-    let source = super::host::apps::PluginSource::new(&app, plugin);
-    let proxy = app
-        .state::<super::host::apps_proxy::Proxies>()
-        .get(source)
-        .await?;
-    Ok(json!({
-        "plugin": plugin.manifest().id,
-        "uri": uri,
-        "sandboxUrl": proxy.sandbox_url(page),
-        "ui": resource.ui,
-    }))
+    // （以前 `ui://kotone/` 下还有老插件表里的插件的页面，表空了，ADR 068 收尾删了）
+    Err(format!("没有资源 {uri}"))
 }
 
 /// 走插件桥的内置插件的一个 MCP App（ADR 069 第 4 期起，「游戏库」页）：读一次（插件开着、是它清单里的页面、是网页）、起它的

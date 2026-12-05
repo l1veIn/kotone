@@ -3,10 +3,10 @@
 //! 亲口的话那一轮放的标、玩家刚在页面上点了的那一次放的标、同时有一次页面读状态（`music.state`）时标记不丢也不被借走；再看
 //! “停下”跳过标着的音乐、照停没标的。
 //!
-//! 放行规则只有一份：[`HostGate`]（`DesktopHost` 带着的就是它）。`DesktopHost` 要真的 `AppHandle`、全局的标记表，单元测试里
-//! 不用它；这里的 [`CallHost`] 只把标上 / 去掉转给 `HostGate`（标记表、点击记录是这个测试自己的），不另写规则。
+//! 放行规则只有一份：[`HostGate`]（外壳交给插件的那一份 `plugins::PluginScope` 带着的就是它）。`PluginScope` 要真的
+//! `AppHandle`、全局的标记表，单元测试里不用它；这里的 [`CallHost`] 只把标上 / 去掉转给 `HostGate`（标记表、点击记录是这个测试
+//! 自己的），不另写规则。
 
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,10 +15,10 @@ use kotone_core::bus::Bus;
 use kotone_core::catalog::Caller;
 use kotone_core::stop::PlayerStarted;
 use kotone_plugin::host::{HostConfig, Launch, PluginHost, Services};
-use kotone_plugin_api::{BoxFuture, Host, Observation};
+use kotone_plugin_api::{BoxFuture, Host};
 use kotone_plugin_music as music;
 use music::testing::{Built, LOGIN};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::builtin::call_on;
 use crate::plugins::gate::{CallEnd, CallScope, HostGate, PageClicks};
@@ -50,7 +50,7 @@ impl Services for Svc {
     }
 }
 
-/// 一次调用的那份 Host（`DesktopHost::for_call`）：标上 / 去掉“玩家开的”交给 [`HostGate`]。
+/// 一次调用的那份 Host（`PluginScope::for_call`）：标上 / 去掉“玩家开的”交给 [`HostGate`]。
 struct CallHost {
     gate: HostGate,
     marks: Arc<PlayerStarted>,
@@ -70,19 +70,7 @@ impl Host for CallHost {
     fn settings(&self) -> Value {
         json!({})
     }
-    fn data_dir(&self) -> PathBuf {
-        PathBuf::new()
-    }
     fn spawn(&self, _: BoxFuture<'static, ()>) {}
-    fn process_ids(&self, _: &str) -> Vec<u32> {
-        Vec::new()
-    }
-    fn process_command_line(&self, _: u32) -> Option<String> {
-        None
-    }
-    fn game_observe(&self, _: &str, _: Observation) {}
-    fn game_claim(&self, _: &str, _: bool) {}
-    fn game_event(&self, _: &str, _: &str, _: &str, _: Map<String, Value>, _: Option<f64>) {}
     fn mark_player_started(&self, key: &str) -> Result<(), String> {
         self.gate
             .mark_player_started(&self.marks, key, &self.clicks, Instant::now())
@@ -108,7 +96,6 @@ struct Rig {
     built: Built,
     marks: Arc<PlayerStarted>,
     clicks: Arc<PageClicks>,
-    adapter: &'static kotone_plugin_api::Manifest,
     _home: tempfile::TempDir,
 }
 
@@ -135,16 +122,15 @@ impl Rig {
             Launch::in_process(move || music::app::server_with(build.clone())),
         )
         .expect("装得上");
-        let adapter = crate::plugins::plugins::builtins()
-            .find(|p| p.manifest().id == music::ID)
-            .expect("老表里找得到走插件桥的网易云")
-            .manifest();
+        assert!(
+            crate::plugins::plugins::builtins().any(|p| p.manifest().id == music::ID),
+            "内置插件里找得到走插件桥的网易云"
+        );
         let rig = Self {
             host,
             built,
             marks,
             clicks: Arc::new(PageClicks::default()),
-            adapter,
             _home: home,
         };
         // 起来、查过账号（登录过）
@@ -164,8 +150,8 @@ impl Rig {
         rig
     }
 
-    /// 这一次调用的那份 Host（和 `plugins::call` → `DesktopHost::for_call` 一样：调用范围 + 来历）。
-    fn scope(&self, from: Via, tool: &str) -> (CallHost, CallEnd) {
+    /// 这一次调用的那份 Host（和 `plugins::call` → `PluginScope::for_call` 一样：调用范围 + 来历）。
+    fn scope(&self, from: Via) -> (CallHost, CallEnd) {
         let (caller, players_words, page) = match from {
             Via::Automation => (
                 Caller::automation("a-1", kotone_core::catalog::Author::Player),
@@ -175,10 +161,10 @@ impl Rig {
             Via::HerTurn => (Caller::companion(), true, false),
             Via::Page => (Caller::Player, false, true),
         };
-        let (scope, end) = CallScope::open(music::ID, tool, &caller);
+        let (scope, end) = CallScope::open(music::ID, &caller);
         let scope = scope.players_turn(&caller, players_words).page_call(page);
         let host = CallHost {
-            gate: HostGate::for_call(self.adapter, scope),
+            gate: HostGate::for_call(music::ID, scope),
             marks: self.marks.clone(),
             clicks: self.clicks.clone(),
         };
@@ -186,7 +172,7 @@ impl Rig {
     }
 
     async fn call(&self, from: Via, tool: &str, args: Value) -> Result<Value, String> {
-        let (scope, _end) = self.scope(from, tool);
+        let (scope, _end) = self.scope(from);
         let out = call_on(&self.host, "网易云音乐", tool, args, &scope).await?;
         Ok(out.structured_content.unwrap_or(Value::Null))
     }

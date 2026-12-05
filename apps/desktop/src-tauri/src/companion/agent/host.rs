@@ -544,12 +544,8 @@ mod tests {
     #[test]
     fn a_background_task_s_music_play_cannot_mark_player_started() {
         use kotone_core::stop::{companion_turn, PlayerStarted, StartedBy};
-        // 网易云音乐第 4 步 4a 搬上了插件桥：内置插件两种一起找
-        let manifest = crate::plugins::plugins::builtins()
-            .find(|p| p.manifest().id == "music")
-            .unwrap()
-            .manifest()
-            .clone();
+        // 网易云音乐第 4 步 4a 搬上了插件桥：放行的门只拿插件 id（第 9c 期起）
+        assert!(crate::plugins::plugins::builtins().any(|p| p.manifest().id == "music"));
         let marks = PlayerStarted::default();
         let clicks = PageClicks::default();
         let now = std::time::Instant::now();
@@ -557,9 +553,9 @@ mod tests {
             let caller = companion_caller(child);
             assert_eq!(caller, Caller::Companion { background: child });
             let players_turn = companion_turn(child, true, false) == StartedBy::PlayersOwnWords;
-            let (scope, _end) = CallScope::open("music", "music.play", &caller);
+            let (scope, _end) = CallScope::open("music", &caller);
             // 后台的事那一份就算误传了 true，调用方也不对
-            let gate = HostGate::for_call(&manifest, scope.players_turn(&caller, true));
+            let gate = HostGate::for_call("music", scope.players_turn(&caller, true));
             let marked = gate
                 .mark_player_started(&marks, "playing", &clicks, now)
                 .is_ok();

@@ -24,7 +24,6 @@ export const gameLibraryManifest: PluginManifest = {
   enabledByDefault: true,
   sources: [],
   pages: [],
-  agent: { overview: "", rule: "" },
   // 清单 [[events]]（后端 `builtin::event_specs` 放进 `plugins_list` 的清单里）
   events: [
     { type: "game-library.started", label: "游戏开了", data: { game: "游戏 id（lol、cs2……）", name: "游戏的名字" }, needs: [] },

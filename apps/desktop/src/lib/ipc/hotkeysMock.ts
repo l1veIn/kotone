@@ -202,11 +202,11 @@ const NAMES: Record<string, string> = {
 };
 const PAGE = "设置 → 热键";
 
-function commandRow(settings: Settings, c: (typeof COMMANDS)[number], plugin?: { owner: string; ownerName: string; enabled: boolean }): KeyUse {
+function commandRow(settings: Settings, c: (typeof COMMANDS)[number]): KeyUse {
   const field = c.field === "call" ? "assistant.hotkey" : c.field;
   const binding = commandBindings(settings, c.command)[0];
-  return entry(c.command, mirror(settings, c.field), plugin ? "plugin" : "core", NAMES[c.command], PAGE, field, {
-    command: c.command, statusId: c.statusId, ...(c.defaultKey ? { defaultKey: c.defaultKey } : {}), ...(plugin ?? {}),
+  return entry(c.command, mirror(settings, c.field), "core", NAMES[c.command], PAGE, field, {
+    command: c.command, statusId: c.statusId, ...(c.defaultKey ? { defaultKey: c.defaultKey } : {}),
     ...voiceExtra(settings, c.command, binding),
     // 停止热键是固定的系统键（ADR 063）：能改键、不能删
     ...(c.command === "kotone.stop" ? { fixed: true } : {}),
@@ -221,11 +221,11 @@ function voiceExtra(settings: Settings, command: string, binding: HotkeyBinding 
 }
 
 /** 同一个命令的第 2 个键起（ADR 054）：行 id `<命令>~<n>`，登记 id `<旧 id>~<n>`，存在热键表里。 */
-function extraRows(settings: Settings, c: (typeof COMMANDS)[number], plugin?: { owner: string; ownerName: string; enabled: boolean }): KeyUse[] {
+function extraRows(settings: Settings, c: (typeof COMMANDS)[number]): KeyUse[] {
   return commandBindings(settings, c.command).slice(1).map((binding, index) => {
     const nth = index + 2;
-    return entry(`${c.command}~${nth}`, String(binding.key ?? ""), plugin ? "plugin" : "core", NAMES[c.command], PAGE, "hotkeys.bindings", {
-      command: c.command, statusId: `${c.statusId}~${nth}`, nth, ...(plugin ?? {}), ...voiceExtra(settings, c.command, binding),
+    return entry(`${c.command}~${nth}`, String(binding.key ?? ""), "core", NAMES[c.command], PAGE, "hotkeys.bindings", {
+      command: c.command, statusId: `${c.statusId}~${nth}`, nth, ...voiceExtra(settings, c.command, binding),
     });
   });
 }

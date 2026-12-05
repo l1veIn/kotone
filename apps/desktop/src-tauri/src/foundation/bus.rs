@@ -62,12 +62,8 @@ pub(crate) fn event_catalog_in(
     settings: &kotone_core::settings::Settings,
     host: Option<&kotone_plugin::host::PluginHost>,
 ) -> kotone_core::catalog::EventCatalog {
-    let mut catalog = kotone_plugin_api::event_catalog(
-        crate::plugins::plugins::registry()
-            .iter()
-            .map(|p| p.manifest()),
-        settings,
-    );
+    // 本体的 `game.*`；插件登记的都在插件桥的宿主里（以前先并老插件表里插件清单的 `[[events]]`，表 ADR 068 收尾删了）
+    let mut catalog = kotone_core::catalog::EventCatalog::generic();
     if let Some(host) = host {
         for entry in crate::plugins::host::catalog_entries_in(host, settings) {
             let _ = catalog.add(entry);

@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// 停下她（停止按钮、通话里“退下”、操作游戏时按 Esc）：正在 `game.act` 的那一批、插件替她做的事、她这一轮一起停。
+/// 停下她（停止按钮、通话里“退下”、操作游戏时按 Esc）：正在 `game.act` 的那一批、她这一轮一起停。
 pub fn stop(app: &AppHandle) -> Result<bool, String> {
     crate::foundation::computer::stop_all(app, "手动停止");
-    crate::plugins::plugins::stop_all();
+    // （以前还给老插件表里的插件调 `stop` 钩子，表空了，ADR 068 收尾删了；插件的“停下”在完整的停下里，`plugins::stop_plugin_methods`）
     stop_turn(app)
 }
 

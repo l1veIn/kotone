@@ -52,7 +52,6 @@ export interface PluginManifest {
   enabledByDefault: boolean;
   sources: PluginSourceSpec[];
   pages: PluginPageSpec[];
-  agent: { overview: string; rule: string };
   /** 带适配器的插件登记的游戏事件（没有 = 不登记）。 */
   events?: PluginEventSpec[];
   /** 许可和出处（`plugin.toml` 的 `[[notices]]`，ADR 043 D8；没有 = 没有）：和数据开关的风险一起放进“风险和许可”弹窗。 */
@@ -166,17 +165,6 @@ export function pluginClicks(node: HTMLElement, plugin: string | undefined) {
 
 /** 取消订阅（插件的页面在 apps/desktop 外面，用这个名字，不直接引 Tauri 的包）。 */
 export type Unlisten = UnlistenFn;
-
-/** 插件发给界面的事件（后端 `Host::emit`：`{plugin, event, payload}`，和 `plugins.rs` 的 `EVENT` 一致）。 */
-export const PLUGIN_EVENT = "kotone://plugin";
-
-/** 听某个插件的某个事件（例如放歌插件的 `state`）。返回取消订阅。 */
-export async function listenPluginEvent<T>(plugin: string, event: string, callback: (payload: T) => void): Promise<Unlisten> {
-  if (!isTauri) return pluginsMock.subscribe(plugin, event, (payload) => callback(payload as T));
-  return listen<{ plugin: string; event: string; payload: T }>(PLUGIN_EVENT, (e) => {
-    if (e.payload?.plugin === plugin && e.payload.event === event) callback(e.payload.payload);
-  });
-}
 
 function configOf(settings: Settings | null | undefined, id: string): PluginConfig {
   return settings?.plugins?.[id] ?? {};

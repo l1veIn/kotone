@@ -141,7 +141,6 @@ fn a_page_hotkey_is_upgraded_and_pressing_it_opens_the_page() {
     let plan = registration_plan(&Sources {
         settings: &settings,
         games: &[],
-        plugins: &[],
         custom: None,
     });
     let planned = plan.iter().find(|p| p.id == "custom.p1").expect("登记了");

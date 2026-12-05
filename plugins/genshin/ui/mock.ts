@@ -55,7 +55,6 @@ export const genshinManifest: PluginManifest = {
   }],
   // 首页是插件自己的 MCP App（`bridge.pages`），合成的老清单里不再列页面（和桌面端一样）
   pages: [],
-  agent: { overview: "", rule: "" },
   notices: [{
     id: "bettergi",
     title: "BetterGI（GPL-3.0）",

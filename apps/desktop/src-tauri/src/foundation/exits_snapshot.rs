@@ -2835,10 +2835,7 @@ fn known_tool_names() -> BTreeSet<String> {
         .iter()
         .map(|c| c.name.clone())
         .collect();
-    for plugin in crate::plugins::plugins::registry() {
-        names.extend(plugin.tools().into_iter().map(|t| t.name));
-    }
-    // 走插件桥的内置插件（游戏库，ADR 069）
+    // 走插件桥的内置插件（ADR 069 起；一期的老插件表 ADR 068 收尾删了）
     for plugin in crate::plugins::host::builtin::adapters() {
         names.extend(plugin.tools().into_iter().map(|t| t.name));
     }

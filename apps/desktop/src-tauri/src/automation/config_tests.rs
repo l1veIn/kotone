@@ -754,7 +754,6 @@ fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
         automations: &[],
         workspace: None,
         capabilities: "",
-        plugin_rules: "",
     });
     let child = kotone_agent::prompt::child_prompt("琴音", "调出装提醒", &[], false);
     let (_, skill) = kotone_plugin_lol::SKILLS[0];

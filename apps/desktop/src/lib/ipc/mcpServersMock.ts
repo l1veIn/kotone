@@ -391,7 +391,7 @@ export async function remotePlugins(): Promise<PluginInfo[]> {
         enabledByDefault: true,
         sources: kotone.bridge ? (s.sources ?? []).map((x) => ({ description: "", enabledByDefault: true, risk: "", ...x })) : [],
         notices: kotone.bridge ? (s.notices ?? []).map((x) => ({ links: [], ...x })) : [],
-        pages: [], agent: { overview: "", rule: "" },
+        pages: [],
       },
       enabled,
       sources: {},

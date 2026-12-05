@@ -116,7 +116,6 @@ fn instances(
     let library = AutomationLibrary::open(home.join(automation_file)).unwrap();
     let keys = bundled::refresh_keyed(
         Some(host),
-        &[],
         &library,
         &|| repo.snapshot(),
         &|s: &Settings| bundled::tests::events(host, s),

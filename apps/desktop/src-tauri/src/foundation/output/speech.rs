@@ -78,8 +78,6 @@ pub enum Unspoken {
     Refused(Refused),
     /// 合并进别的一句里一起念，那句没念完（那句由领头的那条改弹幕）。
     WithOthers(Box<Unspoken>),
-    /// 轮到时调用方不说了（例如插件排着时被关掉了，ADR 061 第 3 期）：没开口、也不改弹幕。
-    Withdrawn(String),
     /// “停下”正在做（ADR 062，门只关几毫秒）：没排上，照 `fallback` 改弹幕（插件的提醒不整句没了）。
     WhileStopping,
     /// 别的原因：语音出错、超时、麦克风一直开着。
@@ -97,22 +95,19 @@ impl Unspoken {
             Unspoken::Dropped(why) => why.reason().to_string(),
             Unspoken::Refused(why) => why.reason().to_string(),
             Unspoken::WithOthers(inner) => inner.reason(),
-            Unspoken::Withdrawn(why) | Unspoken::Failed(why) => why.clone(),
+            Unspoken::Failed(why) => why.clone(),
         }
     }
 
     /// 调用方标了 `fallback` 时要不要改弹幕：过时、被掐掉、排不下、玩家一直在说话、正在停下（没排上）、出错改；停下、被更新换掉、不收、
-    /// 合并在别的一句里（那句改）、调用方撤回了不改。
+    /// 合并在别的一句里（那句改）不改。
     pub fn falls_back(&self) -> bool {
         match self {
             Unspoken::TooLate | Unspoken::Cut | Unspoken::WhileStopping | Unspoken::Failed(_) => {
                 true
             }
             Unspoken::Dropped(why) => matches!(why, Dropped::Overflow | Dropped::PlayerKeptTalking),
-            Unspoken::Stopped
-            | Unspoken::Refused(_)
-            | Unspoken::WithOthers(_)
-            | Unspoken::Withdrawn(_) => false,
+            Unspoken::Stopped | Unspoken::Refused(_) | Unspoken::WithOthers(_) => false,
         }
     }
 
@@ -366,8 +361,9 @@ impl SpeechRuntime {
     }
 
     /// 排上一句，由队列念（插件的话、推送的语音）：轮到就念（合并了的念合并后的那句），合并在别的一句里的等那句念完。
-    /// `spoken` 在开口前、念完后各调一次（她最近说过的话，通话里认回声用）。返回念的是哪句、是不是自己领头念的。
-    /// 桌面端都经 [`SpeechRuntime::say_unless`]（`deliver::say_aloud_unless`）；这个不撤回的简写只给测试用。
+    /// `spoken` 在开口前、念完后各调一次（她最近说过的话，通话里认回声用）。返回是不是自己领头念的。只给测试用：桌面端以前
+    /// 经它的带撤回的那一份念插件 `Host::say` 的话（轮到前再查插件开没开，ADR 061 第 3 期），老宿主的 `Host::say` ADR 068 收尾
+    /// 删了，那一份跟着删；这里留着测队列本身（排队、合并、等麦克风、停下）。
     #[cfg(test)]
     pub async fn say(
         self: &Arc<Self>,
@@ -376,46 +372,13 @@ impl SpeechRuntime {
         request: SpeechRequest,
         spoken: impl Fn(&str),
     ) -> Said {
-        self.say_unless(offer, speaker, request, spoken, || None)
-            .await
-    }
-
-    /// 同 [`SpeechRuntime::say`]，轮到开口前再问一次 `withdraw`：给了原因就不念了（[`Unspoken::Withdrawn`]，不改弹幕），
-    /// 例如插件排着时被关掉了（ADR 061 第 3 期）。要撤回的话别让它合并进别人的句子（`mergeable(false)`），不然轮到的是
-    /// 别人领头的那一句，问不到它。
-    pub async fn say_unless(
-        self: &Arc<Self>,
-        offer: Offer,
-        speaker: Arc<dyn SpeechOutput>,
-        request: SpeechRequest,
-        spoken: impl Fn(&str),
-        withdraw: impl FnOnce() -> Option<String>,
-    ) -> Said {
-        let own = offer.text.clone();
-        let granted = match self.take_turn(offer).await {
-            Ok(Granted::Turn(turn)) => match withdraw() {
-                Some(why) => {
-                    let result = Err(Unspoken::Withdrawn(why));
-                    turn.finish(&result);
-                    return Said {
-                        result,
-                        text: own,
-                        led: true,
-                    };
-                }
-                None => Ok(Granted::Turn(turn)),
-            },
-            other => other,
-        };
-        match granted {
+        match self.take_turn(offer).await {
             Err(error) => Said {
                 result: Err(error),
-                text: own,
                 led: true,
             },
             Ok(Granted::Merged(rx)) => Said {
                 result: Granted::wait_merged(rx).await,
-                text: own,
                 led: false,
             },
             Ok(Granted::Turn(turn)) => {
@@ -430,11 +393,7 @@ impl SpeechRuntime {
                     spoken(&request.text);
                 }
                 turn.finish(&result);
-                Said {
-                    result,
-                    text: request.text,
-                    led: true,
-                }
+                Said { result, led: true }
             }
         }
     }
@@ -696,12 +655,11 @@ impl Drop for Waiting {
     }
 }
 
-/// [`SpeechRuntime::say`] 的结果。
+/// [`SpeechRuntime::say`] 的结果（只给测试用）。
+#[cfg(test)]
 #[derive(Debug)]
 pub struct Said {
     pub result: Result<(), Unspoken>,
-    /// 念的（或者要改弹幕的）那句：自己领头念的是合并后的那句。
-    pub text: String,
     /// 自己领头（或者自己一条）：念不出来时由它改弹幕；合并在别的一句里的不改。
     pub led: bool,
 }

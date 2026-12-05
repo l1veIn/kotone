@@ -51,7 +51,6 @@ export const interpreterManifest: PluginManifest = {
   sources: [],
   // 首页是插件自己的 MCP App（`bridge.pages`）；没有推送（6c 删了“这局的同传”推送：译文由她用地基的输出 card 显示）
   pages: [],
-  agent: { overview: "", rule: "" },
   // 清单 [[events]]（后端 `builtin::event_specs` 放进 `plugins_list` 的清单里）
   events: [
     { type: "interpreter.heard", label: "同传听到一句", needs: [], data: { text: "听到的原话", source: "从哪听的：speaker 某个程序的声音，mic 玩家的麦克风", app: "哪个程序（进程名，例如 Discord.exe）；麦克风的没有这个字段", language: "识别判的语种（例如 en、zh、ja）；判不出时没有这个字段", session: "哪一路（interpreter.speaker.start / mic.start 回的 session）" } },

@@ -2,8 +2,9 @@
 //! **冲突只在这里查**（D6）。「设置 → 热键」那一页、各页面改键时的冲突提示、`settings.update` 拒绝新冲突、
 //! 宿主和命令行登记热键（[`registration_plan`]）、`hotkeys.status` / `hotkeys.conflicts` 工具都读这里。
 //!
-//! 行从热键表（`hotkeys.bindings`，[`crate::hotkey_bindings`]）和命令目录（本体的 [`core_commands`]、插件清单里的
-//! `[[commands]]`）来；玩家自己加的（快捷指令、运行自动化，第 3 期 D5，[`crate::hotkey_custom`]）也在表里，每条一行。
+//! 行从热键表（`hotkeys.bindings`，[`crate::hotkey_bindings`]）和本体的命令（[`core_commands`]：呼叫键、停下热键）来；玩家自己
+//! 加的（快捷指令、运行自动化，第 3 期 D5，[`crate::hotkey_custom`]）也在表里，每条一行。插件清单里的 `[[commands]]` ADR 068
+//! 收尾（第 9c 期）删了：以前绑在插件命令上的键列成“找不到”（[`KeySource::Unknown`]），不登记。
 //! 游戏的聊天键、控制台触发键不是热键、不进表，但参与冲突检查（D2）：
 //! 热键和它们一样时，在游戏里按这个键会被 Kotone 拿走。
 //!
@@ -15,9 +16,7 @@ use serde::Serialize;
 use crate::hotkey::{combos_conflict, parse_hotkey, VK_ESCAPE};
 use crate::hotkey_bindings::{legacy_by_id, legacy_for, normalized, Binding, DEFAULT_BINDINGS};
 use crate::hotkey_commands::{core_commands, CommandKind, CommandSpec, CORE_SOURCE};
-use crate::hotkey_custom::{
-    command_binding, custom_entries, resolve_row, row_id, Action, CustomState,
-};
+use crate::hotkey_custom::{custom_entries, resolve_row, row_id, Action, CustomState};
 use crate::hotkey_hold::Press;
 use crate::hotkey_options::{is_voice_command, nth_id, KeyWhen, VoiceKeyMode};
 use crate::output::game_chat::ChatTarget;
@@ -30,6 +29,10 @@ pub const KEY_ESCAPE: &str = "escape";
 pub const HOTKEYS_PAGE: &str = "设置 → 热键";
 /// 热键和 Esc 撞上时的话（ADR 040 实施记录，主会话定的第 4 条）。
 pub const ESC_REASON: &str = "Esc 留给停下她和取消收音，换一个键";
+/// 绑在这个版本找不到的命令上的键没登记的原因（以前插件 `[[commands]]` 登记的命令 ADR 068 收尾删了；能搬的升级时搬成了运行
+/// 自动化，例如英雄联盟的一键喊话）。
+pub const UNKNOWN_COMMAND: &str =
+    "这个版本找不到这个命令（插件没装或被删了，或者是更新的版本加的）";
 
 /// 这个键是谁的。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -37,15 +40,13 @@ pub const ESC_REASON: &str = "Esc 留给停下她和取消收音，换一个键"
 pub enum KeySource {
     /// Kotone 自己的（呼叫键、停下热键……）。
     Core,
-    /// 插件的（清单里 `[[commands]]` 登记的）。
-    Plugin,
     /// 玩家自己加的（快捷指令、运行自动化……）。
     Custom,
     /// 固定的键（Esc），只读列出。
     Fixed,
     /// 游戏配置里往游戏里按的键：不是热键，不进表，只参与冲突检查。
     Game,
-    /// 表里有、这个版本找不到的（插件没装或被删了、新版本写的命令、第 3 期的工具 / 页面热键）：原样留着，不登记。
+    /// 表里有、这个版本找不到的（以前插件 `[[commands]]` 登记的命令、新版本写的命令）：原样留着，不登记。
     Unknown,
 }
 
@@ -67,17 +68,16 @@ pub enum GameKey {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KeyUse {
-    /// 稳定 id：命令就是命令的完整名（`kotone.call`、`lol.shout-enemy-flash`）；自己加的 `custom.<条目 id>`（第 1、2 期的
+    /// 稳定 id：命令就是命令的完整名（`kotone.call`）；自己加的 `custom.<条目 id>`（第 1、2 期的
     /// `quick-message-n` 改键、`except` 里还认，指快捷指令镜像的第 n 条）、Esc `escape`、
     /// 找不到的 `binding.<序号>`；游戏的键是 `game.<配置 id>.<哪个键>`（频道再加 `.<频道 id>`）。
     /// （`hotkeys.status` 的 `named[].id` 照旧是第 1 期的 id：`assistant`、`channel-cycle`……，对照表 `hotkey_bindings::LEGACY`；
     /// 自己加的就是这里的 id。）
     pub id: String,
-    /// 绑的命令（`kotone.call`、`lol.shout-enemy-flash`）；自己加的、Esc、游戏的键没有。
+    /// 绑的命令（`kotone.call`；找不到的那一条照表里写的）；自己加的、Esc、游戏的键没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// 自己加的要做什么：`say`（跟她说一句）、`automation`（运行自动化）、`tool`、`page`；插件登记的调工具的命令
-    /// （英雄联盟的“喊对面闪现”）是 `tool`；别的没有。
+    /// 自己加的要做什么：`say`（跟她说一句）、`automation`（运行自动化）、`tool`（0.2.0 以前加的调一个工具）；别的没有。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<&'static str>,
     /// 设置里写的键（空 = 没设）。
@@ -85,10 +85,10 @@ pub struct KeyUse {
     /// 规范写法（`Ctrl+Alt+Shift+主键`，和录键得到的一样）；没设或认不出时为空。
     pub combo: String,
     pub source: KeySource,
-    /// 插件 id（`source = plugin`）或游戏配置 id（`source = game`）。
+    /// 游戏配置 id（`source = game`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
-    /// 插件名或游戏名。
+    /// 游戏名。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<String>,
     /// 游戏配置里的哪一个键（只有 `source = game` 有）。
@@ -105,7 +105,7 @@ pub struct KeyUse {
     /// 存在设置里的哪个字段（点分路径）；Esc 和游戏的键为空。
     #[serde(skip_serializing_if = "String::is_empty")]
     pub field: String,
-    /// false：插件关着（或命令找不到），这个键现在没登记（插件关着的照样参与冲突检查：打开插件就会撞上）。
+    /// false：它用的插件关着（或命令找不到），这个键现在没登记（插件关着的照样参与冲突检查：打开插件就会撞上）。
     pub enabled: bool,
     /// 和谁冲突（别的项的 id）；只在 [`table`] 的结果里填。
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -185,27 +185,17 @@ impl KeyUse {
     }
 }
 
-/// 一个插件在表里的样子（宿主给：本体不认识具体的插件）：名字、开没开、清单里登记的命令。
-#[derive(Debug, Clone, Copy)]
-pub struct PluginInfo<'a> {
-    pub id: &'a str,
-    pub name: &'a str,
-    pub enabled: bool,
-    pub commands: &'a [CommandSpec],
-}
-
-/// 查表要的东西：设置、全部游戏配置、插件（按左侧栏 / 插件表的顺序）、自己加的调工具 / 打开页面现在能不能按
+/// 查表要的东西：设置、全部游戏配置、自己加的运行自动化 / 调工具现在能不能按
 /// （宿主照工具目录和权限算，[`CustomState`]；None = 不知道，当能按：按下时宿主还会再判一次）。
 #[derive(Clone, Copy)]
 pub struct Sources<'a> {
     pub settings: &'a Settings,
     /// 往游戏里按的键（发到游戏聊天的方法的按键数据，[`GameChatKeys`]；现在在玩的游戏排在最前）。
     pub games: &'a [GameChatKeys],
-    pub plugins: &'a [PluginInfo<'a>],
     pub custom: Option<&'a dyn Fn(&Binding) -> CustomState>,
 }
 
-/// 「设置 → 热键」那一页：全部热键（本体的、插件的、自己加的、固定的），每一项带冲突；
+/// 「设置 → 热键」那一页：全部热键（本体的、自己加的、固定的），每一项带冲突；
 /// 游戏配置里的键单独放（不进表，冲突说明里引用它们的 id）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -265,13 +255,7 @@ fn row(id: &str, key: &str, label: &str, source: KeySource) -> KeyUse {
 
 /// 一个命令的第 `nth` 个键那一行（第 1 个没绑时键为空）：id、字段、在哪改照对照表（没有旧字段的命令写热键表）；
 /// 第 2 个起行 id、登记状态 id 加 `~<n>`，存在热键表里，没有默认键。
-fn command_row(
-    s: &Settings,
-    name: &str,
-    spec: &CommandSpec,
-    plugin: Option<&PluginInfo<'_>>,
-    nth: usize,
-) -> KeyUse {
+fn command_row(s: &Settings, name: &str, spec: &CommandSpec, nth: usize) -> KeyUse {
     let legacy = legacy_for(name);
     let binding = s.command_binding(name, nth);
     let field = match legacy {
@@ -286,14 +270,12 @@ fn command_row(
     };
     KeyUse {
         command: Some(name.into()),
-        owner: plugin.map(|p| p.id.into()),
-        owner_name: plugin.map(|p| p.name.into()),
         // 热键都在「设置 → 热键」改（ADR 040 D3）
         page: HOTKEYS_PAGE.into(),
         field: field.into(),
-        enabled: plugin.map_or(true, |p| p.enabled),
         hold,
-        listens: spec.listens,
+        // 要听一句的只有呼叫键（停下在识别没跑时也要能用）
+        listens: is_voice_command(name),
         default_key: if nth <= 1 {
             DEFAULT_BINDINGS
                 .iter()
@@ -314,54 +296,33 @@ fn command_row(
             &nth_id(name, nth),
             binding.map_or("", Binding::key),
             &spec.name,
-            if plugin.is_some() {
-                KeySource::Plugin
-            } else {
-                KeySource::Core
-            },
+            KeySource::Core,
         )
     }
 }
 
 /// 一个命令的全部键（没绑也有一行，玩家看得到还能设什么）。
-fn command_rows(
-    s: &Settings,
-    name: &str,
-    spec: &CommandSpec,
-    plugin: Option<&PluginInfo<'_>>,
-) -> Vec<KeyUse> {
+fn command_rows(s: &Settings, name: &str, spec: &CommandSpec) -> Vec<KeyUse> {
     let count = s.command_binding_indexes(name).len().max(1);
     (1..=count)
-        .map(|nth| command_row(s, name, spec, plugin, nth))
+        .map(|nth| command_row(s, name, spec, nth))
         .collect()
 }
 
-/// 表里的全部热键，顺序 = 页面上的顺序 = 登记时谁先拿到键：本体的（Esc 跟在后面）→ 插件的 → 自己加的
-/// → 这个版本找不到的。没绑键的命令也列出来（玩家看得到还能设什么）。
+/// 表里的全部热键，顺序 = 页面上的顺序 = 登记时谁先拿到键：本体的（Esc 跟在后面）→ 自己加的 → 这个版本找不到的。没绑键的命令也列出来（玩家看得到还能设什么）。
 pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
     let settings = normalized(src.settings);
     let s: &Settings = &settings;
     let mut out = Vec::new();
     for spec in core_commands() {
         let name = format!("{CORE_SOURCE}.{}", spec.id);
-        out.extend(command_rows(s, &name, &spec, None));
+        out.extend(command_rows(s, &name, &spec));
     }
     out.push(KeyUse {
         detail: "取消这次录音；她操作游戏时让她停下".into(),
         fixed: true,
         ..row(KEY_ESCAPE, "Escape", "Esc", KeySource::Fixed)
     });
-    for plugin in src.plugins {
-        for spec in plugin.commands {
-            let name = format!("{}.{}", plugin.id, spec.id);
-            for mut row in command_rows(s, &name, spec, Some(plugin)) {
-                if let Some(binding) = command_binding(spec) {
-                    tool_command(&mut row, spec, &binding, src.custom);
-                }
-                out.push(row);
-            }
-        }
-    }
     for (index, binding, action) in custom_entries(&s.hotkeys) {
         // 说一句不用问；运行自动化、调工具、打开页面照宿主算的（工具目录、插件开关、权限）
         let state = match (action, src.custom) {
@@ -370,15 +331,10 @@ pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
         };
         out.push(custom_row(index, binding, action, state));
     }
-    // 这个版本认识的命令（本体的、插件清单里的）
+    // 这个版本认识的命令（本体的两个）
     let known: Vec<String> = core_commands()
         .iter()
         .map(|c| format!("{CORE_SOURCE}.{}", c.id))
-        .chain(
-            src.plugins
-                .iter()
-                .flat_map(|p| p.commands.iter().map(move |c| format!("{}.{}", p.id, c.id))),
-        )
         .collect();
     for (index, binding) in s.hotkeys.bindings.iter().enumerate() {
         if binding
@@ -450,31 +406,7 @@ fn custom_row(index: usize, binding: &Binding, action: Action<'_>, state: Custom
     }
 }
 
-/// 插件登记的调工具的命令（英雄联盟的“喊对面闪现”，[`CommandSpec::tool`]）：和自己加的“调一个工具”一样照宿主算的
-/// 判（工具在不在、数据开关、权限）。插件登记的预设没有确认这一步：权限里设成每次问的，写原因、不登记。
-fn tool_command(
-    row: &mut KeyUse,
-    spec: &CommandSpec,
-    binding: &Binding,
-    custom: Option<&dyn Fn(&Binding) -> CustomState>,
-) {
-    row.action = Some("tool");
-    row.detail = spec.description.clone();
-    match custom.map_or(CustomState::Ready, |state| state(binding)) {
-        CustomState::Ready => {}
-        CustomState::Off => row.enabled = false,
-        CustomState::NeedsConfirm(reason) => {
-            row.blocked = Some(format!(
-                "{reason}：热键上没法每次问，去「设置 → 权限」里改成允许"
-            ))
-        }
-        CustomState::Blocked(reason) | CustomState::NeedsAllow(reason) => {
-            row.blocked = Some(reason)
-        }
-    }
-}
-
-/// 这个版本找不到的那一条（插件没装、新版本的命令、第 3 期的工具 / 页面热键）。
+/// 这个版本找不到的那一条（以前插件 `[[commands]]` 登记的命令、新版本的命令）。
 fn unknown_row(index: usize, binding: &Binding) -> KeyUse {
     let what = binding
         .command_name()
@@ -715,7 +647,7 @@ pub fn check_at(src: &Sources<'_>, key: &str, when: &KeyWhen, except: Option<&st
 }
 
 /// “听”没就绪时，按了要“听一句”的热键在哪说“还没准备好”。语音输入的输入条删掉以后（ADR 056 第 2 期）
-/// 都在她的气泡里说（呼叫键、快捷指令、插件登记的要听的命令）。
+/// 都在她的气泡里说（呼叫键、快捷指令）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HintAt {
     /// 她的气泡。
@@ -743,7 +675,7 @@ pub struct Planned {
     pub when: KeyWhen,
 }
 
-/// 登记计划：表里每个绑了键、插件开着的热键一条，顺序 = 表的顺序 = 谁先拿到键（本体 → 插件 → 自己加的）。
+/// 登记计划：表里每个绑了键、插件开着的热键一条，顺序 = 表的顺序 = 谁先拿到键（本体 → 自己加的）。
 /// 撞上 Esc 的不登记（Esc 留给停下她和取消收音）；撞上前面已经拿到的、找不到命令的也不登记，都写原因。
 /// 和游戏聊天键一样的照旧登记（表里标红；写入时 [`new_conflict_error`] 会拦新的）。
 pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
@@ -759,7 +691,7 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
             continue; // 插件关着：不登记，也不占键
         }
         let error = if row.source == KeySource::Unknown {
-            Some("这个版本找不到这个命令（插件没装或被删了，或者是更新的版本加的）".to_string())
+            Some(UNKNOWN_COMMAND.to_string())
         } else if let Some(reason) = &row.blocked {
             Some(reason.clone())
         } else if escape.as_ref().is_some_and(|esc| esc.collides(&row.key)) {
@@ -773,12 +705,11 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
         if error.is_none() {
             taken.push(row);
         }
-        // 不用听的命令和自己加的（停下、启停识别、运行自动化、插件登记的调工具的命令）“听”没就绪也吞、也照常按
+        // 不用听的命令和自己加的（停下、运行自动化）“听”没就绪也吞、也照常按
         let always = !row.listens
             && match row.source {
                 KeySource::Core => row.command.is_some(),
                 KeySource::Custom => true,
-                KeySource::Plugin => row.action.is_some(),
                 _ => false,
             };
         let hint = row.listens.then_some(HintAt::Bubble);

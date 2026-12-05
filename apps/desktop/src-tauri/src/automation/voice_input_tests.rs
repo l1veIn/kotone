@@ -412,7 +412,6 @@ fn the_default_key_is_bound_only_when_the_instance_is_new() {
     let refresh = || {
         super::bundled::refresh_keyed(
             Some(&host),
-            &[],
             &library,
             &settings,
             &|s: &Settings| super::bundled::tests::events(&host, s),

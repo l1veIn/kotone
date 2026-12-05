@@ -302,10 +302,6 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
         super::hotkey_run::press(app, id, Press::Tap);
         return;
     }
-    // 插件登记的调工具的命令（英雄联盟的一键喊话，ADR 041 第 3 期）：同样随应用登记、不用听
-    if super::hotkey_run::press_command(app, id) {
-        return;
-    }
     dispatch_runtime_hotkey(app, orch, HookEvent::NamedHotkey { id: id.to_string() });
 }
 
@@ -1597,14 +1593,12 @@ mod tests {
     /// 加了新热键忘了进表就失败。
     #[test]
     fn every_registered_hotkey_is_in_the_hotkey_table() {
-        use kotone_core::hotkey_table::{bindings, PluginInfo, Sources};
+        use kotone_core::hotkey_table::{bindings, Sources};
         let mut settings = kotone_core::settings::Settings::default();
         settings.assistant.companion.quick_messages = quick_messages(8);
-        let plugins: [PluginInfo<'_>; 0] = [];
         let ids: Vec<String> = bindings(&Sources {
             settings: &settings,
             games: &[],
-            plugins: &plugins,
             custom: None,
         })
         .into_iter()

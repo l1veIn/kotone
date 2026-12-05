@@ -104,7 +104,7 @@ fn secret_set_in(
     }
 }
 
-/// 外壳给宿主的服务：复用老宿主（`plugins.rs` 的 `DesktopHost`）那几样的实现。
+/// 外壳给宿主的服务（截图识别、合成、网页窗口这些的实现在 `plugins.rs` 的“宿主服务的实现”那一段）。
 struct DesktopServices {
     app: AppHandle,
 }
@@ -933,11 +933,6 @@ impl MethodCallback for EntryCallback {
     }
 }
 
-/// “停下”（ADR 062 第 5 件）：取消正在进行的入口回调、通知在跑的插件。返回取消了几个入口回调（进回执的“插件方法”个数）。
-pub fn stop_methods(reason: &str) -> usize {
-    host().map_or(0, |h| h.stop_methods(reason).callbacks)
-}
-
 /// 诊断包里的一份（没有插件时是 None，诊断包里就不加这个文件）：照诊断包的时间窗（`since_unix_secs` 以后的日志），
 /// 每个字符串里的用户目录换成 `%USERPROFILE%`（和 `kotone.log` 一样，`diagnostics::redact_home`）。
 pub fn diagnostics(since_unix_secs: Option<u64>) -> Option<Value> {
@@ -1022,6 +1017,8 @@ pub async fn plugin_host_call_dev(tool: String, arguments: Option<Value>) -> Res
 
 #[cfg(test)]
 mod music_marks_tests;
+#[cfg(test)]
+pub(crate) mod stop_fakes;
 
 #[cfg(test)]
 mod tests {

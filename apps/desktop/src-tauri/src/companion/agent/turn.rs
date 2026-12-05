@@ -593,8 +593,6 @@ pub(super) async fn turn(
     } else {
         String::new()
     };
-    // 开着的插件给主会话的几条“工作方式”（ADR 038）
-    let plugin_rules = catalog.plugin_rules();
     let session = match runtime(app) {
         Ok(rt) => rt
             .inner
@@ -691,7 +689,6 @@ pub(super) async fn turn(
                 automations: &automations,
                 workspace: Some(&snapshot),
                 capabilities: &capabilities,
-                plugin_rules: &plugin_rules,
             }),
         };
         match &session_state {

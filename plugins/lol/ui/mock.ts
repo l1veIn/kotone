@@ -105,7 +105,6 @@ export const lolManifest: PluginManifest = {
   }],
   // 页面、卡片是插件自己的 MCP App（`bridge.pages` / `bridge.cards`，第 4 步 8d-2b 起），合成的老清单里不再列页面（和桌面端一样）
   pages: [],
-  agent: { overview: "", rule: "" },
   // 参考（plugin.toml 的 [[references]]，ADR 049 D7）：和 plugin.toml 一样
   references: [
     { name: "LeagueAkari", url: "https://github.com/LeagueAkari/LeagueAkari" },

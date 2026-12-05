@@ -4,8 +4,9 @@
 //! - 只搬一次（搬完在工作区的 `memory/` 下记一个标记，里面是搬过的游戏 id）；
 //! - 一份数据（审查）：游戏配置 ADR 069 第 4 期删了，说明只在她的游戏记忆里（角色页「记忆」改）；
 //! - 不覆盖：记忆里原来有的一条不动，说明放在它们前面；已经有同样一条的不再加；加了超过游戏记忆的上限就不搬、说一声；
-//! - 只搬玩家写的：和以前自带的说明一样的不搬（以前自带的说明 ADR 069 第 4 期原样挪进了那个游戏的插件给她的文字，[`builtin_note`]
-//!   照那里认；随那个插件重做时进插件的技能，ADR 068）；
+//! - 只搬玩家写的：和以前自带的说明一样的不搬（以前自带的说明 ADR 069 第 4 期原样挪进了那个游戏的插件给她的文字——老清单
+//!   `[agent]` 的 `rule`——照那里认；那个插件重做时进了插件的技能，ADR 068 收尾连 `[agent]` 一起删了，0.2 的插件都没有这一句，
+//!   [`upgrade`] 不再给）；
 //! - 记几笔给“0.2.0 变了什么”那一页。
 //!
 //! 旧的游戏配置目录（`~/.kotone/profiles/`）不删：没搬过的下次启动照样能搬。
@@ -40,22 +41,12 @@ fn workspace_dir() -> std::path::PathBuf {
 /// 启动时搬一次（`<KOTONE_HOME>/profiles` → `<KOTONE_HOME>/agent/workspace`）。
 pub(crate) fn upgrade() {
     let home = kotone_core::settings::kotone_dir();
-    let notes = import_old_notes(&home.join("profiles"), &workspace_dir(), builtin_note);
+    // 以前自带的说明：没有了（见模块说明；以前按插件清单里的 `games` 找这个游戏的插件、给它清单 `[agent]` 的 `rule`）
+    let notes = import_old_notes(&home.join("profiles"), &workspace_dir(), |_| None);
     for note in &notes {
         kotone_core::log::log(&format!("升级（ADR 072）：{note}"));
     }
     crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
-}
-
-/// 以前自带的陪玩说明：内置的游戏配置 ADR 069 第 4 期删了，自带的那句原样挪进了这个游戏的插件给她的文字（清单 `[agent]` 的
-/// `rule`，自己一行）。按插件清单里的 `games` 找这个游戏的插件，给它的 `rule`（外壳不写游戏 id）；和其中一行一样的说明不搬。
-fn builtin_note(id: &str) -> Option<String> {
-    crate::plugins::plugins::registry()
-        .iter()
-        .map(|p| p.manifest())
-        .find(|m| m.games.iter().any(|g| g == id))
-        .map(|m| m.agent.rule.clone())
-        .filter(|rule| !rule.trim().is_empty())
 }
 
 /// 搬过的游戏（这个工作区的标记；测试看搬了哪些）。

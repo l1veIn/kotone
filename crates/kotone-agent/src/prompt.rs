@@ -27,8 +27,6 @@ pub struct PromptContext<'a> {
     pub workspace: Option<&'a Snapshot>,
     /// 能力概览（[`capability_overview`] 按这段对话的工具清单生成）；空 = 不写这一节。
     pub capabilities: &'a str,
-    /// 开着的插件给主会话的几条“工作方式”（[`crate::Catalog::plugin_rules`]，ADR 038）；接在主会话的规矩后面。
-    pub plugin_rules: &'a str,
 }
 
 /// 每轮附注的输入。
@@ -218,7 +216,6 @@ pub fn system_prompt(ctx: &PromptContext<'_>) -> String {
     }
     out.push_str(WHAT_YOU_DO);
     out.push_str(MAIN_TOOLS_RULE);
-    out.push_str(ctx.plugin_rules);
     out.push_str(COMMON_RULES);
     out.push_str(DELEGATE_RULES);
     if !ctx.capabilities.trim().is_empty() {

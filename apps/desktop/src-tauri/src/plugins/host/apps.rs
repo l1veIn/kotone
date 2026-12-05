@@ -1,15 +1,14 @@
-//! 插件的 MCP App（ADR 039 D5；对应规则见 `kotone_plugin_api::resource`）：哪些页面做成了 App、读它的 HTML、
-//! 取素材。工具服务（`resources/list` / `resources/read`，经 `kotone.exe mcp` 给外部宿主）和回环代理
-//! （`apps_proxy.rs`，Kotone 自己显示）都走这里：插件关着、页面要的数据开关关着、页面还不是 App 时都没有。
+//! 插件的 MCP App（ADR 039 D5；对应规则见 `kotone_plugin_api::resource`）：读它的 HTML、取素材，给回环代理（`apps_proxy.rs`，
+//! Kotone 自己显示）：插件关着、页面要的数据开关关着、页面还不是 App 时都没有。走插件桥的内置插件（[`read_builtin`]）和第三方
+//! 插件（[`read_remote`]）各一条路；老插件表里的插件那一条（工具服务的 `resources/list` / `resources/read` 也走它）ADR 068 收尾
+//! 跟着老表删了。
 
 use std::sync::Arc;
 
+use crate::plugins::plugins::enabled;
 use kotone_core::settings::Settings;
 use kotone_plugin_api::{Asset, BoxFuture, Plugin, Resource};
-use serde_json::Value;
 use tauri::{AppHandle, Manager};
-
-use crate::plugins::plugins::{enabled, registry, source_enabled};
 
 fn settings(app: &AppHandle) -> Settings {
     app.state::<crate::SharedState>()
@@ -19,92 +18,9 @@ fn settings(app: &AppHandle) -> Settings {
         .clone()
 }
 
-/// 这个页面地址是哪个插件的。
-pub fn owner(uri: &str) -> Option<&'static Arc<dyn Plugin>> {
-    registry().iter().find(|p| p.manifest().owns_uri(uri))
-}
-
-/// 读一个 App 资源：插件和页面要的数据开关都开着、页面是 App、资源过了清单的检查。
-pub fn read(settings: &Settings, uri: &str) -> Result<Resource, String> {
-    let plugin = owner(uri).ok_or_else(|| format!("没有资源 {uri}"))?;
-    let m = plugin.manifest();
-    let page = m
-        .page(uri)
-        .ok_or_else(|| format!("「{}」插件没有页面 {uri}", m.name))?;
-    if !enabled(settings, m) {
-        return Err(format!("「{}」插件关着", m.name));
-    }
-    if let Some(off) = page.needs.iter().find(|s| !source_enabled(settings, m, s)) {
-        let name = m.source(off).map(|s| s.name.as_str()).unwrap_or(off);
-        return Err(format!("「{}」插件的“{name}”关着，{uri} 用不了", m.name));
-    }
-    let resource = plugin
-        .resource(uri)
-        .ok_or_else(|| format!("「{}」的“{}”还不是 App", m.name, page.title))?;
-    m.check_resource(&resource).inspect_err(|e| {
-        kotone_core::log::log(&format!("插件 {} 的资源不对：{e}", m.id));
-    })?;
-    Ok(resource)
-}
-
-/// 开着的插件做成 App 的页面（`resources/list` 的项，名字是页面标题）。
-pub fn list(settings: &Settings) -> Vec<Value> {
-    registry()
-        .iter()
-        .filter(|p| enabled(settings, p.manifest()))
-        .flat_map(|p| {
-            p.manifest()
-                .pages
-                .iter()
-                .filter_map(|page| {
-                    read(settings, &page.uri)
-                        .ok()
-                        .map(|r| r.listing(&page.title))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// 回环代理里一个插件的 App 从哪来。
-pub struct PluginSource {
-    app: AppHandle,
-    plugin: Arc<dyn Plugin>,
-}
-
-impl PluginSource {
-    pub fn new(app: &AppHandle, plugin: &Arc<dyn Plugin>) -> Arc<Self> {
-        Arc::new(Self {
-            app: app.clone(),
-            plugin: plugin.clone(),
-        })
-    }
-}
-
-impl super::apps_proxy::Source for PluginSource {
-    fn plugin(&self) -> &str {
-        &self.plugin.manifest().id
-    }
-
-    fn resource(&self, page: &str) -> BoxFuture<'static, Result<Resource, String>> {
-        let uri = format!("ui://kotone/{}/{page}", self.plugin.manifest().id);
-        let resource = read(&settings(&self.app), &uri);
-        Box::pin(async move { resource })
-    }
-
-    fn asset(&self, path: String) -> BoxFuture<'static, Option<Asset>> {
-        if !enabled(&settings(&self.app), self.plugin.manifest()) {
-            return Box::pin(async { None });
-        }
-        let plugin = self.plugin.clone();
-        let host = crate::plugins::plugins::DesktopHost::for_plugin(&self.app, &plugin);
-        Box::pin(async move { plugin.asset(host, &path).await })
-    }
-}
-
 /// 第三方插件（MCP 方案第 2 期）的一个 MCP App 页面：插件开着、页面是它给的（归属按“哪个服务器给的”记）。
 /// 页面从服务器的 `resources/read` 取，CSP 用它声明的。`uri` 和 `slug`（代理路径里的那一段）给一个。
-/// 第三方的页面只在 Kotone 里显示，不进工具服务的 `resources/list`（[`list`] 只看内置插件）。
+/// 第三方的页面只在 Kotone 里显示，不进工具服务的 `resources/list`。
 pub async fn read_remote(
     app: &AppHandle,
     id: &str,
@@ -391,21 +307,6 @@ mod tests {
         "ui://kotone/lol/player",
         "ui://kotone/lol/game",
     ];
-    /// 要“用网上的统计”的：英雄、强度榜，和只在推送里出现的选英雄、文字识别模型两张卡片（ADR 043 D7）。
-    const LOL_STATS_APPS: [&str; 4] = [
-        "ui://kotone/lol/champion",
-        "ui://kotone/lol/tier",
-        "ui://kotone/lol/champ-select",
-        "ui://kotone/lol/augment-ocr",
-    ];
-
-    fn listed_uris(settings: &Settings) -> Vec<String> {
-        list(settings)
-            .iter()
-            .filter_map(|r| r["uri"].as_str().map(str::to_string))
-            .collect()
-    }
-
     /// 走插件桥的内置插件的整页、卡片、左侧栏底部的小页面都认得出是谁的（第 4 步 4b 以前只认整页：游戏语音的“她对队友说了”、
     /// 网易云的“登录过期”卡片和小播放条在桌面端打不开）；别的地址不认。
     #[test]
@@ -480,17 +381,7 @@ mod tests {
     #[test]
     fn app_pages_follow_the_switches() {
         const HOME: &str = "ui://kotone/lol/home";
-        let s = Settings::default();
-        // 旧的那条路一页都不给了
-        let uris = listed_uris(&s);
-        for uri in [&HOME]
-            .into_iter()
-            .chain(&LOL_CLIENT_APPS)
-            .chain(&LOL_STATS_APPS)
-        {
-            assert!(read(&s, uri).unwrap_err().contains("没有资源"), "{uri}");
-            assert!(!uris.iter().any(|u| u == uri), "{uri} 还在 {uris:?}");
-        }
+        // （以前这里先查旧的那条路一页都不给了：那条路 ADR 068 收尾跟着老插件表删了）
         // 新的：照 0.2 清单
         let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
         let moved = |old: &str| {
@@ -546,7 +437,7 @@ mod tests {
 
     /// 8d-2b 审查：上面那条查清单，这条照真的读法走一遍 [`read_builtin`]（[`read_builtin_in`]，不起插件：开关的检查在读插件以前，
     /// 都过了时回“插件桥还没起来”）——数据开关关了读那一页被拒（写开关在界面上的名字）、不要那个开关的照旧过；插件关着哪一页
-    /// 都读不到；代理路径里那一段（slug）同样判。外部宿主的 `resources/list`（[`list`]）里一直没有插件桥的页面。
+    /// 都读不到；代理路径里那一段（slug）同样判。外部宿主的 `resources/list` 里一直没有插件桥的页面。
     #[test]
     fn reading_a_bridged_page_follows_the_switches() {
         let read = |s: &Settings, uri: &str| {
@@ -614,12 +505,8 @@ mod tests {
                 "{uri}"
             );
         }
-        for s in [&on, &no_client, &no_stats, &off] {
-            assert!(
-                !listed_uris(s).iter().any(|u| u.starts_with("ui://lol/")),
-                "插件桥的页面不进外部宿主的列表"
-            );
-        }
+        // （以前还查插件桥的页面不进外部宿主的列表：那份列表只列老插件表里插件的 App，ADR 068 收尾删了，工具服务的
+        // `resources/list` 一直是空的，`exits::tool_service`）
     }
 
     /// 哪些页面是 App，三处要一样（原则 16：边界写成测试）：
@@ -642,47 +529,10 @@ mod tests {
         let read_file = |path: &Path| {
             std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}：{e}", path.display()))
         };
-        // 地址 → 清单的 needs，所有内置插件做成 App 的页面
-        let mut rust_apps: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        // 常量名 → 地址（所有插件的 ui/；同名不同值的记成 None，用到时报错）
-        let mut all_constants: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for plugin in crate::plugins::plugins::registry() {
-            let m = plugin.manifest();
-            let ui = repo.join("plugins").join(&m.id).join("ui");
-            let constants = ts_ui_constants(&ui);
-            for (name, uri) in &constants {
-                let entry = all_constants
-                    .entry(name.clone())
-                    .or_insert_with(|| Some(uri.clone()));
-                if entry.as_deref() != Some(uri.as_str()) {
-                    *entry = None;
-                }
-            }
-            let rust: BTreeSet<String> = m
-                .pages
-                .iter()
-                .filter(|p| plugin.resource(&p.uri).is_some())
-                .map(|p| p.uri.clone())
-                .collect();
-            let index = ui.join("index.ts");
-            let front = if index.exists() {
-                ts_app_views(&read_file(&index), |name| constants.get(name).cloned())
-            } else {
-                BTreeSet::new()
-            };
-            assert_eq!(
-                front,
-                rust,
-                "「{}」：{} 里标了 app: true 的页面和插件的 resource（Rust）对不上",
-                m.name,
-                index.display()
-            );
-            for uri in rust {
-                let needs = m.page(&uri).unwrap().needs.clone();
-                rust_apps.insert(uri, needs);
-            }
-        }
-        assert!(rust_apps.is_empty(), "旧插件表空了：{rust_apps:?}");
+        // 地址 → 清单的 needs，所有内置插件做成 App 的页面；常量名 → 地址。以前从老插件表里的插件读（8d-2b 起老表空了，两份都是
+        // 空的），老表 ADR 068 收尾删了：照旧是空的
+        let rust_apps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let all_constants: BTreeMap<String, Option<String>> = BTreeMap::new();
         for b in crate::plugins::host::builtin::BUILTINS {
             let id = kotone_plugin::Manifest::from_toml(b.manifest).unwrap().id;
             let index = repo.join("plugins").join(&id).join("ui").join("index.ts");

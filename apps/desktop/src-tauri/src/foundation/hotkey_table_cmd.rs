@@ -4,39 +4,19 @@
 //! 能不能按（工具目录、插件开关、权限）由 [`super::hotkey_bind::state`] 交给它（ADR 040 第 3 期 D9）。
 
 use kotone_core::hotkey_bindings::legacy_by_id;
-use kotone_core::hotkey_commands::split_command;
 use kotone_core::hotkey_options::{split_nth, KeyWhen, VoiceKeyMode};
-use kotone_core::hotkey_table::{
-    self, GameChatKeys, HotkeyCheck, HotkeyTable, Planned, PluginInfo, Sources,
-};
+use kotone_core::hotkey_table::{self, GameChatKeys, HotkeyCheck, HotkeyTable, Planned, Sources};
 use kotone_core::settings::Settings;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::SharedState;
 
-/// 内置插件（插件表的顺序）：名字、开没开、清单里登记的命令（ADR 040 D1）。
-fn plugin_infos(settings: &Settings) -> Vec<PluginInfo<'static>> {
-    crate::plugins::plugins::registry()
-        .iter()
-        .map(|plugin| {
-            let manifest = plugin.manifest();
-            PluginInfo {
-                id: &manifest.id,
-                name: &manifest.name,
-                enabled: crate::plugins::plugins::enabled(settings, manifest),
-                commands: &manifest.commands,
-            }
-        })
-        .collect()
-}
-
 fn with_sources<T>(
     settings: &Settings,
     games: &[GameChatKeys],
     f: impl FnOnce(&Sources<'_>) -> T,
 ) -> T {
-    let plugins = plugin_infos(settings);
     let catalog = super::hotkey_bind::catalog(settings);
     let custom = |binding: &kotone_core::hotkey_bindings::Binding| {
         super::hotkey_bind::state(settings, &catalog, binding)
@@ -44,7 +24,6 @@ fn with_sources<T>(
     f(&Sources {
         settings,
         games,
-        plugins: &plugins,
         custom: Some(&custom),
     })
 }
@@ -101,19 +80,15 @@ pub(crate) fn new_conflict(
     after: &Settings,
     games: &[GameChatKeys],
 ) -> Option<String> {
-    let before_plugins = plugin_infos(before);
-    let after_plugins = plugin_infos(after);
     hotkey_table::new_conflict_error(
         &Sources {
             settings: before,
             games,
-            plugins: &before_plugins,
             custom: None,
         },
         &Sources {
             settings: after,
             games,
-            plugins: &after_plugins,
             custom: None,
         },
     )
@@ -183,11 +158,16 @@ fn parse_mode(mode: &str) -> Result<VoiceKeyMode, String> {
     })
 }
 
-/// 行 id → (命令名, 第几个键)。
+/// 行 id → (命令名, 第几个键)。命令名是 `<来源>.<命令>` 的写法（本体的两条）。旧配置里绑着的、这个版本找不到的命令
+/// （以前插件 `[[commands]]` 登记的）在表里只显示、不登记、不能改：界面不给它们改键和删除（行 id 是 `binding.<下标>`，
+/// 也到不了这里）。
 fn command_of_row(id: &str) -> Result<(String, usize), String> {
     let (base, nth) = split_nth(id);
     let command = legacy_by_id(base).map_or(base, |legacy| legacy.command);
-    if split_command(command).is_none() {
+    let named = command
+        .split_once('.')
+        .is_some_and(|(source, id)| !source.is_empty() && !id.is_empty());
+    if !named {
         return Err(format!("「{id}」在这里改不了"));
     }
     Ok((command.to_string(), nth))

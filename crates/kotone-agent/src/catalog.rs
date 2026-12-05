@@ -143,15 +143,15 @@ pub enum Source {
     Body,
 }
 
-/// 一个开着的插件给她的话（系统提示用；ADR 038 D5“能力概览按插件列，关着的不列”）。
+/// 一个开着的插件在能力概览里的那一行（系统提示用；ADR 038 D5“能力概览按插件列，关着的不列”）。ADR 068 收尾（第 9c 期）以前
+/// 还带一条接在主会话规矩后面的“工作方式”（清单的 `[agent] rule`）：0.2 的插件都不写它（插件的做法写在技能里，
+/// ADR 071），跟着删了。
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct PluginText {
+pub struct PluginOverview {
     pub id: String,
     pub name: String,
-    /// 能力概览里的一句。
+    /// 能力概览里的一句（内置插件是“名字：说明”）。
     pub overview: String,
-    /// 主会话“工作方式”里的一条。
-    pub rule: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -831,7 +831,7 @@ pub fn saved_entry(automation: &Automation, tools: &[ToolEntry]) -> Option<ToolE
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     entries: Vec<ToolEntry>,
-    plugins: Vec<PluginText>,
+    plugins: Vec<PluginOverview>,
     /// 设置里关了内置浏览器（[`Catalog::without_browser`]）。
     browser_off: bool,
 }
@@ -871,11 +871,10 @@ impl Catalog {
         let plugins = plugins
             .iter()
             .filter(|o| o.tools.iter().any(|t| t.for_model()))
-            .map(|o| PluginText {
+            .map(|o| PluginOverview {
                 id: o.plugin.clone(),
                 name: o.name.clone(),
-                overview: o.text.overview.clone(),
-                rule: o.text.rule.clone(),
+                overview: o.overview.clone(),
             })
             .collect();
         Self {
@@ -927,23 +926,8 @@ impl Catalog {
     }
 
     /// 开着、给了她工具的插件（按登记顺序）。
-    pub fn plugins(&self) -> &[PluginText] {
+    pub fn plugins(&self) -> &[PluginOverview] {
         &self.plugins
-    }
-
-    /// 开着的插件给主会话的几条“工作方式”（系统提示里接在主会话的规矩后面）。
-    pub fn plugin_rules(&self) -> String {
-        self.plugins
-            .iter()
-            .filter(|p| !p.rule.trim().is_empty())
-            .map(|p| {
-                let mut rule = p.rule.clone();
-                if !rule.ends_with('\n') {
-                    rule.push('\n');
-                }
-                rule
-            })
-            .collect()
     }
 
     pub fn get(&self, name: &str) -> Option<&ToolEntry> {

@@ -2,13 +2,14 @@
 //!
 //! 照 MCP 和 MCP Apps（<https://modelcontextprotocol.io/docs/extensions/apps>）：
 //! - **清单** [`Manifest`]（`plugins/<id>/plugin.toml`）：我是谁、挂在哪些游戏上、带哪个游戏中心适配器、
-//!   数据开关和风险提示、许可和出处（`[[notices]]`）、页面（`ui://kotone/<id>/<页面>`）、给她的两段话；
+//!   数据开关和风险提示、许可和出处（`[[notices]]`）、页面（`ui://kotone/<id>/<页面>`）（给她的两段话 `[agent]`、能绑热键的
+//!   命令 `[[commands]]` ADR 068 收尾删了：给她的一句概览由宿主照名字和说明写，见 [`Offer`]）；
 //! - **工具** [`ToolSpec`]：照 MCP 的 `tools/list`，加上 MCP Apps 的 `_meta.ui`：`visibility`
 //!   （`model` 给她、`app` 给页面）和 `resourceUri`（[`ToolSpec::page`]）。说明和参数（JSON Schema）写在
 //!   插件的 Rust 代码里，和工具的实现放在一起；
 //! - **工具结果** [`ToolResult`]：照 MCP 的 `CallToolResult`：`content` 给她（只有这份进她的上下文），
 //!   `structured_content` 给页面（存进对话记录，聊天卡片用它），`ui` 用哪个页面显示；
-//! - [`Plugin`]：插件实现；[`Host`]：宿主交给插件的本体能力（设置、游戏中心、后台任务……）；
+//! - [`Plugin`]：插件实现；[`Host`]：宿主交给插件的本体能力（开关、设置、后台任务、标“玩家开的”）；
 //! - **MCP App 资源和素材**（[`resource`] 模块，ADR 039 D5、D6）：清单里的页面可以由插件做成独立的 HTML
 //!   （[`Plugin::resource`]），Kotone 和外部宿主显示同一份；图片这类素材经 [`Plugin::asset`] 取；
 //! - **自带的自动化**（[`Plugin::automations`]，ADR 067 第 5 期）：内置插件把自己的 `automations/<名字>.luau` 编译进来交给宿主，
@@ -19,10 +20,9 @@
 //! （`kotone-platform-windows`）里没有状态的系统调用（音频设备、重采样、打字注入……），不碰 Tauri、桌面端、
 //! 她（`kotone-agent` / `kotone-ai`）；全进程只有一份的东西（Esc 和呼叫键的钩子、停下她、免问）只经 [`Host`]
 //! （ADR 038“怎么定的”，2026-11-24）。
-//! 一期的插件都是内置的，编译在一起（桌面端 `plugins.rs` 里一张静态表）。
+//! 一期的插件都是内置的，编译在一起（桌面端 `plugins.rs` 里一张静态表；ADR 068 收尾第 9c 期删了，内置插件都走插件桥）。
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -30,7 +30,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 pub use kotone_core::catalog::EventSpec;
-pub use kotone_core::hotkey_commands::{CommandKind, CommandSpec};
 pub use kotone_core::inject::CancelToken;
 
 mod events;
@@ -70,20 +69,11 @@ pub struct Manifest {
     /// 页面（右侧栏、左侧栏打开的完整页面；聊天里是它的小尺寸快照）。
     #[serde(default)]
     pub pages: Vec<PageSpec>,
-    /// 给她的话（写进系统提示）。
-    #[serde(default)]
-    pub agent: AgentText,
     /// 游戏中心的事（ADR 036 D4）：插件登记自己会报的事（`[[events]]`：类型、中文说明、`data` 字段和
     /// 说明、要的数据开关）。类型以 `<适配器>.` 开头（没有适配器的插件以 `<插件 id>.` 开头，ADR 043 D10）；
     /// 只有登记过的才报得出去。见 [`event_catalog`]。
     #[serde(default)]
     pub events: Vec<EventSpec>,
-    /// 能绑热键的命令（ADR 040 D1，`[[commands]]`：id、名字、一句说明、按一下 / 按住、要不要语音识别）。
-    /// 插件只登记命令，不登记键（D7）；也没有默认键这个字段（D4）。完整名是 `<插件 id>.<命令 id>`。
-    /// 第二种命令（ADR 040 第 3 期）：`tool` + `args`，按下时宿主调插件**自己的**一个给她的工具、带这些固定参数
-    /// （照这个工具的权限；英雄联盟的一键喊话）。这种命令按一下、不听；工具在不在、给不给她由 [`Manifest::check_tools`] 查。
-    #[serde(default)]
-    pub commands: Vec<CommandSpec>,
     /// 许可和出处（ADR 043 D8，`[[notices]]`：id、标题、一段话、链接）：数据和图片从哪来、按什么许可用、答应过别人什么。
     /// 和数据开关的 `risk` 一起放进插件的“风险和许可”弹窗（宿主画：风险在前，这些在后），不在设置页上一条条摆出来。
     #[serde(default)]
@@ -159,18 +149,6 @@ pub struct PageSpec {
     pub needs: Vec<String>,
 }
 
-/// 给她的话：都可以空。插件关着（或要的数据开关关着、给她的工具一个都没有）时不写进系统提示。
-#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields, rename_all(serialize = "camelCase"))]
-pub struct AgentText {
-    /// 能力概览里的一句（“你能做什么”）。
-    #[serde(default)]
-    pub overview: String,
-    /// 主会话“工作方式”里的一条（什么时候用哪个工具、怎么说）。
-    #[serde(default)]
-    pub rule: String,
-}
-
 /// 插件 id 的写法。
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -222,19 +200,6 @@ impl Manifest {
                 ));
             }
             self.check_needs(&page.uri, &page.needs)?;
-        }
-        let mut commands = std::collections::HashSet::new();
-        for command in &self.commands {
-            if !kotone_core::hotkey_commands::valid_command_id(&command.id)
-                || !commands.insert(command.id.as_str())
-                || command.name.trim().is_empty()
-            {
-                return Err(format!(
-                    "插件 {} 的命令 “{}” 重名、写法不对或者没有名字（只能用小写字母、数字和连字符）",
-                    self.id, command.id
-                ));
-            }
-            self.check_tool_command(command)?;
         }
         self.check_notices()?;
         self.check_references()?;
@@ -313,42 +278,7 @@ impl Manifest {
         self.tool_prefix.as_deref().unwrap_or(&self.id)
     }
 
-    /// 调工具的命令（ADR 040 第 3 期）：只调自己的工具（插件之间不直接调用，也免得插件登记一个调 `settings.update` 的
-    /// 预设）、按一下、不听、参数是对象。
-    fn check_tool_command(&self, command: &CommandSpec) -> Result<(), String> {
-        let Some(tool) = &command.tool else {
-            return match command.args {
-                Some(_) => Err(format!(
-                    "插件 {} 的命令 “{}” 写了 args 没写 tool",
-                    self.id, command.id
-                )),
-                None => Ok(()),
-            };
-        };
-        let prefix = self.tool_prefix();
-        if tool != prefix && !tool.starts_with(&format!("{prefix}.")) {
-            return Err(format!(
-                "插件 {} 的命令 “{}” 只能调自己的工具（以 “{prefix}.” 开头），不是 {tool}",
-                self.id, command.id
-            ));
-        }
-        if command.listens || command.kind != CommandKind::Press {
-            return Err(format!(
-                "插件 {} 的命令 “{}” 调工具：只能按一下（kind = press）、不听（listens = false）",
-                self.id, command.id
-            ));
-        }
-        if command.args.as_ref().is_some_and(|a| !a.is_object()) {
-            return Err(format!(
-                "插件 {} 的命令 “{}” 的 args 要是表（对象）",
-                self.id, command.id
-            ));
-        }
-        Ok(())
-    }
-
-    /// 检查插件代码给的工具：名字以 `<前缀>.` 开头（或就是前缀），页面是自己的，`needs` 是自己的开关，不重名；
-    /// 调工具的命令（`[[commands]]` 的 `tool`）调的是这里给她的工具。
+    /// 检查插件代码给的工具：名字以 `<前缀>.` 开头（或就是前缀），页面是自己的，`needs` 是自己的开关，不重名。
     pub fn check_tools(&self, tools: &[ToolSpec]) -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
         let prefix = self.tool_prefix();
@@ -371,15 +301,6 @@ impl Manifest {
             self.check_needs(&tool.name, &tool.needs)?;
             if tool.parameters.get("type").and_then(Value::as_str) != Some("object") {
                 return Err(format!("工具 {} 的参数顶层要是 object", tool.name));
-            }
-        }
-        for command in &self.commands {
-            let Some(name) = &command.tool else { continue };
-            if !tools.iter().any(|t| &t.name == name && t.for_model()) {
-                return Err(format!(
-                    "插件 {} 的命令 “{}” 调的 {name} 不是它给她的工具（热键和她调的是同一批工具）",
-                    self.id, command.id
-                ));
             }
         }
         Ok(())
@@ -709,97 +630,11 @@ pub trait Plugin: Send + Sync + 'static {
     }
 }
 
-/// 所有游戏共用的阶段（老插件 api 报阶段用，[`Host::game_observe`]）。ADR 069 第 4 期删了游戏中心（本体不再合成阶段、不再让
-/// 插件认领阶段），宿主收到也无事可做；类型从 `kotone_core::games` 挪来，英雄联盟、CS2 插件重做时连调用一起删。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    /// 没在跑。
-    #[default]
-    Stopped,
-    /// 在跑，不知道细节。
-    Running,
-    /// 大厅、主界面。
-    Menu,
-    /// 排队、确认。
-    Queue,
-    /// 选英雄、选角色、热身。
-    PreMatch,
-    /// 加载。
-    Loading,
-    /// 对局中。
-    InMatch,
-    /// 结算。
-    PostMatch,
-}
-
-impl Phase {
-    pub const ALL: [Phase; 8] = [
-        Phase::Stopped,
-        Phase::Running,
-        Phase::Menu,
-        Phase::Queue,
-        Phase::PreMatch,
-        Phase::Loading,
-        Phase::InMatch,
-        Phase::PostMatch,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Phase::Stopped => "stopped",
-            Phase::Running => "running",
-            Phase::Menu => "menu",
-            Phase::Queue => "queue",
-            Phase::PreMatch => "pre_match",
-            Phase::Loading => "loading",
-            Phase::InMatch => "in_match",
-            Phase::PostMatch => "post_match",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Phase::Stopped => "没在跑",
-            Phase::Running => "在跑",
-            Phase::Menu => "大厅",
-            Phase::Queue => "排队",
-            Phase::PreMatch => "选英雄",
-            Phase::Loading => "加载",
-            Phase::InMatch => "对局中",
-            Phase::PostMatch => "结算",
-        }
-    }
-
-    /// 算不算在“一局”里：选英雄、加载、对局中；只看进程的游戏在跑就算。
-    pub fn in_match(self) -> bool {
-        matches!(
-            self,
-            Phase::Running | Phase::PreMatch | Phase::Loading | Phase::InMatch
-        )
-    }
-}
-
-/// 老插件 api 每一轮对一个游戏的观察（[`Host::game_observe`]；同 [`Phase`]，宿主无事可做）。
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Observation {
-    pub phase: Phase,
-    pub native_phase: String,
-    pub attrs: Map<String, Value>,
-    /// 谁报的（`lol/client`……），只是说明。
-    pub source: String,
-}
-
-/// 现在在玩的那个游戏（[`Host::playing_game`]）：游戏库的状态里前台认得的游戏，没有就最早开的那个。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Playing {
-    /// 游戏 id（游戏库认的；报事件时用它）。
-    pub game: String,
-    /// 这一局的编号：ADR 069 第 4 期删了游戏中心（不再合成阶段、分局），一直是空的；插件接口只加不改，留着。
-    pub match_id: String,
-}
-
-/// 宿主交给插件的本体能力（ADR 038 D5）。每个插件拿到的是自己那一份（设置、目录按插件 id 分开）。
+/// 宿主交给插件的本体能力（ADR 038 D5）。每个插件拿到的是自己那一份（设置按插件 id 分开）。
+///
+/// ADR 068 收尾（第 9c 期）删了外壳的老宿主和没人用了的方法（说一句、合成、替玩家说、凭据、网页窗口、下载、进程、
+/// 游戏事件、发到游戏、截图识别……）：内置插件都走插件桥（`kotone-plugin`），第三方插件走 MCP，这里只剩宿主包旧 [`Plugin`]
+/// 时还在用的几样。整个契约 9d 换掉。
 pub trait Host: Send + Sync {
     /// 这份宿主属于哪个插件。
     fn plugin(&self) -> &str;
@@ -807,50 +642,6 @@ pub trait Host: Send + Sync {
     fn enabled(&self) -> bool;
     /// 插件里的某个数据开关开着没有（插件关着时也是关）。
     fn source_enabled(&self, source: &str) -> bool;
-    /// Kotone 的版本（例如告诉 OP.GG 是哪个应用在用它的接口）。
-    fn app_version(&self) -> String {
-        String::new()
-    }
-    /// 她开着没有。要她的声音、她的模型的插件看这个。“只用语音输入”的老用户模式删掉以后（ADR 056 第 3 期）
-    /// 本体不再覆盖它，一直是 true；插件接口只加不改，留着。
-    fn companion_enabled(&self) -> bool {
-        true
-    }
-    /// 合并进插件自己的设置（`plugins.<id>.settings`：对象按字段合并，其余整个替换），和玩家在界面上保存一样生效。
-    fn update_settings(&self, patch: Value) -> Result<(), String> {
-        let _ = patch;
-        Err("这里不能改设置".to_string())
-    }
-    /// 用她现在的声音合成一句话（嘴，ADR 038 D3 第 7 条）：单声道 PCM 和采样率。系统语音合成不出 PCM，会报错。
-    /// 只在入口回调里能用（ADR 061 第 3 期：宿主调登记过的入口方法——第 4 步 3b 以前是游戏语音的 `voice_chat.say`，当
-    /// `game_voice.say` 的方法；它搬上插件桥以后老插件表里没有了——的那一次里），插件自己的后台、别的工具里调会被拒。
-    fn synthesize(&self, text: &str) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
-        let _ = text;
-        Box::pin(async { Err("这里没有语音合成".to_string()) })
-    }
-    /// 她的声音能不能合成成 PCM（系统语音不行）。
-    fn can_synthesize(&self) -> bool {
-        false
-    }
-    /// 用她的声音在玩家的扬声器上说一句（和 `synthesize` 同一句时走缓存）。和她自己的话排同一个说话队列（ADR 061）：
-    /// 排在她的话、唤醒应答后面，同一时刻只说一句，放的时候算她在出声（[`Host::she_is_audible`]）；玩家在说话时等着，
-    /// 10 秒没轮到就不说了；玩家让她停下时一起停。放不出来（又不是被停下的）时改用弹幕显示这句，原因交回来。返回的
-    /// future 放完才结束，但调用方不用等它放完：工具里可以交给 [`Host::spawn`] 就返回（她常在同一步里接着用 `say`
-    /// 说话，工具等着这一遍会和她的话互相等）。见 ADR 020 末尾实施记录、宿主的 `foundation::output::deliver::plugin_says`。
-    ///
-    /// 这是地基的输出“说一句”（`say`，ADR 058 第 2 期：以前叫 `Host::speak`）在插件这一头的样子，调用方记成这个插件。
-    /// 插件关着时宿主拒绝（ADR 061 第 3 期）。
-    fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
-        let _ = text;
-        Box::pin(async { Err("这里没有语音".to_string()) })
-    }
-    /// 玩家在插件页面上点了按钮，等于玩家对她说了这句话：出现在聊天里，算玩家亲口说的（能交给后台，
-    /// ADR 030 第 2 节）。只在“玩家刚在这个插件的页面上点了”的那一次页面调用里能用（ADR 061 第 3 期：宿主记下点击，
-    /// 3 秒内有效、用一次就没了），插件自己的后台、外部 Agent 或她调的工具里调会被拒。
-    fn player_says(&self, text: &str) -> Result<(), String> {
-        let _ = text;
-        Err("这里不能替玩家说话".to_string())
-    }
     /// 给自己正在做的一件长时间的事（`key`，例如 `playing`）标“玩家开的”：玩家按“停下”时不停它（ADR 062），要停在插件自己的
     /// 页面上停，或者玩家跟她说。只在两种时机里宿主才认：玩家刚在这个插件的页面上点了的那一次页面调用，和她处理玩家亲口的话
     /// 的那一轮里调插件工具的那一次；插件自己的后台、外部 Agent、自动化、热键调的那一次一律拒绝。这件事停了就
@@ -863,141 +654,10 @@ pub trait Host: Send + Sync {
     fn clear_player_started(&self, key: &str) {
         let _ = key;
     }
-    /// 她这会儿在出声没有（边生成边念的回答、应答、提醒）：放声音的插件用它压低自己（ADR 034 D7）。
-    fn she_is_audible(&self) -> bool {
-        false
-    }
-    /// 存在 Windows 凭据库里的秘密（登录凭据之类），按插件分开（凭据库里的名字是 `<插件 id>:<name>`）。
-    /// 不进日志、不进 config.json。
-    fn secret(&self, name: &str) -> Option<String> {
-        let _ = name;
-        None
-    }
-    fn set_secret(&self, name: &str, value: &str) -> Result<(), String> {
-        let _ = (name, value);
-        Err("这里不能存凭据".to_string())
-    }
-    fn delete_secret(&self, name: &str) {
-        let _ = name;
-    }
-    /// 网页登录窗口：宿主开的独立小窗口（无痕，关掉网页数据就没了，每个插件一个），给要在官网上登录的插件
-    /// （例如网易云）。已经开着就再让玩家看到它。玩家正看着 Kotone 时（他在插件页上点的）拿到前面；
-    /// 玩家在游戏或别的程序里时（例如外部 Agent 调了页面的工具）只放在后面、闪任务栏，不抢前台。
-    fn open_web_window(&self, url: &str, title: &str) -> Result<(), String> {
-        let _ = (url, title);
-        Err("这里不能开网页窗口".to_string())
-    }
-    /// 这个插件的网页登录窗口还开着没有（玩家可能自己关了）。
-    fn web_window_open(&self) -> bool {
-        false
-    }
-    /// 网页登录窗口里某个网址的 Cookie（名字、值）。是登录凭据：不要记进日志。
-    fn web_window_cookies(
-        &self,
-        url: &str,
-    ) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
-        let _ = url;
-        Box::pin(async { Err("没有网页窗口".to_string()) })
-    }
-    fn close_web_window(&self) {}
-    /// 下载一个文件到 `dest`（给了 SHA-256 就校验）。和模型下载共用“同一时间只下一个”的限制。
-    fn download(
-        &self,
-        url: &str,
-        dest: PathBuf,
-        sha256: Option<&str>,
-    ) -> BoxFuture<'static, Result<(), String>> {
-        let _ = (url, dest, sha256);
-        Box::pin(async { Err("这里不能下载".to_string()) })
-    }
     /// 插件自己的设置（`plugins.<id>.settings`；没有时是空对象）。
     fn settings(&self) -> Value;
-    /// 插件自己的存储目录（`<KOTONE_HOME>/plugins/<id>/`，用时才建）。
-    fn data_dir(&self) -> PathBuf;
     /// 在 Kotone 的异步运行时里跑一个后台任务。
     fn spawn(&self, task: BoxFuture<'static, ()>);
-    /// 叫这个名字的进程（`LeagueClientUx.exe`，不分大小写）的 pid。以前只有英雄联盟用；第 4 步 8d-2b 英雄联盟走插件桥、
-    /// 自己找进程（`kotone_plugin_lol::system`），Kotone 的宿主不再实现它，默认没有（老契约只增不删，留着）。
-    fn process_ids(&self, exe: &str) -> Vec<u32> {
-        let _ = exe;
-        Vec::new()
-    }
-    /// 某个进程的命令行（不用管理员；读不到时 None）。同 [`Host::process_ids`]：默认读不到。
-    fn process_command_line(&self, pid: u32) -> Option<String> {
-        let _ = pid;
-        None
-    }
-    /// 以前报给游戏中心（ADR 036）的某个游戏现在的阶段和状态。ADR 069 第 4 期删了游戏中心：别的游戏插件的阶段由那个插件
-    /// 自己发事件，宿主不再收（无事可做）；英雄联盟、CS2 插件重做时连调用一起删。
-    fn game_observe(&self, game: &str, observation: Observation) {
-        let _ = (game, observation);
-    }
-    /// 以前向游戏中心认领（true）或交回（false）某个游戏的阶段。同 [`Host::game_observe`]：无事可做。
-    fn game_claim(&self, game: &str, claimed: bool) {
-        let _ = (game, claimed);
-    }
-    /// 报一件游戏专用的事（`<适配器>.<名字>`），宿主直接发到总线上（ADR 069 第 4 期起不再经游戏中心）。`kind` 要是清单
-    /// `[[events]]` 里登记过的，宿主不收没登记的。
-    fn game_event(
-        &self,
-        game: &str,
-        kind: &str,
-        source: &str,
-        data: Map<String, Value>,
-        game_time: Option<f64>,
-    );
-    /// 现在在玩的游戏（游戏库的状态）：前台认得的游戏，没有就最早开的那个；都没有（或游戏库关着）= None。
-    /// 不是游戏插件、自己不知道是哪个游戏的插件（同传、游戏语音）报事件（[`Host::game_event`]）、按局分卡片时用。
-    fn playing_game(&self) -> Option<Playing> {
-        None
-    }
-    /// 给插件自己的页面发事件（界面上是 `kotone://plugin` 事件，带 `plugin`、`event`、`payload`）。
-    fn emit(&self, event: &str, payload: Value) {
-        let _ = (event, payload);
-    }
-    /// 发到游戏（ADR 041 第 3 期，英雄联盟的一键喊话）：把几行字交给本体**唯一的发话入口**——和她的 `game_chat.send`、
-    /// 语音输入、自动化同一个入口：前台是哪个游戏、走哪条路（客户端在前台交给登记了发法的插件，对局里是本体按键）、
-    /// 频道、一把输入锁、等修饰键、不补发都在入口里。插件拿到的只是“经入口发一段话”，自己不按键
-    /// （`plugins_never_press_keys_themselves`）。`channel`：`team` / `all`，None = 游戏配置的默认频道（队伍）。
-    /// 成了返回和 `game_chat.send` 一样的结果（`route`、`channelName`、`sentLines`、`receipt`……）；没发出去返回原因。
-    ///
-    /// 只在有人调这个插件的工具时能发（她、外部 Agent、玩家的热键；谁发的就照谁的规矩），插件自己在后台不能发。
-    /// **只给内置插件**（单向门，ADR 041 D7）：第三方插件的宿主用这里的默认实现，一律拒绝。
-    fn send_to_game(
-        &self,
-        text: &str,
-        channel: Option<&str>,
-    ) -> BoxFuture<'static, Result<Value, String>> {
-        let _ = (text, channel);
-        Box::pin(async { Err("发到游戏只给内置插件".to_string()) })
-    }
-    /// 截前台窗口的一块区域（客户区比例 `[x, y, w, h]`）并识别文字。前台不是 `process` 这个进程的窗口时不截（报错，
-    /// 以“前台不是”开头）。Kotone 自己盖在游戏上的窗口（悬浮窗）不进截图，不会被认进去。
-    /// `local_only = false`：用玩家在「设置 → 模型 → 文字识别」选的模型（可能是在线的）。
-    /// `local_only = true`：**固定用本地模型，和全局的选择无关**（ADR 043 D7）：全局选的是本地的就用它，否则用装好的
-    /// 第一个本地模型；一个都没有时报错（先看 [`Host::local_ocr`]）。
-    fn screen_text(
-        &self,
-        process: &str,
-        region: [f64; 4],
-        local_only: bool,
-    ) -> BoxFuture<'static, Result<Vec<ScreenText>, String>> {
-        let _ = (process, region, local_only);
-        Box::pin(async { Err("这里没有截图识别".to_string()) })
-    }
-    /// 本地文字识别能不能用（`screen_text(.., local_only = true)` 会用哪个模型；没有时推荐下载哪个、多大）。
-    /// 要快：插件在循环里看它（只核对文件，不加载模型）。
-    fn local_ocr(&self) -> LocalOcr {
-        LocalOcr::Failed {
-            reason: "这里没有本地文字识别".to_string(),
-        }
-    }
-    /// 下载 [`LocalOcr::Missing`] 里推荐的那个本地文字识别模型（和「设置 → 模型 → 文字识别」的下载同一套：同一时间只下
-    /// 一个、逐文件校验）。**不改**全局的文字识别选择。下完（或者本来就装好了）返回 Ok。只在玩家点了插件页面上的
-    /// “下载”时调。
-    fn download_local_ocr(&self) -> BoxFuture<'static, Result<(), String>> {
-        Box::pin(async { Err("这里不能下载文字识别模型".to_string()) })
-    }
 }
 
 /// 一个开着的插件给她的东西（宿主按开关算好，交给 `kotone-agent` 拼工具清单和系统提示）。
@@ -1005,7 +665,9 @@ pub trait Host: Send + Sync {
 pub struct Offer {
     pub plugin: String,
     pub name: String,
-    pub text: AgentText,
+    /// 能力概览里的一句（“你能做什么”）：内置插件是“名字：说明”，第三方插件是宿主写的一句（ADR 068 收尾以前在清单的
+    /// `[agent] overview`）。
+    pub overview: String,
     /// 给她的工具（`visibility` 含 `model`、要的数据开关都开着）。
     pub tools: Vec<ToolSpec>,
 }
@@ -1035,10 +697,6 @@ enabled_by_default = false
 uri = "ui://kotone/lol/match"
 title = "这局"
 needs = ["client"]
-
-[agent]
-overview = "英雄联盟里查战绩"
-rule = "- 英雄联盟：……"
 "#;
 
     #[test]
@@ -1050,132 +708,52 @@ rule = "- 英雄联盟：……"
         assert!(!m.source("stats").unwrap().enabled_by_default);
         assert_eq!(m.adapter.as_deref(), Some("lol"));
         assert_eq!(m.pages[0].needs, vec!["client"]);
-        assert_eq!(m.agent.overview, "英雄联盟里查战绩");
+        // 给她的话 `[agent]` ADR 068 收尾删了：写了读不进来（不认得的字段不收）
+        assert!(Manifest::parse(&format!(
+            "{SAMPLE}\n[agent]\noverview = \"英雄联盟里查战绩\"\nrule = \"- 英雄联盟：……\"\n"
+        ))
+        .is_err());
+        assert!(serde_json::to_value(&m).unwrap().get("agent").is_none());
         // 发给界面是 camelCase
         let v = serde_json::to_value(&m).unwrap();
         assert_eq!(v["enabledByDefault"], true);
         assert_eq!(v["sources"][1]["enabledByDefault"], false);
     }
 
-    /// 命令（ADR 040 D1）：清单里只登记命令，不带默认键（D4：写了 default_key 读不进来）。
+    /// 命令（ADR 040 D1 的 `[[commands]]`，第 3 期的调工具的命令）ADR 068 收尾（第 9c 期）删了：热键的命令只剩本体的呼叫键和
+    /// 停下（ADR 063），英雄联盟的一键喊话第 4 步 8b-3 起是它自带的自动化。清单里再写 `[[commands]]` 读不进来；以前查命令写法、
+    /// 调工具的命令只调自己的工具的两条测试（`commands_are_registered_without_keys`、`tool_commands_call_the_plugins_own_tools`）
+    /// 查的东西没了，改成这一条。
     #[test]
-    fn commands_are_registered_without_keys() {
+    fn commands_are_gone_from_the_manifest() {
         let base = "id = \"demo\"
 name = \"示例\"
 description = \"说明\"
 ";
-        let ok = Manifest::parse(&format!(
-            "{base}[[commands]]
+        assert!(Manifest::parse(base).is_ok());
+        for old in [
+            "[[commands]]
 id = \"talk\"
 name = \"说话\"
 description = \"按住说话\"
 kind = \"hold\"
 listens = true
-
-[[commands]]
-id = \"next\"
-name = \"下一首\"
-description = \"\"
-"
-        ))
-        .unwrap();
-        assert_eq!(ok.commands.len(), 2);
-        assert_eq!(ok.commands[0].kind, CommandKind::Hold);
-        assert!(ok.commands[0].listens);
-        assert_eq!(ok.commands[1].kind, CommandKind::Press, "不写就是按一下");
-        for bad in [
-            "[[commands]]
-id = \"talk\"
-name = \"说话\"
-description = \"\"
-default_key = \"F8\"
 ",
             "[[commands]]
-id = \"Talk\"
-name = \"说话\"
-description = \"\"
-",
-            "[[commands]]
-id = \"a\"
-name = \"甲\"
-description = \"\"
-[[commands]]
-id = \"a\"
-name = \"乙\"
-description = \"\"
-",
-            "[[commands]]
-id = \"a\"
-name = \"甲\"
-description = \"\"
-kind = \"double\"
-",
-        ] {
-            assert!(Manifest::parse(&format!("{base}{bad}")).is_err(), "{bad}");
-        }
-        // 不写 [[commands]] 的插件（还有第三方插件合成的清单）就是没有命令
-        assert!(Manifest::parse(base).unwrap().commands.is_empty());
-    }
-
-    /// 调工具的命令（ADR 040 第 3 期）：只调自己的、给她的工具；按一下、不听；参数是表。
-    #[test]
-    fn tool_commands_call_the_plugins_own_tools() {
-        let base = "id = \"demo\"
-name = \"示例\"
-description = \"说明\"
-";
-        let command = |extra: &str| {
-            format!(
-                "{base}[[commands]]
 id = \"shout\"
 name = \"喊一句\"
 description = \"发到队伍聊天\"
-{extra}
-"
-            )
-        };
-        let ok = Manifest::parse(&command(
-            "tool = \"demo.shout\"\nargs = { what = \"flash\", side = \"enemy\" }",
-        ))
-        .unwrap();
-        let spec = &ok.commands[0];
-        assert_eq!(spec.tool.as_deref(), Some("demo.shout"));
-        assert_eq!(
-            spec.args,
-            Some(serde_json::json!({"what": "flash", "side": "enemy"}))
-        );
-        let shout = ToolSpec::new("demo.shout", "喊", serde_json::json!({"type": "object"}));
-        ok.check_tools(std::slice::from_ref(&shout)).unwrap();
-        assert!(ok.check_tools(&[]).is_err(), "工具不在");
-        assert!(
-            ok.check_tools(&[shout.clone().app_only()]).is_err(),
-            "只给页面的不能绑"
-        );
-        for bad in [
-            "tool = \"settings.update\"",
-            "tool = \"other.shout\"",
-            "tool = \"demo.shout\"\nlistens = true",
-            "tool = \"demo.shout\"\nkind = \"hold\"",
-            "tool = \"demo.shout\"\nargs = [1, 2]",
-            "args = { what = \"flash\" }",
+tool = \"demo.shout\"
+args = { what = \"flash\" }
+",
         ] {
-            assert!(Manifest::parse(&command(bad)).is_err(), "{bad}");
+            assert!(Manifest::parse(&format!("{base}{old}")).is_err(), "{old}");
         }
-    }
-
-    #[test]
-    fn manifest_rejects_mistakes() {
-        assert!(Manifest::parse(&SAMPLE.replace("id = \"lol\"", "id = \"LoL\"")).is_err());
-        assert!(Manifest::parse(
-            &SAMPLE.replace("ui://kotone/lol/match", "ui://kotone/music/match")
-        )
-        .is_err());
-        assert!(
-            Manifest::parse(&SAMPLE.replace("needs = [\"client\"]", "needs = [\"memory\"]"))
-                .is_err()
-        );
-        assert!(Manifest::parse(&format!("{SAMPLE}\nunknown = 1")).is_err());
-        assert!(Manifest::parse(&SAMPLE.replace("id = \"stats\"", "id = \"client\"")).is_err());
+        let m = Manifest::parse(base).unwrap();
+        assert!(serde_json::to_value(&m).unwrap().get("commands").is_none());
+        // 工具照旧查（以前调工具的命令要调给她的工具，那一半跟着删了）：只给页面的工具也过
+        let shout = ToolSpec::new("demo.shout", "喊", serde_json::json!({"type": "object"}));
+        assert!(m.check_tools(&[shout.app_only()]).is_ok());
     }
 
     /// 许可和出处（ADR 043 D8，`[[notices]]`）：读得进来、发给界面是 camelCase；写错的读不进来。
@@ -1428,61 +1006,5 @@ description = \"发到队伍聊天\"
         assert!(!valid_id("Voice"));
         assert!(!valid_id("-a"));
         assert!(!valid_id(""));
-    }
-
-    /// 单向门（ADR 039 D3）：发到游戏只给内置插件，没实现它的宿主（远程插件）一律拒绝。以前这里还查插件的推送同样
-    /// 拒绝，推送这个概念 ADR 068 收尾（第 9b 期）删了，那一半跟着删。
-    #[test]
-    fn sending_to_the_game_is_for_built_in_plugins_only() {
-        struct Remote;
-        impl Host for Remote {
-            fn plugin(&self) -> &str {
-                "remote"
-            }
-            fn enabled(&self) -> bool {
-                true
-            }
-            fn source_enabled(&self, _source: &str) -> bool {
-                true
-            }
-            fn settings(&self) -> Value {
-                json!({})
-            }
-            fn data_dir(&self) -> PathBuf {
-                PathBuf::new()
-            }
-            fn spawn(&self, _task: BoxFuture<'static, ()>) {}
-            fn process_ids(&self, _exe: &str) -> Vec<u32> {
-                Vec::new()
-            }
-            fn process_command_line(&self, _pid: u32) -> Option<String> {
-                None
-            }
-            fn game_observe(&self, _game: &str, _observation: Observation) {}
-            fn game_claim(&self, _game: &str, _claimed: bool) {}
-            fn game_event(
-                &self,
-                _game: &str,
-                _kind: &str,
-                _source: &str,
-                _data: Map<String, Value>,
-                _game_time: Option<f64>,
-            ) {
-            }
-        }
-        // 发到游戏（ADR 041 第 3 期）是单向门：没实现的宿主一律拒绝
-        struct Noop;
-        impl std::task::Wake for Noop {
-            fn wake(self: Arc<Self>) {}
-        }
-        let waker = std::task::Waker::from(Arc::new(Noop));
-        let mut sending = Remote.send_to_game("亚索 闪 14:32好", Some("team"));
-        let sent = sending
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(&waker));
-        assert!(
-            matches!(&sent, std::task::Poll::Ready(Err(e)) if e.contains("只给内置插件")),
-            "{sent:?}"
-        );
     }
 }

@@ -353,7 +353,7 @@ pub(crate) fn take_ask(automation: &str, namespace: &str) -> Result<(), String> 
     shared.take_ask_at(automation, namespace, now)
 }
 
-/// 内置插件（老表的、走插件桥的）清单里的 `games`：走插件桥的照内置表合成（[`crate::plugins::host::builtin::Builtin::games`]，
+/// 内置插件（都走插件桥，ADR 068 收尾删了老表）清单里的 `games`：走插件桥的照内置表合成（[`crate::plugins::host::builtin::Builtin::games`]，
 /// 加上 `[activation] on_game`）。
 pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
     crate::plugins::plugins::builtins()

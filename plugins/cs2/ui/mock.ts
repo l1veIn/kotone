@@ -87,7 +87,6 @@ export const cs2Manifest: PluginManifest = {
   }],
   // 首页、卡片是插件自己的 MCP App（`bridge.pages`），合成的老清单里不再列页面（和桌面端一样）
   pages: [],
-  agent: { overview: "", rule: "" },
   // 以前的五个推送成了自带的自动化“下包倒数”“赛点”“半场”“比赛结束”（ADR 068“推送怎么拆”；清单的 `pushes` 第 9b 期删了）
   events: EVENTS.map(([name, label, fields]) => ({
     type: `cs2.${name}`, label, needs: ["gsi"], data: Object.fromEntries(fields.map((f) => [f, f])),

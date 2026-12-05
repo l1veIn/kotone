@@ -400,7 +400,7 @@ pub fn run() {
             // 状态条件触发（ADR 075 第 3 期）：订阅状态表里开着的 on.when 用到的命名空间
             automation::start_state_triggers(app.handle());
             // 插件（ADR 038）：各自开后台循环（英雄联盟：客户端开着时盯对局阶段，进加载界面先查这局的战绩）
-            plugins::plugins::init(app.handle());
+            plugins::plugins::init();
             // 插件桥的新宿主（ADR 065 第 2 期）：现在里面还没有插件，内置插件第 4 步迁过来
             plugins::host::init(app.handle());
             // “听”和插件的现状一变就写进状态表的 kotone 命名空间（ADR 075 第 3 期）：插件宿主起来以后先写一次

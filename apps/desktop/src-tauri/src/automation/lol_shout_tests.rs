@@ -545,7 +545,7 @@ impl Upgraded {
 
 /// 照 `lib.rs` 启动的顺序走一遍（不起窗口、不登记热键；配置、自动化库都在 `home` 里）：读配置 + 英雄联盟的设置升级 → 热键只剩
 /// 两种（`two_kinds_of_hotkeys`，地基的 `hotkey_bind::upgrade_on_start`）→ 以前内置的自动化处理一次（`retire_builtins`）→ 插件带的
-/// 自动化记成实例（`bundled::refresh_keyed`，旧插件表）→ 实例记下以后的钩子搬喊话键（`plugins::lol::move_shout_hotkeys_in`）。
+/// 自动化记成实例（`bundled::refresh_keyed`，插件桥的宿主）→ 实例记下以后的钩子搬喊话键（`plugins::lol::move_shout_hotkeys_in`）。
 ///
 /// ADR 072 的升级入口（权限恢复默认、备份）还没做：做的时候把它照真的顺序放进这里——[`a_refused_shout_tool_in_an_rc_17_config_turns_the_shouts_off`]
 /// 过不了就是恢复默认跑到了搬键前面（交接给 8d / 072）。
@@ -606,7 +606,6 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     let host = super::bundled::tests::builtin_host();
     super::bundled::refresh_keyed(
         Some(host),
-        crate::plugins::plugins::registry(),
         &library,
         &|| repo.snapshot(),
         &|s| super::bundled::tests::events(host, s),

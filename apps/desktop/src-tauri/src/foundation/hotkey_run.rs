@@ -13,8 +13,8 @@
 //!   写一行日志（[`KeyRuns`]）。按住期间程序被停（停下、权限被拒）：松开信号直接丢掉，不报错。
 //!   0.2.0 以前的“打开页面”热键升级成了自动化 `tool("ui.open", {page = …})`：热键触发的这一次打开页面照以前玩家自己按的
 //!   样子（窗口拿到前面，[`open_page_for_player`]，`automation::program` 里转过来）。
-//! - 调一个工具：0.2.0 以前加的、程序里调不了的（升级时留着，`kotone-script` 的 `upgrade::two_kinds_of_hotkeys`），和插件登记的
-//!   调工具的命令（英雄联盟的一键喊话，[`press_command`]，ADR 068 改成插件自带的自动化）：照这个工具现在的权限再判一次
+//! - 调一个工具：0.2.0 以前加的、程序里调不了的（升级时留着，`kotone-script` 的 `upgrade::two_kinds_of_hotkeys`）。以前还有
+//!   插件登记的调工具的命令（英雄联盟的一键喊话，ADR 068 改成插件自带的自动化，ADR 068 收尾删了这种命令）：照这个工具现在的权限再判一次
 //!   （要问的按不了），和自动化程序里的 `tool()` 走同一份（`Caller::hotkey()`），成了弹幕一行工具回的结果、不出声（P2），
 //!   没成说原因；同一条上一次还没做完时再按，这次不做（不排队、不补发，ADR 032）。
 //!
@@ -195,18 +195,7 @@ fn start_automation(
     ))
 }
 
-/// 按下了插件登记的调工具的命令（`<插件>.<命令>`，ADR 041 第 3 期，清单 `[[commands]]`）：和自己加的“调一个工具”
-/// 同一条路（照这个工具现在的权限再判一次、不叠加、成了弹幕一行、没成说原因）。不是这种命令返回 false。第 4 步 8b-3 起没有
-/// 插件登记这种命令了（英雄联盟的四条一键喊话成了自带的自动化，ADR 068）；通用的这一路留到 `[[commands]]` 整个删掉的那一期。
-pub(crate) fn press_command(app: &AppHandle, command: &str) -> bool {
-    let Some((name, binding)) = super::hotkey_bind::tool_command(command) else {
-        return false;
-    };
-    run_tool(app, command, format!("「{name}」"), binding);
-    true
-}
-
-/// 调工具（以前加的、插件登记的预设）：后台跑，上一次没做完不叠加，做完记结果；成了弹一行结果，没成说原因。
+/// 调工具（以前加的）：后台跑，上一次没做完不叠加，做完记结果；成了弹一行结果，没成说原因。
 fn run_tool(app: &AppHandle, id: &str, name: String, binding: Binding) {
     if !running().lock().unwrap().insert(id.to_string()) {
         kotone_core::log::log(&format!("hotkey {id}: 上一次还没做完，这次不做"));
@@ -242,7 +231,7 @@ fn fail(app: &AppHandle, id: &str, name: &str, error: &str) {
     companion::tell(app, format!("{name}没成：{error}"));
 }
 
-/// 调这一条的工具（以前加的、插件登记的预设），返回给玩家看的一句。先照现在的权限、插件开关再判一次（按的时候不问）。
+/// 调这一条的工具（以前加的），返回给玩家看的一句。先照现在的权限、插件开关再判一次（按的时候不问）。
 async fn call(app: &AppHandle, binding: &Binding) -> Result<String, String> {
     let settings = settings(app);
     let action = binding.action().ok_or("读不懂这一条")?;

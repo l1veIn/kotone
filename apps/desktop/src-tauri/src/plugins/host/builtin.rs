@@ -5,8 +5,8 @@
 //! - **宿主**：[`launches`] 交给 `super::builtin_plugins`，新宿主照清单的 `activation` 起停（一直开着的启动时起；玩家关了的不起），
 //!   事件进事件目录、`[state]` 进状态表、`signal` 进“等游戏的插件”那一套——都是宿主的事。
 //! - **老插件表的那些路**（她的工具清单、自动化的 `tool()`、热键、工具服务给外部 Agent、插件页的卡片和开关）：每个内置插件包成
-//!   一个老 `Plugin`（[`BridgePlugin`]，和第三方插件的 `RemotePlugin` 一个思路），`plugins.rs` 把 [`adapters`] 和内置表
-//!   `registry()` 一起看。调工具就是调新宿主里的那个工具。第 4 步迁完、`kotone-plugin-api` 删掉时这一层跟着删。
+//!   一个老 `Plugin`（[`BridgePlugin`]，和第三方插件的 `RemotePlugin` 一个思路），`plugins.rs` 的 `builtins` 就是 [`adapters`]
+//!   （一期的内置表 ADR 068 收尾删了）。调工具就是调新宿主里的那个工具。`kotone-plugin-api` 删掉时（9d）这一层跟着删。
 //! - **给谁**：老表只有“给模型”“给页面”两种，新清单的 `visible_to` 分四种。老表里给模型的那一种照旧当总闸，再按
 //!   [`Audiences`] 分开：她的清单只收 `companion`，自动化的 `tool()` 和热键只收 `automation`，工具服务（外部 Agent）只收
 //!   `external`，页面只收 `page`（`plugins.rs` 的 `offers_among`、`specs_among`、`audience_refusal`）。
@@ -20,7 +20,7 @@ use std::sync::{Arc, OnceLock};
 use kotone_plugin::host::{CallError, Launch};
 use kotone_plugin::manifest::Audience;
 use kotone_plugin::sdk::PluginServer;
-use kotone_plugin_api::{AgentText, BoxFuture, Host, Plugin, ToolResult, ToolSpec, Visibility};
+use kotone_plugin_api::{BoxFuture, Host, Plugin, ToolResult, ToolSpec, Visibility};
 use serde_json::{json, Value};
 
 /// 一个编进 Kotone 的、走插件桥的内置插件。
@@ -857,11 +857,8 @@ impl BridgePlugin {
             "description": bridge.description,
             "enabled_by_default": builtin.enabled_by_default,
             "games": games,
-            // 一句概览（插件页、工具清单用）；技能（`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
-            "agent": AgentText {
-                overview: format!("{}：{}", bridge.name, bridge.description),
-                rule: String::new(),
-            },
+            // 给她的一句概览不在清单里（ADR 068 收尾删了 `[agent]`）：`plugins.rs` 的 `offers_among` 照名字和说明写；技能
+            // （`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
             // 数据开关（风险说明在上面，插件页“风险和许可”弹窗照它）、许可：照新清单（ADR 065 / 043 D8）。老表的开关、工具和
             // 页面的 `needs`、事件的“为什么不会发生”都照它认
             "sources": bridge.sources.iter().map(|s| json!({
@@ -1528,17 +1525,8 @@ mod tests {
                 "{id}"
             );
             assert_eq!(enabled_by_default(id), Some(builtin.enabled_by_default));
-            // 迁过来的（老表里有同名的）：和老清单一样（8d-2b 起老表空了，英雄联盟的老清单照上面 expected 里写的）
-            if let Some(old) = crate::plugins::plugins::registry()
-                .iter()
-                .find(|p| p.manifest().id == *id)
-            {
-                assert_eq!(
-                    old.manifest().enabled_by_default,
-                    builtin.enabled_by_default,
-                    "{id} 迁过来以后默认开关变了"
-                );
-            }
+            // （迁过来的和老表里同名的那个比默认开关：8d-2b 起老表空了，英雄联盟的老清单照上面 expected 里写的；老表 ADR 068
+            // 收尾删了，那一支跟着删）
         }
         assert_eq!(enabled_by_default("someone-elses"), None);
     }

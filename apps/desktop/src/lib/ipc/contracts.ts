@@ -664,10 +664,10 @@ export interface HotkeyStatus {
 
 /**
  * 热键表（ADR 040 第 1 期，后端 `kotone_core::hotkey_table`）：一个占着某个键的东西。
- * core = Kotone 自己的；plugin = 插件的；custom = 玩家自己加的（快捷指令）；fixed = Esc；
+ * core = Kotone 自己的；custom = 玩家自己加的（快捷指令）；fixed = Esc；
  * game = 游戏配置里往游戏里按的键（不进表，只参与冲突检查）；unknown = 表里有、这个版本找不到的命令（不登记）。
  */
-export type KeySource = "core" | "plugin" | "custom" | "fixed" | "game" | "unknown";
+export type KeySource = "core" | "custom" | "fixed" | "game" | "unknown";
 export type GameKeyKind = "open-chat" | "channel" | "send" | "console";
 
 export interface KeyUse {

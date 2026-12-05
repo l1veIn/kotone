@@ -26,7 +26,6 @@ export const voiceInputManifest: PluginManifest = {
   enabledByDefault: true,
   sources: [],
   pages: [],
-  agent: { overview: "", rule: "" },
 };
 
 /** `plugins_list` 里走插件桥的内置插件多出来的那些（后端 `builtin::describe`）。 */

@@ -3,13 +3,14 @@
 //!
 //! 走完整个停下（`kotone_core::stop::stop` 经桌面的接线 `foundation::stop::Wiring`）。真的：说话队列、输入锁、运行中的程序
 //! （按着 W 的 `key_down`、它 `chat()` 的那一次请求、它在等的 `ask_player`）、她这一轮和后台的事（伙伴的登记，后台的事用
-//! 真的停法）、第 5 件（`plugins::stop_plugin_methods_in`：入口回调取消、`stop` 钩子和“玩家开的”标记）、第 6 件
+//! 真的停法）、第 5 件（`plugins::stop_plugin_methods_in`：入口回调取消，真的插件桥宿主里的假插件收到“停下”、标着“玩家开的”
+//! 的不收，`plugins::host::stop_fakes`；第 9c 期以前是旧契约 `Plugin::stop` 的替身交给旧插件表那条停法，那条停法随旧表删了）、第 6 件
 //! （`foundation::stop::stop_external`：工具服务停掉外部 Agent 的一次 `game.act`，`kotone.stopped` 经 `bus::publish_kotone`
 //! 发到进程里那一条总线，工具服务挂在它上面读）、第 7 件（`game_chat::stop_sends`）。要 `AppHandle` 的那几样（[`App`]）转给
 //! 这些真东西；转不了的两件在 [`App`] 上写明由哪条测试承担。真机上“按停止热键松键”进手动验收清单。
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kotone_core::catalog::Caller;
@@ -17,7 +18,6 @@ use kotone_core::input_lock::{InputHolder, InputLock, InputUse, RevokeReason};
 use kotone_core::output::{Offer, SpeechQueueConfig};
 use kotone_core::speech::{SpeechOutput, SpeechRequest};
 use kotone_core::stop::{PlayerStarted, StartedBy};
-use kotone_plugin_api::{BoxFuture, Host, Manifest, Plugin, ToolResult, ToolSpec};
 use kotone_tools::{EventReadArgs, ServiceDeps, ServiceLimits, ToolService};
 
 use super::*;
@@ -28,46 +28,6 @@ use crate::foundation::computer::session::GameSession;
 use crate::foundation::output::speech::fakes::PlayingSpeaker;
 use crate::foundation::output::speech::{SpeechRuntime, Unspoken};
 use crate::foundation::stop::{AppSide, Wiring};
-
-/// 一个有 `stop` 钩子的插件（记下被调了几次）。
-struct Stoppable {
-    manifest: Manifest,
-    stopped: AtomicUsize,
-}
-
-impl Plugin for Stoppable {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
-    fn tools(&self) -> Vec<ToolSpec> {
-        Vec::new()
-    }
-    fn call<'a>(
-        &'a self,
-        _: Arc<dyn Host>,
-        _: &'a str,
-        _: &'a Value,
-    ) -> BoxFuture<'a, Result<ToolResult, String>> {
-        Box::pin(async { Err("没有工具".to_string()) })
-    }
-    fn stop(&self) {
-        self.stopped.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-fn stoppable(id: &str) -> Arc<Stoppable> {
-    // 网易云音乐第 4 步 4a 搬上了插件桥：内置插件两种一起找
-    let mut manifest = crate::plugins::plugins::builtins()
-        .find(|p| p.manifest().id == "music")
-        .unwrap()
-        .manifest()
-        .clone();
-    manifest.id = id.to_string();
-    Arc::new(Stoppable {
-        manifest,
-        stopped: AtomicUsize::new(0),
-    })
-}
 
 /// 外部 Agent 那边的桌面宿主：`game.act` 一直做不完（停下时它正在进行），权限一律允许。宿主那一次调用的 future 被丢掉时
 /// （工具服务真的停了宿主这边）设上 `dropped`。
@@ -143,8 +103,9 @@ struct App {
     inner: Mutex<Inner>,
     /// 名下有监听的后台的事。
     listening: Mutex<HashSet<String>>,
-    plugins: Vec<Arc<dyn Plugin>>,
-    marks: PlayerStarted,
+    /// 插件桥的宿主，装着音乐和游戏语音两个假插件（只记收到了几次“停下”）；“玩家开的”照 `marks` 认。
+    plugins: crate::plugins::host::stop_fakes::Stoppables,
+    marks: Arc<PlayerStarted>,
     /// 正在执行的入口回调（这张表自己的一份，不和别的测试共用全局那份）。
     entry_calls: crate::plugins::gate::EntryCalls,
     service: Arc<ToolService>,
@@ -179,8 +140,8 @@ impl AppSide for App {
     fn plugin_methods(&self) -> usize {
         crate::plugins::plugins::stop_plugin_methods_in(
             &self.entry_calls,
-            &self.plugins,
-            &self.marks,
+            Some(&self.plugins.host),
+            crate::plugins::plugins::STOP_REASON,
         )
     }
     fn external_agents(&self, reason: &str) -> usize {
@@ -255,12 +216,15 @@ async fn the_stop_ends_everything_touching_the_player() {
     let service = tool_service(SlowHost {
         dropped: host_dropped.clone(),
     });
-    let (music, voice) = (stoppable("music"), stoppable("game-voice"));
+    let marks = Arc::new(PlayerStarted::default());
+    let plugins =
+        crate::plugins::host::stop_fakes::Stoppables::new(&["music", "game-voice"], marks.clone())
+            .await;
     let app = Arc::new(App {
         inner: Mutex::new(Inner::default()),
         listening: Mutex::new(HashSet::from(["c-tongchuan".into(), "c-ears".into()])),
-        plugins: vec![music.clone(), voice.clone()],
-        marks: PlayerStarted::default(),
+        plugins,
+        marks,
         entry_calls: crate::plugins::gate::EntryCalls::default(),
         service: service.clone(),
     });
@@ -446,7 +410,8 @@ async fn the_stop_ends_everything_touching_the_player() {
         Err(crate::plugins::gate::ENTRY_STOPPED.to_string()),
         "正在执行的入口回调"
     );
-    assert_eq!(voice.stopped.load(Ordering::SeqCst), 1);
+    app.plugins.wait_stopped("game-voice", 1).await;
+    assert_eq!(app.plugins.stopped("game-voice"), 1);
     // 外部 Agent 的一次 game.act：STOPPED_BY_PLAYER
     let envelope = tokio::time::timeout(Duration::from_secs(2), act)
         .await
@@ -488,7 +453,7 @@ async fn the_stop_ends_everything_touching_the_player() {
     }
     // 音乐：标记在，stop 钩子没调
     assert!(app.marks.any("music"), "音乐还在放");
-    assert_eq!(music.stopped.load(Ordering::SeqCst), 0);
+    assert_eq!(app.plugins.stopped("music"), 0);
 
     // —— 外部 Agent 的 event.read 读到 kotone.stopped ——
     let read = service

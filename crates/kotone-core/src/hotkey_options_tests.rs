@@ -5,41 +5,12 @@ use std::sync::atomic::AtomicU64;
 
 use super::*;
 use crate::hotkey::{parse_hotkey, HookEvent, HookMatcher, HotkeyMode, KeyAction, HK_ASSISTANT};
-use crate::hotkey_commands::{CommandKind, CommandSpec};
-use crate::hotkey_table::{self, GameChatKeys, PluginInfo, Sources};
-
-/// 测试插件登记的一个要听的按住命令（插件命令的“什么时候管用”和冲突，跟哪个插件无关）。
-const TEST_TALK: &str = "test-plugin.talk";
-
-fn talk_plugin() -> &'static [PluginInfo<'static>] {
-    static COMMANDS: std::sync::OnceLock<Vec<CommandSpec>> = std::sync::OnceLock::new();
-    static PLUGINS: std::sync::OnceLock<Vec<PluginInfo<'static>>> = std::sync::OnceLock::new();
-    let commands = COMMANDS.get_or_init(|| {
-        vec![CommandSpec {
-            id: "talk".into(),
-            name: "测试插件的按住命令".into(),
-            description: String::new(),
-            kind: CommandKind::Hold,
-            listens: true,
-            tool: None,
-            args: None,
-        }]
-    });
-    PLUGINS.get_or_init(|| {
-        vec![PluginInfo {
-            id: "test-plugin",
-            name: "测试插件",
-            enabled: true,
-            commands,
-        }]
-    })
-}
+use crate::hotkey_table::{self, GameChatKeys, Sources};
 
 fn sources<'a>(settings: &'a Settings, games: &'a [GameChatKeys]) -> Sources<'a> {
     Sources {
         settings,
         games,
-        plugins: talk_plugin(),
         custom: None,
     }
 }
@@ -315,7 +286,13 @@ fn same_key_conflicts_only_when_both_work_at_the_same_time() {
     before.add_command_binding(CMD_CALL, "F7", None, &only(&lol.id));
     before.sync_hotkey_mirrors();
     let mut after = before.clone();
-    after.add_command_binding(TEST_TALK, "F7", None, &only(&dota.id));
+    // （第 9c 期以前这里用测试插件的按住命令，插件的 `[[commands]]` 删了，换成停下热键）
+    after.add_command_binding(
+        crate::hotkey_bindings::CMD_STOP,
+        "F7",
+        None,
+        &only(&dota.id),
+    );
     after.sync_hotkey_mirrors();
     assert_eq!(
         hotkey_table::new_conflict_error(&sources(&before, &profiles), &sources(&after, &profiles)),

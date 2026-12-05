@@ -31,7 +31,6 @@ export const gameVoiceManifest: PluginManifest = {
   enabledByDefault: false,
   sources: [],
   pages: [],
-  agent: { overview: "", rule: "" },
   // 清单 [[events]]（后端 `builtin::event_specs` 放进 `plugins_list` 的清单里）
   events: [
     { type: "game-voice.said", label: "她对队友说了一句", data: { text: "她说的话", atMs: "什么时候说的（Unix 时间，毫秒）", recent: "这一串连着的话" }, needs: [] },

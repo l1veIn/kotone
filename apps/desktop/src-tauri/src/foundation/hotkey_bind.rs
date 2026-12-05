@@ -127,26 +127,14 @@ pub(crate) fn state(settings: &Settings, catalog: &Catalog, binding: &Binding) -
     }
 }
 
-/// 表里有没有要看权限的热键（权限、插件开关变了要不要重新登记）：运行自动化、以前加的调工具，和绑了键的插件预设
-/// （英雄联盟的“喊对面闪现”这类调工具的命令）。
+/// 表里有没有要看权限的热键（权限、插件开关变了要不要重新登记）：运行自动化、以前加的调工具。（以前还有绑了键的插件预设——
+/// 插件 `[[commands]]` 里调工具的命令；ADR 063 起插件不再登记命令，ADR 068 收尾删了这一种。）
 pub(crate) fn has_tool_bindings(settings: &Settings) -> bool {
-    settings.hotkeys.bindings.iter().any(|b| {
-        b.action().is_some_and(|a| !matches!(a, Action::Say(_)))
-            || b.command_name().is_some_and(|c| tool_command(c).is_some())
-    })
-}
-
-/// 插件登记的调工具的命令（`<插件>.<命令>`，清单 `[[commands]]` 写了 `tool`）：(名字, 当成“调一个工具”看的条目)。
-/// 只有内置插件有命令（第三方插件的清单是合成的，没有 `[[commands]]`）。
-pub(crate) fn tool_command(command: &str) -> Option<(String, Binding)> {
-    let (plugin, id) = kotone_core::hotkey_commands::split_command(command)?;
-    let manifest = plugins::registry()
+    settings
+        .hotkeys
+        .bindings
         .iter()
-        .map(|p| p.manifest())
-        .find(|m| m.id == plugin)?;
-    let spec = manifest.commands.iter().find(|c| c.id == id)?;
-    let binding = kotone_core::hotkey_custom::command_binding(spec)?;
-    Some((spec.name.clone(), binding))
+        .any(|b| b.action().is_some_and(|a| !matches!(a, Action::Say(_))))
 }
 
 /// 这个工具在保存的自动化的程序里调得了调不了（ADR 063 第 2 期升级时，以前的“调一个工具”热键能不能变成一条自动化）：
@@ -517,34 +505,33 @@ mod tests {
 
     /// 插件关着：以前加的调插件工具的热键不登记也不占键（和插件的命令一样），不是“找不到”。（以前这里还有一条“打开插件的页面”，
     /// ADR 063 第 2 期删了这一种。）
+    ///
+    /// 第 9c 期：以前从旧插件表里找一个有页面、有给她的工具的插件（表空了以后这条什么都不查就返回）；旧表删了，改查每个有给她的
+    /// 工具的内置插件（走插件桥的；包成的旧清单不列页面，“有页面”这个条件是给以前“打开插件的页面”那一种的，去掉），断言照旧。
     #[test]
     fn a_switched_off_plugin_is_off_not_missing() {
-        let Some(plugin) = crate::plugins::plugins::registry()
-            .iter()
-            .find(|p| !p.manifest().pages.is_empty() && p.tools().iter().any(|t| t.for_model()))
-        else {
-            return;
-        };
-        let manifest = plugin.manifest();
-        let tool = plugin
-            .tools()
-            .into_iter()
-            .find(|t| t.for_model())
-            .unwrap()
-            .name;
-        let mut settings = Settings::default();
-        settings
-            .plugins
-            .entry(manifest.id.clone())
-            .or_default()
-            .enabled = Some(false);
-        let catalog = catalog(&settings);
-        let b = json!({"key": "F1", "tool": tool, "id": "a"});
-        assert_eq!(
-            state(&settings, &catalog, &binding(b.clone())),
-            CustomState::Off,
-            "{b}"
-        );
+        let mut checked = 0;
+        for plugin in crate::plugins::plugins::builtins() {
+            let manifest = plugin.manifest();
+            let Some(tool) = plugin.tools().into_iter().find(|t| t.for_model()) else {
+                continue;
+            };
+            let mut settings = Settings::default();
+            settings
+                .plugins
+                .entry(manifest.id.clone())
+                .or_default()
+                .enabled = Some(false);
+            let catalog = catalog(&settings);
+            let b = json!({"key": "F1", "tool": tool.name, "id": "a"});
+            assert_eq!(
+                state(&settings, &catalog, &binding(b.clone())),
+                CustomState::Off,
+                "{b}"
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "有给她的工具的内置插件");
     }
 
     #[test]
@@ -560,24 +547,14 @@ mod tests {
         assert_eq!(title_of(""), "");
     }
 
-    /// 英雄联盟的四条预设（ADR 041 第 3 期）第 4 步 8b-3 成了自带的自动化（ADR 068）：插件不再登记 `[[commands]]`，以前的命令名
-    /// 认不得了（绑在上面的键升级时改绑到同名实例，`plugins::lol::move_shout_hotkeys`）；程序里拿几行的 `lol.shout_text` 能调
+    /// 英雄联盟的四条预设（ADR 041 第 3 期）第 4 步 8b-3 成了自带的自动化（ADR 068）：插件不再登记 `[[commands]]`（ADR 068 收尾
+    /// 连这种命令一起删了，以前这里还查旧命令名不再是调工具的命令，那个函数跟着删），以前的命令名认不得了（绑在上面的键升级时改绑
+    /// 到同名实例，`plugins::lol::move_shout_hotkeys`）；程序里拿几行的 `lol.shout_text` 能调
     /// （只读，照权限直接跑），会打字的 `lol.shout` 照旧调不了（第 4 步 8d-2b 搬上插件桥以后清单不给自动化，照旧留在这个目录里，
     /// `plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`，审查后改回来）。插件关着、“读客户端数据”关着时 lol.shout_text 和以前的预设一样
     /// 说清原因。语音输入的命令不是调工具的。
     #[test]
     fn lol_shout_presets_are_automations_now() {
-        for id in [
-            "shout-enemy-flash",
-            "shout-enemy-records",
-            "shout-ally-records",
-            "shout-premade",
-        ] {
-            assert!(tool_command(&format!("lol.{id}")).is_none(), "{id}");
-        }
-        for not_tool in ["game-voice.nope", "kotone.call", "lol.nope", "nope"] {
-            assert!(tool_command(not_tool).is_none(), "{not_tool}");
-        }
         let mut settings = Settings::default();
         let mut old = settings.clone();
         old.hotkeys

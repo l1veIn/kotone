@@ -21,7 +21,6 @@ use std::sync::{Arc, Mutex};
 
 use crate::companion::assistant;
 use crate::foundation::{hearing, ocr_engines};
-use crate::plugins::host::apps as plugin_apps;
 use crate::plugins::plugins;
 
 use serde_json::{json, Value};
@@ -401,22 +400,17 @@ impl AppHost for DesktopHost {
         ))
     }
 
-    /// 插件做成 MCP App 的页面（ADR 039 D5，`plugins/host/apps.rs`）：`kotone.exe mcp` 的 `resources/list`。
+    /// 插件做成 MCP App 的页面（ADR 039 D5）：`kotone.exe mcp` 的 `resources/list`。以前列老插件表里插件做成 App 的页面；第 4 步
+    /// 8d-2b 起老表空了，一直是空的（走插件桥的内置插件、第三方插件的页面只在 Kotone 里显示）。老表和这份列表 ADR 068 收尾删了，
+    /// 照旧回空。
     fn resources(&self) -> Vec<Value> {
-        let Some(state) = self.app.try_state::<crate::SharedState>() else {
-            return Vec::new();
-        };
-        let settings = state.settings.read().unwrap().clone();
-        plugin_apps::list(&settings)
+        Vec::new()
     }
 
-    /// `resources/read`：没有、关着、还不是 App 都算“没有这个资源”。
+    /// `resources/read`：没有这个资源（同 [`Self::resources`]）。没准备好时照旧说没准备好。
     fn read_resource(&self, uri: &str) -> HostInvokeFuture<'_> {
         let read = match self.app.try_state::<crate::SharedState>() {
-            Some(state) => {
-                let settings = state.settings.read().unwrap().clone();
-                plugin_apps::read(&settings, uri).map(|r| r.content())
-            }
+            Some(_) => Err(format!("没有资源 {uri}")),
             None => Err("Kotone 还没准备好".to_string()),
         };
         Box::pin(async move { read.map_err(kotone_tools::host::HostError::InvalidArguments) })

@@ -1,19 +1,13 @@
 // 热键表里的东西给玩家看的名字（ADR 040）。冲突由后端查（`checkHotkey` / `getHotkeyTable`），这里只管怎么叫。
 import type { HotkeyCheck, KeyUse, Settings } from "./ipc/contracts";
-import { pluginText } from "./plugins";
 import { m } from "./paraglide/messages.js";
 
-/** 本体的命令和不是命令的几项（插件的命令用插件自己的文案：`plugin_<插件>_command_<命令>_name`）。 */
+/** 本体的命令和不是命令的几项（插件的命令 ADR 068 收尾删了）。 */
 const NAMES: Record<string, () => string> = {
   "kotone.call": m.voice_hotkey_name_call,
   "kotone.stop": m.voice_hotkey_name_automation_stop,
   escape: m.hotkeys_escape,
 };
-
-/** 文案键里的一段：连字符换成下划线（`channel-cycle` → `channel_cycle`）。 */
-function keyPart(id: string): string {
-  return id.replace(/[^A-Za-z0-9_]/g, "_");
-}
 
 /** 一个占着键的东西叫什么：热键的名字，或者“《英雄联盟》的打开聊天框键”这样的游戏配置里的键。 */
 export function keyUseName(use: KeyUse): string {
@@ -26,16 +20,11 @@ export function keyUseName(use: KeyUse): string {
   }
   // 自己加的（ADR 040 第 3 期）：玩家起的名字，没起就是要做的事（后端给的，带着跟她说的那句话）
   if (use.source === "custom") return use.label;
-  if (use.source === "plugin" && use.owner && use.command) {
-    const command = use.command.slice(use.owner.length + 1);
-    return pluginText(use.owner, `command_${keyPart(command)}_name`, use.label);
-  }
   return NAMES[use.command ?? use.id]?.() ?? use.label;
 }
 
-/** 这一项是谁的：Kotone、插件名、自己加的、固定、找不到。 */
+/** 这一项是谁的：Kotone、自己加的、固定、找不到。 */
 export function keyUseSource(use: KeyUse): string {
-  if (use.source === "plugin") return pluginText(use.owner ?? "", "name", use.ownerName ?? use.owner ?? "");
   if (use.source === "custom") return m.hotkeys_source_custom();
   if (use.source === "fixed") return m.hotkeys_source_fixed();
   if (use.source === "unknown") return m.hotkeys_source_unknown();

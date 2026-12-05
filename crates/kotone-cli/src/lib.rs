@@ -1007,13 +1007,11 @@ fn apply_config_set_with(current: &Settings, key: &str, raw: &str) -> Result<Set
         &kotone_core::hotkey_table::Sources {
             settings: current,
             games: &[],
-            plugins: &[],
             custom: None,
         },
         &kotone_core::hotkey_table::Sources {
             settings: &next,
             games: &[],
-            plugins: &[],
             custom: None,
         },
     ) {

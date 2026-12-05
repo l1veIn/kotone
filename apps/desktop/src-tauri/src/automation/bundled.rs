@@ -12,15 +12,13 @@
 //!   说“授权”）。点过以后每一样输出、工具能不能用由权限表那一行判（`super::grants`）；
 //! - Kotone 自己带的、进程内的插件：照现在的调度和触发跑（第 4 步内置插件迁来以后就是它们）。
 //!
-//! **还在旧插件表里的内置插件**（`crate::plugins::plugins::registry()`，第 4 步才迁进插件桥的宿主）：它们没有宿主可问文件夹，
-//! 自带的自动化编译进插件（`kotone_plugin_api::Plugin::automations`，ADR 067 第 5 期：英雄联盟的两条），这里照同一套读、查触发，
-//! 和宿主里的插件一起交给自动化库（[`builtin_bundles`]）。它们是 Kotone 自己带的：只有插件关着时不跑，权限表那一行记成内置。
+//! 以前还有一条给**旧插件表里的内置插件**的路（编译进插件的 `Plugin::automations`，ADR 067 第 5 期）：第 4 步 8d-2b 起表空了，
+//! ADR 068 收尾（第 9c 期）连表一起删了。内置插件都在插件桥的宿主里，带的自动化和第三方的一样从宿主拿。
 
 use kotone_core::catalog::EventCatalog;
 use kotone_core::settings::Settings;
 use kotone_plugin::host::PluginHost;
 use kotone_script::bundled::{parse, PluginBundle};
-use kotone_script::triggers::validate_trigger;
 use tauri::{AppHandle, Emitter, Manager};
 
 /// 实例现在为什么不跑（[`PluginBundle::blocked`] 里存的是这个代号，界面按它取文案）。
@@ -143,7 +141,7 @@ pub(crate) fn bundles_with(
 
 /// 一个插件带的自动化文件（（文件名，文字或读不了的原因））照插件桥那一套读：说明块、触发按事件目录查；用热键触发的要在清单里
 /// 声明热键资源（和 `plugin validate` 一样）。读不进来的那一条跳过、写日志。最多 [`kotone_script::bundled::MAX_PER_PLUGIN`] 条。
-fn read_files(
+pub(crate) fn read_files(
     manifest: &kotone_plugin::Manifest,
     files: impl IntoIterator<Item = (String, Result<String, String>)>,
     events: &EventCatalog,
@@ -182,7 +180,7 @@ fn read_files(
 
 /// 走插件桥的内置插件带的自动化，不经宿主（[`crate::plugins::host::builtin::BUILTINS`] 编进来的清单和文件，和启动后宿主交的
 /// 同一份）：启动早期宿主还没起来时用——[`super::retire_builtins`] 把以前本体内置的英雄联盟那两条搬到插件实例上（第 4 步 8d-2b
-/// 英雄联盟搬上插件桥以前从旧插件表拿，[`builtin_bundles`]）。触发按“本体的事件 + 这些插件清单登记的事件”查（[`bridge_events`]）。
+/// 英雄联盟搬上插件桥以前从旧插件表拿，那条路 ADR 068 收尾删了）。触发按“本体的事件 + 这些插件清单登记的事件”查（[`bridge_events`]）。
 /// 插件关着的标“插件关着”（[`Blocked::PluginOff`]）；它们是 Kotone 自己带的，不用等玩家点“好”。只读，不写权限表。
 pub(crate) fn builtin_bridge_bundles(settings: &Settings) -> Vec<PluginBundle> {
     let events = bridge_events(settings);
@@ -253,99 +251,6 @@ pub(crate) fn declared_tools(manifest: &kotone_plugin::Manifest) -> Vec<String> 
         .collect()
 }
 
-/// 旧插件表里的内置插件带的自动化（[`kotone_plugin_api::Plugin::automations`]，编译进插件的 `automations/*.luau`）：照宿主里的插件
-/// 同一套读（[`load_builtin`]），读不进来的那一条跳过、写日志（内置插件的每一条都读得进来由外壳的测试管着）。不带自动化的插件不在
-/// 里面。插件关着时它的实例不跑（[`Blocked::PluginOff`]）；它们是 Kotone 自己带的，不用等玩家点“好”。只读，不写权限表
-/// （[`note_builtin_rows`]）。
-pub fn builtin_bundles(
-    plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
-    settings: &Settings,
-    events: &EventCatalog,
-) -> Vec<PluginBundle> {
-    let mut out = Vec::new();
-    for plugin in plugins {
-        let files = plugin.automations();
-        if files.is_empty() {
-            continue;
-        }
-        let manifest = plugin.manifest();
-        let mut automations: Vec<kotone_script::bundled::Bundled> = Vec::new();
-        for (stem, text) in files.iter().take(kotone_script::bundled::MAX_PER_PLUGIN) {
-            match load_builtin(manifest, stem, text, events) {
-                Ok(bundled) if automations.iter().any(|a| a.id == bundled.id) => {
-                    kotone_core::log::log(&format!(
-                        "插件 {} 带的自动化 automations/{stem}.luau 重名，只认第一条",
-                        manifest.id
-                    ))
-                }
-                Ok(bundled) => automations.push(bundled),
-                Err(why) => kotone_core::log::log(&why),
-            }
-        }
-        let on = crate::plugins::plugins::enabled(settings, manifest);
-        out.push(PluginBundle {
-            plugin: manifest.id.clone(),
-            name: manifest.name.clone(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            blocked: (!on).then(|| Blocked::PluginOff.code().to_string()),
-            automations,
-        });
-    }
-    out
-}
-
-/// 读旧插件表里一个内置插件带的一条自动化：插件桥那一套（`kotone_script::bundled::parse`：说明的键、id 和文件名同名、参数、程序），
-/// 触发按合并后的事件目录查（目录里没有的事不认）；另外照以前清单 `[[automations]]` 的规矩（ADR 050 第 6 条）：触发的事只能是
-/// `game.*` 或自己登记的（[`kotone_plugin_api::Manifest::event_scope`]），`game` 写的是自己挂的游戏。读不进来的写明哪个插件、哪个文件。
-pub(crate) fn load_builtin(
-    manifest: &kotone_plugin_api::Manifest,
-    stem: &str,
-    text: &str,
-    events: &EventCatalog,
-) -> Result<kotone_script::bundled::Bundled, String> {
-    let id = &manifest.id;
-    let own = format!("{}.", manifest.event_scope());
-    // 热键触发（ADR 063）：插件桥的清单要在 `[[resources]]` 里声明热键资源，旧插件表的清单没有这一段，不认热键触发。第 4 步
-    // 8b-3 到 8d-2b 之间英雄联盟的四条一键喊话在这里当声明过；8d-2b 英雄联盟搬上插件桥、清单里照规矩声明了，这个例外删了
-    let bundled = parse(id, stem, text, false).and_then(|mut bundled| {
-        // 状态条件触发（ADR 075 第 3 期）：读的时候已经查过（命名空间的名字、条件）
-        let Some(on) = bundled.on.as_ref().and_then(|on| on.as_event()) else {
-            return Ok(bundled);
-        };
-        if let Some(bad) = on
-            .event
-            .iter()
-            .find(|e| !e.starts_with("game.") && !e.starts_with(&own))
-        {
-            return Err(format!(
-                "触发 “{bad}” 不是 game.* 也不是自己登记的事（{own}…）"
-            ));
-        }
-        if let Some(game) = on.game.as_ref().filter(|g| !manifest.games.contains(g)) {
-            return Err(format!("game “{game}” 要写在清单的 games 里"));
-        }
-        bundled.on = Some(validate_trigger(on, events)?.into());
-        Ok(bundled)
-    });
-    bundled.map_err(|why| format!("插件 {id} 带的自动化 automations/{stem}.luau 没读进来：{why}"))
-}
-
-/// 权限表“插件带的自动化”给旧插件表里带自动化的内置插件记一行（名字、Kotone 自己带的、它的工具，ADR 067 第 3 期；玩家改的不动）。
-pub(crate) fn note_builtin_rows(plugins: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>]) {
-    for plugin in plugins {
-        if plugin.automations().is_empty() {
-            continue;
-        }
-        let manifest = plugin.manifest();
-        kotone_core::permissions::store::note_plugin(
-            &manifest.id,
-            &manifest.name,
-            true,
-            plugin.tools().into_iter().map(|t| t.name).collect(),
-        );
-    }
-}
-
 /// 同一时间只有一次重新交（[`refresh_in`]）：读设置、读文件、查触发、存实例全在这把锁里。
 fn refreshing() -> &'static std::sync::Mutex<()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -354,28 +259,25 @@ fn refreshing() -> &'static std::sync::Mutex<()> {
 
 /// 重新交一遍的本体（审查：几次刷新一起来时不能互相覆盖）。**拿着 [`refreshing`] 这把锁**读设置（`settings`）、读插件的文件、
 /// 按事件目录（`events`）查触发、交给自动化库：后开始的一次一定在先开始的一次存完以后才读，旧的读数不会盖掉新的。
-/// `between`：读完、存之前调一下（只给测试用来拉开读和存的间隔）。`builtin`：还在旧插件表里的内置插件（[`builtin_bundles`]）；
-/// 宿主不在（`host` 是 None）时只换它们的，宿主里的插件照上一次交的留着。
+/// `between`：读完、存之前调一下（只给测试用来拉开读和存的间隔）。宿主不在（`host` 是 None）时宿主里的插件照上一次交的留着。
+/// （以前还带一份旧插件表里的内置插件，宿主不在时只换它们的；表 ADR 068 收尾删了。）
 #[cfg(test)]
 pub(crate) fn refresh_in(
     host: Option<&PluginHost>,
-    builtin: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
     library: &kotone_script::library::AutomationLibrary,
     settings: &dyn Fn() -> Settings,
     events: &dyn Fn(&Settings) -> EventCatalog,
     between: &dyn Fn(),
 ) -> Result<bool, String> {
-    refresh_keyed(host, builtin, library, settings, events, between).map(|(changed, _)| changed)
+    refresh_keyed(host, library, settings, events, between).map(|(changed, _)| changed)
 }
 
 /// 新建的实例要绑的默认键：（实例 id, 键, 按一下 / 按住）。
 pub(crate) type DefaultKey = (String, String, &'static str);
 
-/// [`refresh_in`]，另外交回这一次新建的实例里要绑默认键的（[`DefaultKey`]）：只认 Kotone 自己带的插件（进程内的、还在旧插件表
-/// 里的）写的 `hotkey.default_key`（ADR 070 第 2 期：语音输入的“语音输入”新装绑 CapsLock；第三方插件写了也不绑）。
+/// [`refresh_in`]，另外交回这一次新建的实例里要绑默认键的（[`DefaultKey`]）：只认 Kotone 自己带的插件（进程内的）写的 `hotkey.default_key`（ADR 070 第 2 期：语音输入的“语音输入”新装绑 CapsLock；第三方插件写了也不绑）。
 pub(crate) fn refresh_keyed(
     host: Option<&PluginHost>,
-    builtin: &[std::sync::Arc<dyn kotone_plugin_api::Plugin>],
     library: &kotone_script::library::AutomationLibrary,
     settings: &dyn Fn() -> Settings,
     events: &dyn Fn(&Settings) -> EventCatalog,
@@ -384,22 +286,12 @@ pub(crate) fn refresh_keyed(
     let _only_one = refreshing().lock().unwrap_or_else(|p| p.into_inner());
     let settings = settings();
     let events = events(&settings);
-    let ours: Vec<String> = builtin.iter().map(|p| p.manifest().id.clone()).collect();
-    let mut bundles = match host {
+    let bundles = match host {
         Some(host) => bundles_in(host, &settings, &events),
-        // 宿主这会儿不在：宿主里那些插件照上一次交的留着（整份换掉会让它们的实例暂时从列表里消失），只换内置的这部分
-        None => library
-            .bundles()
-            .into_iter()
-            .filter(|b| !ours.contains(&b.plugin))
-            .collect(),
+        // 宿主这会儿不在：宿主里那些插件照上一次交的留着（整份换掉会让它们的实例暂时从列表里消失）
+        None => library.bundles(),
     };
-    note_builtin_rows(builtin);
-    bundles.extend(builtin_bundles(builtin, &settings, &events));
-    let kotones = |plugin: &str| {
-        ours.iter().any(|id| id == plugin)
-            || host.is_some_and(|h| h.transport(plugin) == Some("in_process"))
-    };
+    let kotones = |plugin: &str| host.is_some_and(|h| h.transport(plugin) == Some("in_process"));
     let wanted: Vec<DefaultKey> = bundles
         .iter()
         .filter(|b| kotones(&b.plugin))
@@ -481,7 +373,6 @@ pub fn refresh(app: &AppHandle) {
     };
     match refresh_keyed(
         host,
-        crate::plugins::plugins::registry(),
         &library,
         &settings,
         &crate::foundation::bus::event_catalog,

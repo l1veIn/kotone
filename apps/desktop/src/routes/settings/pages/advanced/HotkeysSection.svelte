@@ -124,7 +124,7 @@
         key: use.key ? hotkeyLabel(use.combo || use.key) : "",
         conflicts: (use.conflicts ?? []).map((id) => byId.get(id)).filter((other): other is KeyUse => !!other),
         // Esc 固定；找不到的命令不登记、不改
-        editable: use.source === "core" || use.source === "plugin" || use.source === "custom",
+        editable: use.source === "core" || use.source === "custom",
       };
     });
   });
@@ -279,7 +279,7 @@
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="text-[13px] font-medium {conflict ? 'text-destructive' : 'text-foreground'}">{row.name}</span>
           <span class="rounded-md bg-muted px-1.5 py-px text-[11px] text-muted-foreground" data-testid={`hotkeys-source-${row.use.id}`}>{row.source}</span>
-          {#if !row.use.enabled && (row.use.source === "plugin" || isCustom)}
+          {#if !row.use.enabled && isCustom}
             <span class="rounded-md border border-hairline px-1.5 py-px text-[11px] text-muted-foreground">{m.hotkeys_plugin_off()}</span>
           {/if}
           {#if row.use.fixed}

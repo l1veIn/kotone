@@ -462,7 +462,6 @@ fn the_prompt_says_which_automations_need_the_game_and_how_programs_notify() {
         automations: &automations,
         workspace: None,
         capabilities: "",
-        plugin_rules: "",
     });
     let line = |id: &str| {
         prompt
@@ -525,7 +524,6 @@ fn the_prompt_tunes_bundled_automations_by_params_not_by_copying() {
         automations: &[],
         workspace: None,
         capabilities: "",
-        plugin_rules: "",
     });
     let child = crate::prompt::child_prompt("琴音", "玩家嫌出装提醒太吵", &[], false);
     for text in [&prompt, &child] {
@@ -803,14 +801,14 @@ fn hotkeys_ask_once_when_bound() {
 
 /// 程序里调工具用的目录：工具服务的、本体的，加几个插件的工具（放歌、这一局、查战绩、喊话、第三方的读和写）。
 fn program_catalog(saved: &[Automation]) -> Catalog {
-    use kotone_plugin_api::{AgentText, Offer, ToolSpec};
+    use kotone_plugin_api::{Offer, ToolSpec};
     let (service, _host) = service();
     let specs = catalog_of(&service);
     let schema = || json!({"type": "object", "properties": {}});
     let offer = |plugin: &str, tools: Vec<ToolSpec>| Offer {
         plugin: plugin.into(),
         name: plugin.into(),
-        text: AgentText::default(),
+        overview: String::new(),
         tools,
     };
     let offers = [
@@ -1457,7 +1455,6 @@ fn prompt_is_one_text_for_both_entries_and_the_turn_context_carries_the_rest() {
         automations: &automations,
         workspace: None,
         capabilities: "",
-        plugin_rules: "",
     });
     // 两个入口的说明都在系统提示里（一段对话里不变，前缀缓存才命中）。
     assert!(prompt.contains("reply.ask") && prompt.contains("先切到那个游戏"));
@@ -1564,7 +1561,6 @@ fn capability_overview_names_only_real_tools_and_covers_every_group() {
         automations: &[],
         workspace: None,
         capabilities: &overview,
-        plugin_rules: "",
     });
     assert!(prompt.contains("## 你能做什么") && prompt.contains("game_chat.send"));
     assert!(prompt.find("## 你能做什么").unwrap() < prompt.find("## 两个入口").unwrap());
@@ -1806,7 +1802,6 @@ fn prompt_teaches_the_look_think_act_loop() {
         automations: &[],
         workspace: None,
         capabilities: "",
-        plugin_rules: "",
     });
     assert!(prompt.contains("game.look") && prompt.contains("game.act"));
     assert!(prompt.contains("不要重复"));
@@ -1817,13 +1812,13 @@ fn prompt_teaches_the_look_think_act_loop() {
 /// 假的游戏语音插件：照外壳把走插件桥的内置插件变成老工具说明的样子（`plugins/host/builtin.rs` 的 `tool_spec`：副作用照
 /// 登记、不在 `background_only` 里的标马上返回、谁都不给的 `game-voice.say` / `game-voice.cleanup` 不进来）。第 4 步 3b 以前这里
 /// 直接用游戏语音插件的 crate（`kotone_plugin_game_voice::specs()`）；它搬上插件桥以后只有外壳依赖它，这里换成假的。
-fn game_voice_offer(text: kotone_plugin_api::AgentText) -> kotone_plugin_api::Offer {
+fn game_voice_offer(overview: String) -> kotone_plugin_api::Offer {
     use kotone_plugin_api::ToolSpec;
     let schema = json!({"type": "object"});
     kotone_plugin_api::Offer {
         plugin: "game-voice".into(),
         name: "游戏语音".into(),
-        text,
+        overview,
         tools: vec![
             ToolSpec::new("game-voice.status", "状态", schema.clone()).instant(),
             ToolSpec::new("game-voice.install", "装 VB-CABLE", schema.clone())
@@ -1844,7 +1839,7 @@ async fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
     use kotone_core::catalog::output::GAME_VOICE;
     let (service, _host) = service();
     let specs = catalog_of(&service);
-    let offer = game_voice_offer(kotone_plugin_api::AgentText::default());
+    let offer = game_voice_offer(String::new());
     let catalog = Catalog::build(&specs, &[], &[offer]);
     let main: Vec<&str> = catalog
         .entries()
@@ -2134,7 +2129,6 @@ fn prompt_carries_soul_memory_game_memory_and_skills_and_child_prompt_is_minimal
         automations: &[],
         workspace: Some(&snap),
         capabilities: "",
-        plugin_rules: "",
     });
     for text in [
         "星野",
@@ -2331,12 +2325,12 @@ async fn exec_tools_without_a_desktop_are_unavailable() {
 }
 
 /// ADR 038：开着的插件给她的工具从插件来（不在 kotone-agent 里写死）。马上返回的主会话也拿，
-/// 只给页面的不进她的清单；系统提示里有插件的“工作方式”和能力概览；工具服务里的同名工具（给外部 Agent）
-/// 不会重复。
+/// 只给页面的不进她的清单；系统提示里有插件的能力概览；工具服务里的同名工具（给外部 Agent）不会重复。插件的“工作方式”
+/// （清单的 `[agent] rule`，接在主会话的规矩后面）ADR 068 收尾（第 9c 期）删了，这里改成查能力概览那一行在提示里“你能做什么”下面。
 #[tokio::test]
 async fn plugin_tools_come_from_the_plugin_offer() {
     use crate::catalog::{main_offers, subagent_offers, Source};
-    use kotone_plugin_api::{AgentText, Offer, ToolSpec};
+    use kotone_plugin_api::{Offer, ToolSpec};
     let (service, _host) = service();
     let specs = catalog_of(&service);
     let scout = ToolSpec::new(
@@ -2359,10 +2353,7 @@ async fn plugin_tools_come_from_the_plugin_offer() {
     let offer = Offer {
         plugin: "lol".into(),
         name: "英雄联盟".into(),
-        text: AgentText {
-            overview: "英雄联盟里查这局玩家的战绩".into(),
-            rule: "- 英雄联盟：查战绩用 lol.scout。".into(),
-        },
+        overview: "英雄联盟里查这局玩家的战绩".into(),
         tools: vec![scout, slow, page_only],
     };
     let catalog = Catalog::build(&specs, &[], &[offer]);
@@ -2394,21 +2385,18 @@ async fn plugin_tools_come_from_the_plugin_offer() {
         "只给页面的不给她"
     );
 
-    assert_eq!(catalog.plugin_rules(), "- 英雄联盟：查战绩用 lol.scout。\n");
     let overview = crate::prompt::capability_overview(&catalog);
     assert!(
         overview.contains("- 英雄联盟里查这局玩家的战绩（英雄联盟插件：lol.scout、lol.tier）"),
         "{overview}"
     );
-    let rules = catalog.plugin_rules();
     let prompt = system_prompt(&PromptContext {
         automations: &[],
         workspace: None,
         capabilities: &overview,
-        plugin_rules: &rules,
     });
-    let rule_at = prompt.find("- 英雄联盟：查战绩").unwrap();
-    assert!(rule_at < prompt.find("## 你能做什么").unwrap());
+    let line_at = prompt.find("- 英雄联盟里查这局玩家的战绩").unwrap();
+    assert!(line_at > prompt.find("## 你能做什么").unwrap());
 
     // 插件关着：什么都没有
     let none = Catalog::build(&specs, &[], &[]);
@@ -2419,13 +2407,13 @@ async fn plugin_tools_come_from_the_plugin_offer() {
 /// 插件的工具经端口交给桌面（BuiltinHost::plugin）；只有 content 进她的上下文，页面的数据不进；按不可信数据交给她。
 #[tokio::test]
 async fn plugin_tool_calls_give_her_only_the_content() {
-    use kotone_plugin_api::{AgentText, Offer, ToolSpec};
+    use kotone_plugin_api::{Offer, ToolSpec};
     let (service, _host) = service();
     let specs = catalog_of(&service);
     let offer = Offer {
         plugin: "lol".into(),
         name: "英雄联盟".into(),
-        text: AgentText::default(),
+        overview: String::new(),
         tools: vec![ToolSpec::new(
             "lol.scout",
             "查战绩",
@@ -2711,18 +2699,18 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
 #[test]
 fn the_main_session_gets_the_same_tools_as_before_1_5() {
     use crate::catalog::main_offers;
-    use kotone_plugin_api::{AgentText, Offer, ToolSpec};
+    use kotone_plugin_api::{Offer, ToolSpec};
     use std::collections::BTreeSet;
     let (service, host) = service();
     host.set_plugin_tools(crate::body::service_specs());
     let specs = catalog_of(&service);
     // 游戏语音换成假的（第 4 步 3b：它搬上插件桥，这里不再依赖它的 crate；马上返回的照外壳登记的样子）
     let offers = vec![
-        game_voice_offer(AgentText::default()),
+        game_voice_offer(String::new()),
         Offer {
             plugin: "lol".into(),
             name: "英雄联盟".into(),
-            text: AgentText::default(),
+            overview: String::new(),
             tools: vec![
                 ToolSpec::new("lol.scout", "查战绩", json!({"type": "object"})).instant(),
                 ToolSpec::new("lol.tier", "强度榜", json!({"type": "object"})),
@@ -2856,13 +2844,13 @@ fn model_reply(text: &str, calls: &[&str]) -> kotone_ai::agent::ModelReply {
 
 /// 主会话的端口：一个插件给了两个故意慢的工具（睡 5 秒、睡 1 秒），按 3 秒转后台。
 fn slow_port(voice: bool) -> (KotonePort<FakeBuiltin, FakeAsker>, FakeBuiltin) {
-    use kotone_plugin_api::{AgentText, Offer, ToolSpec};
+    use kotone_plugin_api::{Offer, ToolSpec};
     let (service, _host) = service();
     let specs = catalog_of(&service);
     let offer = Offer {
         plugin: "slow".into(),
         name: "慢".into(),
-        text: AgentText::default(),
+        overview: String::new(),
         tools: vec![
             ToolSpec::new("slow.5", "睡 5 秒", json!({"type": "object"}))
                 .instant()
@@ -3190,7 +3178,6 @@ fn export_humanlike_eval_prompts() {
             automations: &[],
             workspace: Some(&snapshot),
             capabilities: &overview,
-            plugin_rules: "",
         });
         let context = turn_context(&TurnContext {
             entry: Entry::Call,
@@ -3285,7 +3272,6 @@ fn plugin_skills_reach_her_as_name_and_one_line_then_full_text_on_demand() {
         automations: &[],
         workspace: Some(&snap),
         capabilities: "",
-        plugin_rules: "",
     });
     assert!(prompt.contains("- game-library：用游戏库的工具找本机的游戏、启动"));
     assert!(!prompt.contains("全文里才有的一句"));

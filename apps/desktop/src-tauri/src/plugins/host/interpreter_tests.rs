@@ -7,12 +7,9 @@
 //! 以前在插件 crate 里（`src/lib.rs` 的 `manifest_and_tools_agree`、`messages_match_the_manifest`）：它们要老插件契约
 //! （`kotone-plugin-api`）的清单和宿主，插件搬上桥以后只依赖 `kotone-plugin`，所以搬到外壳这边；改了的写在旁边。
 
-use std::path::PathBuf;
-use std::sync::Mutex;
-
 use kotone_core::catalog::Caller;
 use kotone_plugin::host::{HostConfig, PluginHost, Services};
-use kotone_plugin_api::{Observation, Visibility};
+use kotone_plugin_api::Visibility;
 use kotone_plugin_interpreter as interpreter;
 use serde_json::Map;
 
@@ -166,10 +163,7 @@ fn interpreter_tools_keep_their_old_cells() {
         assert!(!audiences.sees(tool, Audience::Companion), "{tool}");
         assert!(!audiences.sees(tool, Audience::External), "{tool}");
     }
-    // 不在老插件表里了，内置插件里照样找得到（插件页、开关、她的清单这些路）
-    assert!(crate::plugins::plugins::registry()
-        .iter()
-        .all(|p| p.manifest().id != interpreter::ID));
+    // 内置插件里找得到（插件页、开关、她的清单这些路；老插件表 ADR 068 收尾删了）
     assert!(crate::plugins::plugins::builtins().any(|p| Arc::ptr_eq(p, adapter())));
     assert_eq!(enabled_by_default(interpreter::ID), Some(true));
 }
@@ -195,7 +189,7 @@ fn the_old_manifest_parts_carry_over() {
     );
     assert!(m.enabled_by_default, "同传以前一直能用：默认开");
     assert!(m.pages.is_empty() && m.events.is_empty());
-    assert!(m.agent.rule.is_empty(), "给她的规矩并进了技能");
+    // 给她的规矩并进了技能（以前查清单 `[agent]` 段的 rule 是空的；那一段 ADR 068 收尾整个删了，清单里写不了规矩）
     m.check_tools(&adapter().tools()).unwrap();
     // 她的做法（技能）：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用新的听的工具、每句用 card 原地更新
     // “这局的同传”（要弹幕时再用 danmaku）、玩家说“停止同传 / 别听了”时 agent.stop；写明不要拿伙伴的“听某个程序”当同传
@@ -286,22 +280,15 @@ async fn plugin_host(settings: Value) -> (PluginHost, tempfile::TempDir) {
     (host, home)
 }
 
-/// 一次调用的那份老宿主（`DesktopHost::for_call`）：报到游戏上的事记下来（同传不该报）。
-struct Scope {
-    events: Mutex<Vec<Reported>>,
-}
-
-/// 报到游戏上的一件事：（游戏、事件名、数据）。
-type Reported = (String, String, Map<String, Value>);
+/// 一次调用的那份宿主（外壳的 `plugins::PluginScope::for_call`，这里不用 `AppHandle`）。第 9c 期以前它还把报到游戏上的事记下来
+/// （同传不该报）：老宿主报事件（`Host::game_event`）那一路 ADR 068 收尾删了，同传的事件走插件桥。
+struct Scope;
 
 impl Scope {
-    /// `caller` 调 `tool` 那一次。
-    fn new(tool: &str, caller: &Caller) -> (Self, CallEnd) {
-        let (_scope, end) = CallScope::open(interpreter::ID, tool, caller);
-        let host = Self {
-            events: Mutex::new(Vec::new()),
-        };
-        (host, end)
+    /// `caller` 调同传的工具那一次。
+    fn new(caller: &Caller) -> (Self, CallEnd) {
+        let (_scope, end) = CallScope::open(interpreter::ID, caller);
+        (Self, end)
     }
 }
 
@@ -318,31 +305,7 @@ impl Host for Scope {
     fn settings(&self) -> Value {
         json!({})
     }
-    fn data_dir(&self) -> PathBuf {
-        PathBuf::new()
-    }
     fn spawn(&self, _: BoxFuture<'static, ()>) {}
-    fn process_ids(&self, _: &str) -> Vec<u32> {
-        Vec::new()
-    }
-    fn process_command_line(&self, _: u32) -> Option<String> {
-        None
-    }
-    fn game_observe(&self, _: &str, _: Observation) {}
-    fn game_claim(&self, _: &str, _: bool) {}
-    fn game_event(
-        &self,
-        game: &str,
-        kind: &str,
-        _source: &str,
-        data: Map<String, Value>,
-        _game_time: Option<f64>,
-    ) {
-        self.events
-            .lock()
-            .unwrap()
-            .push((game.into(), kind.into(), data));
-    }
 }
 
 async fn call(
@@ -361,7 +324,7 @@ async fn call(
 async fn the_old_show_tool_is_gone_and_reports_nothing() {
     let (host, _home) = plugin_host(json!({"target": "中文"})).await;
     let caller = Caller::automation("player.show-line", kotone_core::catalog::Author::Player);
-    let (scope, _end) = Scope::new("interpreter.show", &caller);
+    let (scope, _end) = Scope::new(&caller);
     assert!(call(
         &host,
         &scope,
@@ -370,7 +333,7 @@ async fn the_old_show_tool_is_gone_and_reports_nothing() {
     )
     .await
     .is_err());
-    assert!(scope.events.lock().unwrap().is_empty(), "不报事件");
+    // （以前还查没经老宿主报事件：那一路 ADR 068 收尾删了）
     host.stop(interpreter::ID).await;
 }
 
@@ -381,7 +344,7 @@ async fn the_old_show_tool_is_gone_and_reports_nothing() {
 #[tokio::test]
 async fn the_home_page_reads_its_own_state_and_the_old_buttons_are_gone() {
     let (host, _home) = plugin_host(json!({"app": "KOOK.exe", "display": "danmaku"})).await;
-    let (scope, _end) = Scope::new(interpreter::TOOL_HOME, &Caller::Player);
+    let (scope, _end) = Scope::new(&Caller::Player);
     let out = call(&host, &scope, interpreter::TOOL_HOME, json!({}))
         .await
         .unwrap();
@@ -398,7 +361,7 @@ async fn the_home_page_reads_its_own_state_and_the_old_buttons_are_gone() {
         "interpreter.page.start",
         "interpreter.page.stop",
     ] {
-        let (scope, _end) = Scope::new(old, &Caller::Player);
+        let (scope, _end) = Scope::new(&Caller::Player);
         assert!(call(&host, &scope, old, json!({})).await.is_err(), "{old}");
     }
     host.stop(interpreter::ID).await;
@@ -410,7 +373,7 @@ async fn the_home_page_reads_its_own_state_and_the_old_buttons_are_gone() {
 #[tokio::test]
 async fn a_switched_off_interpreter_answers_not_running_and_the_skill_says_stop() {
     let (host, _home) = plugin_host(json!({})).await;
-    let (scope, _end) = Scope::new(interpreter::TOOL_SPEAKER_READ, &Caller::companion());
+    let (scope, _end) = Scope::new(&Caller::companion());
     host.stop(interpreter::ID).await;
     for (tool, args) in [
         (interpreter::TOOL_SPEAKER_READ, json!({"session": "s-1"})),

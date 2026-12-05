@@ -109,7 +109,6 @@ fn hold_hotkey_on_the_hook() -> (String, HookMatcher, u32) {
     let plan = registration_plan(&Sources {
         settings: &settings,
         games: &[],
-        plugins: &[],
         custom: None,
     });
     let planned = plan

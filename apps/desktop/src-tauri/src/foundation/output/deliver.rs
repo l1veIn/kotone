@@ -18,7 +18,7 @@ use kotone_core::output::{Offer, DEFAULT_URGENCY};
 use kotone_core::speech::SpeechRequest;
 use tauri::{AppHandle, Manager};
 
-use super::speech::{Granted, Said, SpeechRuntime, Turn, Unspoken};
+use super::speech::{Granted, SpeechRuntime, Turn, Unspoken};
 use super::voice;
 use crate::foundation::overlay::danmaku::{self, HideOnDrop, SlotGuard};
 
@@ -412,106 +412,6 @@ pub fn cut_in_error(unspoken: &Unspoken) -> String {
         }
         other => other.reason(),
     }
-}
-
-/// 别人的一句只出声、由队列念（插件的话）：排队，扎堆时合并；念不出来、`fallback` 为真时由领头的那条改弹幕（等弹幕飘完才
-/// 返回）。轮到开口前再问一次 `withdraw`（[`SpeechRuntime::say_unless`]）：撤回的不念、不改弹幕。（只出声、不问撤回的
-/// `say_aloud` 只给推送的语音用，第 9b 期跟着推送删了。）
-async fn say_aloud_unless(
-    app: &AppHandle,
-    offer: Offer,
-    withdraw: impl FnOnce() -> Option<String>,
-) -> Said {
-    let own = offer.text.clone();
-    let fallback = offer.fallback;
-    let spoken = super::spoken(app);
-    let prepared = {
-        let (app, text) = (app.clone(), own.clone());
-        // 换了模型目录时取扬声器要等旧的关掉（最多 10 秒）：不在异步线程里等
-        tauri::async_runtime::spawn_blocking(move || voice::speaker_and_request(&app, &text))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-            .map(|prepared| (prepared, spoken))
-    };
-    let ((speaker, request), spoken) = match prepared {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            return Said {
-                result: Err(Unspoken::Failed(error)),
-                text: own,
-                led: true,
-            }
-        }
-    };
-    let said = match runtime(app) {
-        Ok(runtime) => {
-            runtime
-                .say_unless(offer, speaker, request, spoken, withdraw)
-                .await
-        }
-        Err(error) => Said {
-            result: Err(Unspoken::Failed(error)),
-            text: own,
-            led: true,
-        },
-    };
-    if let Err(unspoken) = &said.result {
-        if fallback && said.led && unspoken.falls_back() {
-            kotone_core::log::log(&format!(
-                "assistant: 这句没能放出来，改用弹幕：{}",
-                unspoken.reason()
-            ));
-            let style = current_style(app);
-            if let Err(e) =
-                danmaku::deliver(app, &said.text, &style, &CancellationToken::default()).await
-            {
-                kotone_core::log::log(&format!("assistant: 弹幕也没能显示：{e}"));
-            }
-        }
-    }
-    said
-}
-
-/// 插件用她的声音在玩家的扬声器上说一句（`Host::say`，例如游戏语音说给队友的话玩家自己也听一遍）：和别人的话排同一个
-/// 队（她的话、唤醒应答排在前面），放的时候算她在出声。放完才返回；没放出来时原因交回给插件（该改弹幕的已经改了）。
-/// `caller` 是 `Caller::Plugin{id}`，来源照它记（[`source_of`]：“插件 · id”）。插件开没开由宿主查两次（ADR 061 第 3 期）：
-/// 发起时查一次；排着时插件可能被关掉，轮到开口前 `withdraw` 再查一次，关了就不念、不改弹幕、记日志。所以插件的话不和
-/// 别人的话合并成一句（[`plugin_offer`]）。
-pub async fn plugin_says(
-    app: &AppHandle,
-    caller: &kotone_core::catalog::Caller,
-    text: &str,
-    withdraw: impl FnOnce() -> Option<String>,
-) -> Result<(), String> {
-    let started = Instant::now();
-    let waited_for_her = super::busy(app);
-    let source = source_of(caller);
-    let said = say_aloud_unless(app, plugin_offer(caller, text), || {
-        let why = withdraw();
-        if let Some(why) = &why {
-            kotone_core::log::log(&format!("assistant: {source} 的话轮到时不念了（{why}）"));
-        }
-        why
-    })
-    .await;
-    if waited_for_her {
-        kotone_core::log::log(&format!(
-            "assistant: 插件的话排在别的话后面放（共 {} 毫秒）",
-            started.elapsed().as_millis()
-        ));
-    }
-    match said.result {
-        Ok(()) => Ok(()),
-        Err(Unspoken::Stopped) => Err("玩家让她停下了，这句没有放完".into()),
-        Err(Unspoken::Failed(error)) => Err(format!("没能在玩家这边放出来：{error}")),
-        Err(unspoken) => Err(unspoken.reason()),
-    }
-}
-
-/// 插件 `Host::say` 的那一句：别人的话、默认紧急度，不合并（轮到时要能单独撤回，[`plugin_says`]）。
-pub fn plugin_offer(caller: &kotone_core::catalog::Caller, text: &str) -> Offer {
-    Offer::others(caller.clone(), source_of(caller), text, DEFAULT_URGENCY).mergeable(false)
 }
 
 fn unspoken_text(unspoken: Unspoken) -> String {

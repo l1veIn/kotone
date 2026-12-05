@@ -124,11 +124,6 @@ async function enabled(manifest: PluginManifest): Promise<boolean> {
   return (await getSettings()).plugins?.[manifest.id]?.enabled ?? manifest.enabledByDefault;
 }
 
-/** 插件发给界面的事件（真的是 `kotone://plugin`）：预览里没有插件发（网易云的页面第 4 步 4b 起自己读状态）。 */
-export function subscribe(_plugin: string, _event: string, _callback: (payload: unknown) => void): () => void {
-  return () => {};
-}
-
 /** 设置变了（插件开关）：和桌面端一样，关掉放歌插件就停下。 */
 export async function settingsChanged(): Promise<void> {
   if (!(await enabled(musicManifest))) musicTurnedOff();

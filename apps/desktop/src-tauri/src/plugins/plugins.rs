@@ -1,16 +1,14 @@
-//! 插件的宿主（ADR 038）：插件注册、开关、交给插件的本体能力（[`DesktopHost`]），以及插件工具的三个出口——
+//! 插件的宿主（ADR 038）：插件、开关、调插件工具时交给它的那一份（[`PluginScope`]），以及插件工具的三个出口——
 //! 她的工具清单（[`offers`]）、工具服务 / MCP（[`service_specs`]）、插件自己的页面（`plugins_cmd.rs`）。
 //!
-//! - 一期都是内置插件：[`registry`] 是一张静态表，编译在一起；
+//! - 内置插件都走插件桥（`host::builtin`，包成旧 `Plugin`，[`builtins`]）；一期那张静态表 ADR 068 收尾（第 9c 期）删了；
 //! - 开关在设置 `plugins.<id>`（`enabled`、`sources.<开关>`），没写按插件清单的默认；
 //! - 插件关着时：不出现在她的工具清单、工具服务里，调用被拒；后台循环由插件自己看 [`Host::enabled`] 停下；
 //! - 工具只在插件里定义一次（名字、说明、参数、`visibility`、页面、要的数据开关）。
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::companion::assistant;
-use crate::foundation::{attention, computer, game_chat, model_catalog, ocr_engines, settings_cmd};
+use crate::foundation::{attention, computer, model_catalog, ocr_engines};
 use crate::plugins::gate;
 
 use kotone_core::catalog::Caller;
@@ -19,8 +17,6 @@ use kotone_plugin_api::{BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, To
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// 界面上插件的事件（`{plugin, event, payload}`）。
-pub const EVENT: &str = "kotone://plugin";
 /// 打开一个页面（`ui.open`）：`{uri, params, title, plugin?}`。插件的页面在右侧栏，设置页在设置窗口。
 pub const UI_OPEN_EVENT: &str = "kotone://ui-open";
 /// 本体的设置页（`ui://kotone/settings/<分页>`，和界面 `advanced/types.ts` 的分页一致）。
@@ -42,24 +38,10 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
     "plugins",
 ];
 
-/// 还在老插件表里的内置插件（按侧栏里的顺序）。第 4 步 8d-2b 最后一个（英雄联盟）也搬上了插件桥（`host::builtin`），表空了；
-/// 表本身和按老表办的那几条路 ADR 068 收尾时删。
-pub fn registry() -> &'static [Arc<dyn Plugin>] {
-    &[]
-}
-
-/// 内置插件：还在老表里的（[`registry`]）和走插件桥的（`host::builtin`，ADR 069 起一个个迁过来，包成老 `Plugin`）。她的工具
-/// 清单、工具服务、插件页、开关这些路两种一起看；按老插件的规矩办的那些（自带的自动化、热键、入口方法、页面调工具算谁）只看
-/// [`registry`]。
+/// 内置插件：走插件桥的（`host::builtin`，ADR 069 起一个个迁过来，包成旧 `Plugin`）。她的工具清单、工具服务、插件页、开关这些路
+/// 都看它。一期的静态表（老插件表）第 4 步 8d-2b 空了，ADR 068 收尾（第 9c 期）连同按它办的那几条路一起删了。
 pub fn builtins() -> impl Iterator<Item = &'static Arc<dyn Plugin>> {
-    registry()
-        .iter()
-        .chain(super::host::builtin::adapters().iter())
-}
-
-#[cfg(test)]
-fn find(id: &str) -> Option<&'static Arc<dyn Plugin>> {
-    registry().iter().find(|p| p.manifest().id == id)
+    super::host::builtin::adapters().iter()
 }
 
 /// 这个工具是哪个内置插件的（不管开没开）。工具服务只认这些（第三方的不转给外部 Agent）。
@@ -85,18 +67,13 @@ fn third_party_refusal(remote: bool, caller: &Caller) -> Option<&'static str> {
     (remote && matches!(caller, Caller::ExternalAgent { .. })).then_some(NOT_SHARED)
 }
 
-/// 交给这个插件的宿主：第三方插件拿更窄的那一份（`host::third_party::RemoteHost`）。**先看内置表**：内置插件
-/// 永远拿 `DesktopHost`（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `host::third_party`）。
+/// 交给这个插件的宿主：第三方插件拿更窄的那一份（`host::third_party::RemoteHost`）。**先看内置插件**：内置插件
+/// 永远拿 [`PluginScope`]（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `host::third_party`）。
 /// `scope` 是这一次调用的范围（[`gate::CallScope`]）。
-fn host_for(
-    app: &AppHandle,
-    plugin: &Arc<dyn Plugin>,
-    caller: &Caller,
-    scope: gate::CallScope,
-) -> Arc<dyn Host> {
+fn host_for(app: &AppHandle, plugin: &Arc<dyn Plugin>, scope: gate::CallScope) -> Arc<dyn Host> {
     let id = &plugin.manifest().id;
     if builtins().any(|p| Arc::ptr_eq(p, plugin)) || !super::host::third_party::is_remote(id) {
-        DesktopHost::for_call(app, plugin, caller, scope)
+        PluginScope::for_call(app, plugin, scope)
     } else {
         super::host::third_party::host(app, id)
     }
@@ -173,55 +150,47 @@ impl Drop for BelowNormalThread {
     }
 }
 
-/// 宿主交给插件的本体能力。每个插件一份。
-pub struct DesktopHost {
+/// 宿主交给包成旧 `Plugin` 的插件（走插件桥的内置插件，[`builtins`]）的那一份：开关、设置、后台任务，和标“玩家开的”（放不放行
+/// 问 [`gate::HostGate`]）。调插件工具时一次一份（[`PluginScope::for_call`]，带着这一次调用的范围），设置变了时是没有范围的那份
+/// （[`PluginScope::background`]）。
+///
+/// ADR 068 收尾（第 9c 期）以前这里是一个什么都给的老宿主（说一句、合成、发到游戏、截图识别、凭据、网页窗口、下载、游戏事件……）：
+/// 老插件表空了以后只剩包成旧 `Plugin` 的插件拿它，它们只用到上面这几样（别的都走插件桥的宿主服务，`plugins::host`），跟着
+/// 删了。调用方（以前记在这里给“发到游戏”认谁在发）也不用再记。
+pub struct PluginScope {
     app: AppHandle,
-    id: String,
     manifest: Manifest,
-    /// 这次是谁调了插件的工具（她、外部 Agent、玩家设下的热键和自动化）：插件经入口发到游戏时照谁的规矩、记成谁发的
-    /// （[`Host::send_to_game`]）。插件自己的后台、页面调的、入口回头调插件的发法时是 None：不能发。
-    speaker: Option<Caller>,
-    /// `say`、`synthesize` 放不放行（ADR 061 第 3 期，[`gate::HostGate`]）：插件自己的后台（启动时、
-    /// 设置变了、素材）那一份没有调用范围；调工具那一次的带着这一次的范围。
     gate: gate::HostGate,
 }
 
-impl DesktopHost {
-    /// 凭据库里的名字：`<插件 id>:<name>`（放歌是 `music:netease`，和搬进插件以前一样）。
-    fn secret_id(&self, name: &str) -> String {
-        format!("{}:{name}", self.id)
-    }
-
-    pub fn for_plugin(app: &AppHandle, plugin: &Arc<dyn Plugin>) -> Arc<dyn Host> {
+impl PluginScope {
+    /// 插件自己的后台那一份（设置变了）：没有调用范围，标不上“玩家开的”。
+    pub fn background(app: &AppHandle, plugin: &Arc<dyn Plugin>) -> Arc<dyn Host> {
         Arc::new(Self {
             app: app.clone(),
-            id: plugin.manifest().id.clone(),
             manifest: plugin.manifest().clone(),
-            speaker: None,
-            gate: gate::HostGate::background(plugin.manifest()),
+            gate: gate::HostGate::background(&plugin.manifest().id),
         })
     }
 
-    /// 调插件工具时的宿主：记下是谁调的（[`speaker_of`]）和这一次调用的范围。
+    /// 调插件工具那一次的那一份。
     fn for_call(
         app: &AppHandle,
         plugin: &Arc<dyn Plugin>,
-        caller: &Caller,
         scope: gate::CallScope,
     ) -> Arc<dyn Host> {
         Arc::new(Self {
             app: app.clone(),
-            id: plugin.manifest().id.clone(),
             manifest: plugin.manifest().clone(),
-            speaker: speaker_of(caller),
-            gate: gate::HostGate::for_call(plugin.manifest(), scope),
+            gate: gate::HostGate::for_call(&plugin.manifest().id, scope),
         })
     }
 }
 
 /// 老插件 api 报的一件游戏专用的事（`<插件>.<名字>`，清单里登记过的）成为总线上的事件：在这个游戏里、来源是报它的插件
-/// （ADR 057）。以前经游戏中心（`game_library::games`，ADR 069 第 4 期删了）补上“这一局”的编号；游戏库不再合成阶段和局，
-/// 事件不带局（`match`），一局里的事由报它的插件自己说清楚。
+/// （ADR 057），不带局（`match`）。ADR 068 收尾（第 9c 期）删了老宿主报事件的那一路（走插件桥的插件经桥的 `emit` 报），这里只剩
+/// 测试拿它照同样的样子造事件。
+#[cfg(test)]
 pub(crate) fn game_event_of(
     plugin: &str,
     game: &str,
@@ -237,21 +206,9 @@ pub(crate) fn game_event_of(
         .with_data(data)
 }
 
-/// 谁调了插件的工具 → 插件经入口发话时算谁在发（入口按它判前台规矩、记占用者）。页面调的不算：玩家点页面时
-/// Kotone 在前台，插件不该借页面往游戏里发话。
-fn speaker_of(caller: &Caller) -> Option<Caller> {
-    match caller {
-        // 插件的页面调的（玩家在点页面）、插件自己：不能发
-        Caller::Plugin { .. } => None,
-        // 她、外部 Agent、玩家设下的（自己加的、插件预设的热键，自动化程序里的 tool()）：照“替玩家发言”的规矩
-        // （前台要是游戏），和热键调 game_chat.send 一样
-        other => Some(other.clone()),
-    }
-}
-
-impl Host for DesktopHost {
+impl Host for PluginScope {
     fn plugin(&self) -> &str {
-        &self.id
+        &self.manifest.id
     }
 
     fn enabled(&self) -> bool {
@@ -265,177 +222,15 @@ impl Host for DesktopHost {
     fn settings(&self) -> Value {
         settings(&self.app)
             .plugins
-            .get(&self.id)
+            .get(&self.manifest.id)
             .map(|p| Value::Object(p.settings.clone()))
             .unwrap_or_else(|| json!({}))
-    }
-
-    fn data_dir(&self) -> PathBuf {
-        kotone_core::settings::kotone_dir()
-            .join("plugins")
-            .join(&self.id)
     }
 
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         tauri::async_runtime::spawn(task);
     }
 
-    // 找进程、读命令行（以前只有英雄联盟用）：第 4 步 8d-2b 英雄联盟走插件桥、自己找（`kotone_plugin_lol::system`），这里不再实现
-    // （老契约里是默认没有）
-
-    fn game_event(
-        &self,
-        game: &str,
-        kind: &str,
-        source: &str,
-        data: Map<String, Value>,
-        game_time: Option<f64>,
-    ) {
-        // 只收清单 `[[events]]` 里登记过的（事件目录只有一种登记方式；插件的测试查它报的都登记了）
-        if !self.manifest.declares_event(kind) {
-            kotone_core::log::log(&format!(
-                "插件 {} 报了没登记的游戏事件 {kind}，没收",
-                self.id
-            ));
-            return;
-        }
-        let _ = source; // 来源按报它的插件记（ADR 057）
-        let event = game_event_of(
-            &self.id,
-            game,
-            kind,
-            data,
-            game_time,
-            kotone_ai::agent::now_ms(),
-        );
-        if let Err(e) = kotone_core::bus::publish(event) {
-            kotone_core::log::log(&format!("插件 {} 的游戏事件 {kind} 没发出去：{e}", self.id));
-        }
-    }
-
-    /// 现在在玩的游戏：游戏库的状态（`kotone_core::known_games::current`：在前台的认得的游戏，没有就是最早开的那个，1c 定的）。
-    /// 游戏库不再合成局，`match_id` 总是空的（ADR 069 第 4 期）。
-    fn playing_game(&self) -> Option<kotone_plugin_api::Playing> {
-        kotone_core::known_games::current().map(|game| kotone_plugin_api::Playing {
-            game,
-            match_id: String::new(),
-        })
-    }
-
-    fn app_version(&self) -> String {
-        self.app.package_info().version.to_string()
-    }
-
-    fn screen_text(
-        &self,
-        process: &str,
-        region: [f64; 4],
-        local_only: bool,
-    ) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
-        screen_text_task(&self.app, &self.id, process, region, local_only)
-    }
-
-    /// 本地文字识别能不能用（ADR 043 D7：海斗三选一固定用本地识别，`ocr_engines::local_status`）。
-    fn local_ocr(&self) -> kotone_plugin_api::LocalOcr {
-        ocr_engines::local_status(&self.app)
-    }
-
-    /// 下载推荐的本地文字识别模型（[`download_local_ocr_task`]）。
-    fn download_local_ocr(&self) -> BoxFuture<'static, Result<(), String>> {
-        download_local_ocr_task(&self.app, &self.id)
-    }
-
-    fn emit(&self, event: &str, payload: Value) {
-        let _ = self.app.emit(
-            EVENT,
-            json!({"plugin": self.id, "event": event, "payload": payload}),
-        );
-    }
-
-    /// 发到游戏（ADR 041 第 3 期）：只给内置插件、插件开着、有人在调它的工具（[`DesktopHost::speaker`]）时；
-    /// 交给和 `game_chat.send` 同一个入口（[`crate::foundation::game_chat::send_to_game_chat`]：前台、频道、锁、修饰键
-    /// 都在那里），“停下”能停掉还没发完的几行。
-    fn send_to_game(
-        &self,
-        text: &str,
-        channel: Option<&str>,
-    ) -> BoxFuture<'static, Result<Value, String>> {
-        let refusal = if !registry().iter().any(|p| p.manifest().id == self.id) {
-            Some("发到游戏只给内置插件".to_string())
-        } else if !enabled(&settings(&self.app), &self.manifest) {
-            Some(format!(
-                "「{}」插件关着（在左侧栏的「插件」里可以打开）",
-                self.manifest.name
-            ))
-        } else if self.speaker.is_none() {
-            Some("插件只能在她、外部 Agent 或热键调它的工具时发到游戏".to_string())
-        } else {
-            None
-        };
-        let app = self.app.clone();
-        let session = format!("plugin:{}", self.id);
-        let arguments = json!({"text": text, "channel": channel, "send": true});
-        let speaker = self.speaker.clone();
-        Box::pin(async move {
-            if let Some(refusal) = refusal {
-                return Err(refusal);
-            }
-            let speaker = speaker.ok_or("没有发话的人")?;
-            let request = kotone_agent::body::chat_request(&arguments, true, speaker)?;
-            game_chat::send_to_game_chat(&app, &session, request).await
-        })
-    }
-
-    fn update_settings(&self, patch: Value) -> Result<(), String> {
-        // 和玩家在界面上保存一样走一遍（通知各窗口、插件的 settings_changed）
-        let id = self.id.as_str();
-        settings_cmd::update_settings_from_backend(
-            &self.app,
-            json!({"plugins": {id: {"settings": patch}}}),
-        )
-        .map(|_| ())
-    }
-
-    fn can_synthesize(&self) -> bool {
-        let assistant = settings(&self.app).assistant;
-        crate::foundation::output::voice::effective_engine(&self.app, &assistant)
-            != kotone_core::assistant::TtsEngine::System
-    }
-
-    /// 用她的声音合成 PCM：只在入口回调里（ADR 061 第 3 期，[`gate::HostGate::synthesize`]）。
-    fn synthesize(&self, text: &str) -> BoxFuture<'static, Result<(Vec<f32>, u32), String>> {
-        if let Err(refusal) = self.gate.synthesize() {
-            return Box::pin(async move { Err(refusal) });
-        }
-        // 谁调了这个工具就是谁要说的（她、外部 Agent、自动化）；插件自己（页面、后台）调的算插件
-        let by = self
-            .speaker
-            .clone()
-            .unwrap_or_else(|| Caller::plugin(&self.id));
-        synthesize_pcm(&self.app, text, Some(by))
-    }
-
-    /// 说一句（地基的 `say`，调用方 `Caller::Plugin{id}`；ADR 058 第 2 期以前叫 `Host::speak`）：插件关着就拒绝
-    /// （ADR 061 第 3 期，[`gate::HostGate::say`]：发起时查一次，排着时插件被关掉的轮到开口前再查一次、不念）；放行的排
-    /// 地基唯一的说话队列（ADR 061 第 1 期），来源记这个插件。
-    fn say(&self, text: &str) -> BoxFuture<'static, Result<(), String>> {
-        if let Err(refusal) = self.gate.say(&settings(&self.app)) {
-            return Box::pin(async move { Err(refusal) });
-        }
-        let app = self.app.clone();
-        let caller = Caller::plugin(&self.id);
-        let text = text.to_string();
-        let gate = self.gate.clone();
-        Box::pin(async move {
-            let still = app.clone();
-            crate::foundation::output::deliver::plugin_says(&app, &caller, &text, move || {
-                gate.say(&settings(&still)).err()
-            })
-            .await
-        })
-    }
-
-    /// 标“玩家开的”（ADR 062 第 2 期，[`gate::HostGate::mark_player_started`]）。
     fn mark_player_started(&self, key: &str) -> Result<(), String> {
         self.gate.mark_player_started(
             gate::player_started(),
@@ -448,63 +243,9 @@ impl Host for DesktopHost {
     fn clear_player_started(&self, key: &str) {
         self.gate.clear_player_started(gate::player_started(), key);
     }
-
-    fn she_is_audible(&self) -> bool {
-        assistant::she_is_audible(&self.app)
-    }
-
-    fn secret(&self, name: &str) -> Option<String> {
-        use kotone_core::connection::SecretStore;
-        kotone_ai::secrets::KeyringSecretStore
-            .get(&self.secret_id(name))
-            .ok()
-            .flatten()
-    }
-
-    fn set_secret(&self, name: &str, value: &str) -> Result<(), String> {
-        use kotone_core::connection::SecretStore;
-        kotone_ai::secrets::KeyringSecretStore
-            .set(&self.secret_id(name), value)
-            .map_err(|e| e.to_string())
-    }
-
-    fn delete_secret(&self, name: &str) {
-        use kotone_core::connection::SecretStore;
-        let _ = kotone_ai::secrets::KeyringSecretStore.delete(&self.secret_id(name));
-    }
-
-    /// 谁都能让插件开它（玩家在插件页上点的，也可能是外部 Agent 经工具服务调了页面的工具）：玩家正看着 Kotone 时
-    /// 拿到前面；不然（玩家在游戏或别的程序里）放在后面、闪任务栏，不抢前台（[`open_web_window`]）。
-    fn open_web_window(&self, url: &str, title: &str) -> Result<(), String> {
-        open_web_window(&self.app, &self.id, url, title)
-    }
-
-    fn web_window_open(&self) -> bool {
-        web_window_is_open(&self.app, &self.id)
-    }
-
-    fn web_window_cookies(
-        &self,
-        url: &str,
-    ) -> BoxFuture<'static, Result<Vec<(String, String)>, String>> {
-        web_window_cookies(&self.app, &self.id, url)
-    }
-
-    fn close_web_window(&self) {
-        close_web_window(&self.app, &self.id)
-    }
-
-    fn download(
-        &self,
-        url: &str,
-        dest: PathBuf,
-        sha256: Option<&str>,
-    ) -> BoxFuture<'static, Result<(), String>> {
-        download_file(url, dest, sha256)
-    }
 }
 
-// ---------- 宿主服务的实现：老宿主（DesktopHost）和插件桥的新宿主（`plugins::host`）共用 ----------
+// ---------- 宿主服务的实现：插件桥的宿主（`plugins::host`）用 ----------
 
 /// 下载推荐的本地文字识别模型：和「设置 → 模型 → 文字识别」的下载同一套（`model_catalog::download`：同一时间只下
 /// 一个、逐文件校验、进度照常发 `kotone://download`），**不改**全局的文字识别选择。已经有能用的就什么都不做。老宿主的
@@ -662,94 +403,42 @@ pub(crate) fn close_web_window(app: &AppHandle, id: &str) {
     }
 }
 
-/// 下载一个文件到 `dest`（给了 SHA-256 就校验），和模型下载共用“同一时间只下一个”的限制。
-pub(crate) fn download_file(
-    url: &str,
-    dest: PathBuf,
-    sha256: Option<&str>,
-) -> BoxFuture<'static, Result<(), String>> {
-    let url = url.to_string();
-    let sha256 = sha256.map(str::to_string);
-    Box::pin(async move {
-        tauri::async_runtime::spawn_blocking(move || {
-            let _guard = kotone_stt::download::begin_download()?;
-            kotone_stt::download::download_file(&url, &dest, sha256.as_deref(), &|_, _| {})
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    })
-}
-
 /// 设置保存了（运行时状态推送点，设置保存的最后一步也经过这里）：告诉每个插件，跟着设置启停的东西自己对一下。
 pub fn settings_changed(app: &AppHandle) {
     for plugin in builtins() {
-        plugin.settings_changed(DesktopHost::for_plugin(app, plugin));
+        plugin.settings_changed(PluginScope::background(app, plugin));
     }
     super::host::third_party::settings_changed(app);
 }
 
-/// 玩家让她停下：每个插件停掉正在替她做的事（例如游戏语音里还没说完的话）。标着“玩家开的”的插件（音乐在放）不调它的
-/// `stop` 钩子（ADR 062 第 2 期；插件桥做好以后按件取消）。
-pub fn stop_all() {
-    stop_all_in(registry(), gate::player_started());
-}
-
-/// “停下”的第 5 件（ADR 062 第 3 期）：插件方法跟着停——正在执行的入口回调全部取消（[`gate::entry_calls`]），插件的 `stop`
-/// 钩子都调一遍（标着“玩家开的”的不调，[`stop_all`]）。返回取消了几个入口回调。
+/// “停下”的第 5 件（ADR 062 第 3 期）：插件方法跟着停——正在执行的入口回调全部取消（[`gate::entry_calls`]，和插件桥的宿主管的
+/// 那些），给每个在跑、没标“玩家开的”插件发“停下”通知（插件桥的宿主，`PluginHost::stop_methods`）。返回取消了几个入口回调。
 ///
-/// 这是插件桥（ADR 065）要接的地方，现在只有内置插件：
-/// - 取消入口回调：内置插件的入口回调是进程里的 future，取消就是丢掉它（这一次调用的范围随之失效，`synthesize` 再调被拒）；
-///   桥做好以后，桥给插件进程发 MCP 的取消通知（`notifications/cancelled`，带那次请求的 id），由 [`gate::EntryCalls`]
-///   登记的同一份名单驱动。
-/// - `stop` 钩子：内置插件是 `Plugin::stop`（现在只有游戏语音实现了：掐掉还没念完的话）；桥做好以后对每个接了桥的插件调
-///   它在桥上声明的 stop 钩子，第三方插件（`host::third_party`）的在新宿主里（`host::stop_methods` 通知它们）。
+/// ADR 068 收尾（第 9c 期）以前还给老插件表里的插件调 `Plugin::stop` 钩子（标着“玩家开的”的不调）；表空了，那一半删了，“玩家开的”
+/// 不发通知照旧（`DesktopServices::player_started` 读同一份标记）。
 pub fn stop_plugin_methods() -> usize {
-    // 插件桥的新宿主管的插件（ADR 065）：取消正在进行的入口回调（算进返回的个数），给每个在跑、没标“玩家开的”插件发“停下”通知
-    let bridged = super::host::stop_methods("玩家让她停下");
-    bridged + stop_plugin_methods_in(gate::entry_calls(), registry(), gate::player_started())
+    stop_plugin_methods_in(gate::entry_calls(), super::host::host(), STOP_REASON)
 }
 
-/// [`stop_plugin_methods`]：`entry_calls` 里正在执行的入口回调全部取消，`plugins` 里没标着“玩家开的”的调一遍 `stop` 钩子。
-/// 返回取消了几个入口回调。
+/// 发给插件的“停下”的原因。
+pub(crate) const STOP_REASON: &str = "玩家让她停下";
+
+/// [`stop_plugin_methods`]：`entry_calls` 里正在执行的入口回调全部取消，`host`（插件桥的宿主，还没起来是 None）取消它的入口回调、
+/// 给没标“玩家开的”的插件发“停下”。返回取消了几个入口回调。
 pub(crate) fn stop_plugin_methods_in(
     entry_calls: &gate::EntryCalls,
-    plugins: &[Arc<dyn Plugin>],
-    marks: &kotone_core::stop::PlayerStarted,
+    host: Option<&kotone_plugin::host::PluginHost>,
+    reason: &str,
 ) -> usize {
-    let cancelled = entry_calls.cancel_all();
-    stop_all_in(plugins, marks);
-    cancelled
+    let bridged = host.map_or(0, |h| h.stop_methods(reason).callbacks);
+    bridged + entry_calls.cancel_all()
 }
 
-/// [`stop_all`]：`plugins` 里没标着“玩家开的”的，调一遍 `stop` 钩子。返回调了几个。
-pub(crate) fn stop_all_in(
-    plugins: &[Arc<dyn Plugin>],
-    marks: &kotone_core::stop::PlayerStarted,
-) -> usize {
-    let mut stopped = 0;
-    for plugin in plugins {
-        if marks.any(&plugin.manifest().id) {
-            continue;
-        }
-        plugin.stop();
-        stopped += 1;
-    }
-    stopped
-}
-
-/// 启动时：每个插件开它的后台循环（循环里自己看开关）。
-pub fn init(app: &AppHandle) {
+/// 启动时：找游戏的代码先交给还在用它的旧路。（以前还在这里给老插件表里的插件开后台循环，表空了，ADR 068 收尾删了；走插件桥的
+/// 插件由插件桥的宿主起，`plugins::host`。）
+pub fn init() {
     // 找游戏的代码在游戏库插件里（ADR 069 第 1 期）：先交给还在用它的旧路（控制台通道、CS2 插件找游戏目录）
     super::game_library::link_game_finders();
-    for plugin in registry() {
-        if let Err(error) = plugin.manifest().check_tools(&plugin.tools()) {
-            kotone_core::log::log(&format!(
-                "插件 {} 的工具不对：{error}",
-                plugin.manifest().id
-            ));
-        }
-        plugin.clone().start(DesktopHost::for_plugin(app, plugin));
-    }
     // 第三方插件（MCP 方案第 2 期）在插件桥的新宿主起来以后登记（ADR 065 第 5 期，`host::third_party::init`）
 }
 
@@ -799,7 +488,8 @@ fn offers_among<'a>(
             Offer {
                 plugin: m.id.clone(),
                 name: m.name.clone(),
-                text: m.agent.clone(),
+                // 能力概览里的一句：“名字：说明”（ADR 068 收尾以前是合成的老清单里 `[agent] overview`，写的就是这个）
+                overview: format!("{}：{}", m.name, m.description),
                 tools: p
                     .tools()
                     .into_iter()
@@ -960,34 +650,24 @@ pub async fn call_from_page(
 /// [`call_from_page`] 调之前的那一半（不用 `AppHandle`）：哪个插件的工具、页面调它算谁（[`page_caller`]），不让调的给错误。
 fn page_call(page_plugin: &str, tool: &str) -> Result<(Arc<dyn Plugin>, Caller), String> {
     let (plugin, spec) = tool_of(tool)?;
-    let builtin = registry().iter().any(|p| Arc::ptr_eq(p, &plugin));
-    let caller = page_caller(page_plugin, &plugin.manifest().id, builtin, &spec)?;
+    let caller = page_caller(page_plugin, &plugin.manifest().id, &spec)?;
     Ok((plugin, caller))
 }
 
 /// 页面调这个工具算谁调的（ADR 066“页面拿到的宿主信息”）：
 ///
 /// - 只能调**同一个插件**的、`visible_to` 里有“页面”（`Visibility::App`）的工具，别的一律拒绝；
-/// - 走插件桥的插件（第三方，以后迁过来的内置插件）：记为玩家（`Caller::Player`：玩家在页面上点的），替掉 `Host::player_says`；
-/// - 还没迁到插件桥的内置插件（`registry()` 里的，ADR 068 一个个迁）：照旧记为插件自己（`Caller::Plugin`）——它们的
-///   `player_says`、“玩家开的”、不许借页面往游戏里发话都按这个认（[`gate`]、[`speaker_of`]），迁的时候一起换。
-fn page_caller(
-    page_plugin: &str,
-    owner: &str,
-    builtin: bool,
-    spec: &ToolSpec,
-) -> Result<Caller, String> {
+/// - 记为玩家（`Caller::Player`：玩家在页面上点的），替掉 `Host::player_says`；“玩家开的”照样只认玩家刚点过的那一次
+///   （`run_call` 给这一次的范围补上“是页面”，[`gate::CallScope::page_call`]）。以前还没迁到插件桥的内置插件（老插件表里的）
+///   照旧记为插件自己（`Caller::Plugin`），老表 ADR 068 收尾删了，那一支跟着删。
+fn page_caller(page_plugin: &str, owner: &str, spec: &ToolSpec) -> Result<Caller, String> {
     if page_plugin != owner {
         return Err(format!("{page_plugin} 的页面不能调 {}", spec.name));
     }
     if !spec.for_app() {
         return Err(format!("{} 不给页面用", spec.name));
     }
-    Ok(if builtin {
-        Caller::plugin(page_plugin)
-    } else {
-        Caller::Player
-    })
+    Ok(Caller::Player)
 }
 
 /// 检查过调用方以后真的调：插件关着只回一句“关着”；入口回调能被“停下”取消。`page`：这个插件自己的页面调的（[`call_from_page`]）。
@@ -1008,12 +688,12 @@ async fn run_call(
         })));
     }
     // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
-    let (scope, _end) = gate::CallScope::open(&manifest.id, tool, &caller);
+    let (scope, _end) = gate::CallScope::open(&manifest.id, &caller);
     let scope = scope.players_turn(&caller, players_words).page_call(page);
     let entry = gate::entry_of(&manifest.id, tool).is_some();
-    let call = plugin.call(host_for(app, plugin, &caller, scope), tool, arguments);
+    let call = plugin.call(host_for(app, plugin, scope), tool, arguments);
     if entry {
-        // 入口回调（例如老插件表里登记的 game_voice.say 的方法）：“停下”能取消它（ADR 062 第 5 件）
+        // 入口回调（方法登记里登记过的入口方法）：“停下”能取消它（ADR 062 第 5 件）
         gate::entry_calls().run(call).await
     } else {
         call.await
@@ -1265,7 +945,7 @@ pub fn list(app: &AppHandle) -> Value {
 mod tests {
     use super::*;
 
-    /// ADR 057“怎么验收”：一局里英雄联盟插件报的“买了装备”（宿主 `DesktopHost::game_event` → [`game_event_of`]）发到总线上，
+    /// ADR 057“怎么验收”：一局里英雄联盟插件报的“买了装备”（照宿主收事件的样子，[`game_event_of`]）发到总线上，
     /// 外部 Agent 的 `event.read {"types": ["lol.*"]}` 读得到（工具服务挂在同一条总线上，对外事件流是它上面的筛子）。事件名从
     /// 合并后的事件目录里找（本体的代码里不写插件登记的事件名，kotone-core 的 tests/event_boundaries.rs）。以前经游戏中心
     /// （`games::push`，ADR 069 第 4 期删了）：事件不再带“这一局”（`match`），游戏中心合成的 `game.*` 也没有了。
@@ -1502,17 +1182,12 @@ mod tests {
         }
     }
 
-    /// 插件经入口发话（ADR 041 第 3 期）照调它的人的规矩：她、外部 Agent、玩家设下的（热键、自动化）；页面调的不能发。
+    /// 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到（8d-2b 起走插件桥：照 0.2 清单的 `visible_to` 合成）。第 9c 期
+    /// 以前这里还查老宿主“插件经入口发话照调它的人的规矩”（`speaker_of`：她、外部 Agent、热键算自己发，页面调的不能发）：老宿主的
+    /// 发到游戏（`Host::send_to_game`）ADR 068 收尾删了，英雄联盟经插件桥的 `game_chat.send` 发（桥只在副作用标了 `input` 的工具
+    /// 调用里放行），那一半跟着删。
     #[test]
-    fn plugins_speak_for_whoever_called_their_tool() {
-        assert_eq!(speaker_of(&Caller::companion()), Some(Caller::companion()));
-        assert_eq!(
-            speaker_of(&Caller::tool_service()),
-            Some(Caller::tool_service())
-        );
-        assert_eq!(speaker_of(&Caller::hotkey()), Some(Caller::hotkey()));
-        assert_eq!(speaker_of(&Caller::plugin("lol")), None);
-        // 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到（8d-2b 起走插件桥：照 0.2 清单的 `visible_to` 合成）
+    fn the_lol_shout_is_for_her_not_the_page() {
         let shout = builtins()
             .find(|p| p.manifest().id == "lol")
             .and_then(|p| p.tools().into_iter().find(|t| t.name == "lol.shout"))
@@ -1524,7 +1199,6 @@ mod tests {
     /// `voice_chat.*` 不再归谁（以前这个测试断言工具名照旧是 `voice_chat.*`，工具改名是这一期要做的）。
     #[test]
     fn game_voice_is_a_bridge_plugin_with_its_own_tool_names() {
-        assert!(find("game-voice").is_none(), "老插件表里没有了");
         assert_eq!(
             crate::plugins::host::builtin::enabled_by_default("game-voice"),
             Some(false)
@@ -1549,7 +1223,6 @@ mod tests {
     /// 工具清单里（主会话也拿），也照样在工具服务里给外部 Agent（不属于哪个插件，只有一份）。
     #[test]
     fn game_chat_send_stays_without_voice_input() {
-        assert!(find("voice-input").is_none(), "语音输入插件删了");
         assert!(owner("game_chat.send").is_none());
         let s = kotone_core::settings::Settings::default();
         // 工具服务列的：能力目录里给外部 Agent 的（ADR 058），再加开着的插件的
@@ -1591,35 +1264,43 @@ mod tests {
 
     /// 每个插件她的设置说明（`plugins.*`）里都写着（她照说明替玩家改，改了清单忘了改说明她就不知道）。插件只依赖插件契约，
     /// 所以在宿主这里对所有插件一起查。第 9b 期（ADR 068 收尾删推送）：推送开关（`pushes.<id> <名字>`）那一半跟着推送删了。
+    ///
+    /// 第 9c 期：以前只查老插件表里的插件（第 4 步 8d-2b 起表空了，这条什么都没查）；老表删了，改查所有内置插件（走插件桥的）。
+    /// 说明里现在没写的两个（[`NOT_IN_HER_SETTINGS_GUIDE_YET`]）是查出来的旧缺口：这一期不改她看的说明（待玩家定），先列在这里，
+    /// 也查它们确实还没写（写上了就从这里删掉）。
     #[test]
     fn every_plugin_is_in_her_settings_guide() {
+        /// 她的设置说明里还没写的内置插件（第 9c 期查出来的，待玩家定）。
+        const NOT_IN_HER_SETTINGS_GUIDE_YET: &[&str] = &["game-library", "voice-input"];
         let guide = kotone_core::config::foundation::FIELDS
             .iter()
             .find(|f| f.path == "plugins.*")
             .expect("设置说明里要有 plugins.*")
             .description;
-        for p in registry() {
+        for p in builtins() {
             let m = p.manifest();
-            assert!(
-                guide.contains(&format!("{}（{}", m.id, m.name)),
-                "设置说明里没有插件 {}",
-                m.id
-            );
+            let written = guide.contains(&format!("{}（{}", m.id, m.name));
+            if NOT_IN_HER_SETTINGS_GUIDE_YET.contains(&m.id.as_str()) {
+                assert!(
+                    !written,
+                    "{} 写上了：从 NOT_IN_HER_SETTINGS_GUIDE_YET 里删掉",
+                    m.id
+                );
+                continue;
+            }
+            assert!(written, "设置说明里没有插件 {}", m.id);
         }
     }
 
-    /// 第 4 步 8d-2b：老表空了（英雄联盟搬上插件桥），查的是所有内置插件（老表的和走插件桥的，[`builtins`]）。
+    /// 第 4 步 8d-2b：老表空了（英雄联盟搬上插件桥），查的是所有内置插件（走插件桥的，[`builtins`]）。第 9c 期删了老表：以前对
+    /// 老表里的插件还跑老清单的工具检查（`Manifest::check_tools`；走插件桥的合成的老清单不列页面，不跑），那一支跟着删。
     #[test]
-    fn registry_manifests_and_tools_are_valid() {
+    fn builtin_manifests_and_tools_are_valid() {
         let mut ids = std::collections::HashSet::new();
         let mut tools = std::collections::HashSet::new();
         for p in builtins() {
             let m = p.manifest();
             assert!(ids.insert(m.id.clone()), "插件 {} 重名", m.id);
-            // 老清单的工具检查只对老表里的（走插件桥的：合成的老清单不列页面，工具的结果卡片照 0.2 清单，由插件桥那一套查）
-            if registry().iter().any(|old| Arc::ptr_eq(old, p)) {
-                m.check_tools(&p.tools()).unwrap();
-            }
             for t in p.tools() {
                 assert!(tools.insert(t.name.clone()), "工具 {} 重名", t.name);
                 // 插件的工具不能和本体的工具重名（工具服务、她的清单都按名字找）：能力目录里的全部（ADR 058：
@@ -1631,7 +1312,6 @@ mod tests {
                 );
             }
         }
-        assert!(find("lol").is_none(), "8d-2b 起英雄联盟不在老表里");
         assert_eq!(
             owner("lol.scout").map(|p| p.manifest().id.as_str()),
             Some("lol")
@@ -1646,7 +1326,7 @@ mod tests {
     }
 
     /// MCP 方案第七节第 2 条：第三方插件的工具不进工具服务（外部 Agent、`kotone.exe mcp` 看不到、调不了），
-    /// 她和它自己的页面能调；它的 App 资源也不进 `resources/list`。
+    /// 她和它自己的页面能调。
     #[test]
     fn third_party_tools_stay_inside_kotone() {
         let id = "zz-remote-test";
@@ -1690,9 +1370,8 @@ mod tests {
         );
         assert!(third_party_refusal(true, &Caller::plugin(id)).is_none());
         assert!(third_party_refusal(false, &Caller::tool_service()).is_none());
-        assert!(crate::plugins::host::apps::list(&s)
-            .iter()
-            .all(|r| !r["uri"].as_str().unwrap_or("").contains(id)));
+        // （以前还查它的 App 不进旧的 `resources/list`；那份列表只列老插件表里插件的 App，ADR 068 收尾跟着老表删了：工具服务的
+        // `resources/list` 一直是空的，`exits::tool_service`）
         crate::plugins::host::third_party::remove_for_test(id);
     }
 
@@ -1816,28 +1495,16 @@ visible_to = ["page"]
         // 页面：只有给页面的那个
         let tools = plugins[0].tools();
         let page = |name: &str| tools.iter().find(|t| t.name == name).unwrap().clone();
-        assert!(page_caller(
-            "fake-builtin",
-            "fake-builtin",
-            false,
-            &page("fake-builtin.page")
-        )
-        .is_ok());
-        assert!(page_caller(
-            "fake-builtin",
-            "fake-builtin",
-            false,
-            &page("fake-builtin.auto")
-        )
-        .is_err());
+        assert!(page_caller("fake-builtin", "fake-builtin", &page("fake-builtin.page")).is_ok());
+        assert!(page_caller("fake-builtin", "fake-builtin", &page("fake-builtin.auto")).is_err());
         // 不是走插件桥的内置插件的工具不归这里管
         assert_eq!(refused(&her, "music.play"), None);
     }
 
     /// ADR 066 第 1 期：页面（MCP App 的 `tools/call`）只能调同一个插件、`visible_to` 里有“页面”的工具，调了记为玩家。
     /// 拿 `hello`（0.2 清单，照第三方从 mcp.json 进来的样子接桥）：`hello.greet` 给页面；`hello.quit` 只给自动化、
-    /// `hello.send_chat` 谁都不给（只给入口方法），页面调都被拒；别的插件的页面不能调它的工具。还没迁到插件桥的内置插件
-    /// 照旧记为插件自己（ADR 068 迁的时候换）。
+    /// `hello.send_chat` 谁都不给（只给入口方法），页面调都被拒；别的插件的页面不能调它的工具。（以前还没迁到插件桥的内置插件
+    /// 照旧记为插件自己，老插件表 ADR 068 收尾删了。）
     #[test]
     fn a_page_calls_only_its_own_page_tools_and_counts_as_the_player() {
         let id = "hello";
@@ -1874,7 +1541,7 @@ visible_to = ["page"]
         ));
         crate::plugins::host::third_party::remove_for_test(id);
 
-        // 内置插件的页面：老宿主里的照旧是插件自己；第 4 步 8d-2b 英雄联盟搬上插件桥（老表空了），它的页面调工具和别的走插件桥的
+        // 内置插件的页面：第 4 步 8d-2b 英雄联盟搬上插件桥（老表空了，ADR 068 收尾删了），它的页面调工具和别的走插件桥的
         // 一样记为玩家（ADR 066，“迁的时候一起换”，[`page_caller`]）；别的插件的页面、不给页面的照样拒
         let lol_page_tool = builtins()
             .find(|p| p.manifest().id == "lol")
@@ -2144,6 +1811,60 @@ visible_to = ["page"]
                 "{tool}"
             );
         }
+    }
+
+    /// 她的系统提示里和插件有关的部分（能力概览里每个插件那一行“名字：说明”、主会话规矩后面插件的“工作方式”），照默认设置和
+    /// 内置插件全开、再加一个第三方插件各生成一遍。
+    fn prompt_with_plugins() -> String {
+        let mut out = String::new();
+        let mut all_on = kotone_core::settings::Settings::default();
+        for p in builtins() {
+            all_on
+                .plugins
+                .entry(p.manifest().id.clone())
+                .or_default()
+                .enabled = Some(true);
+        }
+        for settings in [kotone_core::settings::Settings::default(), all_on] {
+            let mut offers = offers_for(&settings);
+            offers.extend(super::super::host::third_party::offers(
+                &settings,
+                &[
+                    super::super::host::third_party::test_plugin("zz-prompt-9c", 2)
+                        as Arc<dyn Plugin>,
+                ],
+                Audience::Companion,
+            ));
+            let catalog = kotone_agent::catalog::Catalog::build(
+                crate::foundation::catalog::catalog(),
+                &[],
+                &offers,
+            );
+            let capabilities = kotone_agent::prompt::capability_overview(&catalog);
+            out.push_str(&kotone_agent::prompt::system_prompt(
+                &kotone_agent::prompt::PromptContext {
+                    automations: &[],
+                    workspace: None,
+                    capabilities: &capabilities,
+                },
+            ));
+            out.push_str("\n=====\n");
+        }
+        out
+    }
+
+    /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
+    /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
+    #[test]
+    fn her_prompt_is_unchanged_by_068_9c() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/prompt-before-068-9c.txt");
+        let now = prompt_with_plugins();
+        // 检出时可能是 CRLF（core.autocrlf）
+        let before = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert_eq!(now, before);
     }
 
     /// 第 4 步 8d-2b 起英雄联盟走插件桥：拿它在老表里的样子（[`builtins`]，照 0.2 清单合成），开关的规矩不变。
