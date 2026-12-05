@@ -295,7 +295,7 @@ impl ActDesk for FakeDesk {
         self.log
             .push(format!("stop her turn [lock: {}]", self.lock_now()));
     }
-    fn look_again(&self) -> Result<Value, String> {
+    fn look_again(&self, _stop: &Arc<AtomicBool>) -> Result<Value, String> {
         self.log
             .push(format!("look again [lock: {}]", self.lock_now()));
         Ok(json!({"observationId": "look-2"}))

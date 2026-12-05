@@ -682,8 +682,9 @@ pub(crate) trait ActDesk {
     fn finished(&self, flag: &Arc<AtomicBool>);
     /// 按 Esc = 停止整件事：停掉她这一轮。
     fn stop_turn(&self);
-    /// 做完以后等游戏重绘一下，再看一眼。
-    fn look_again(&self) -> Result<Value, String>;
+    /// 做完以后等游戏重绘一下，再看一眼。`stop` 是这一次操作的停止标记（调用被丢下、她这一轮被停时置位）：这一眼的识别
+    /// 还在地基的识别队里排着时跟着它出队（第三批复审）。
+    fn look_again(&self, stop: &Arc<AtomicBool>) -> Result<Value, String>;
 }
 
 /// 真的桌面。
@@ -735,10 +736,14 @@ impl ActDesk for AppDesk<'_> {
         let _ = crate::companion::agent::stop(self.0);
     }
 
-    fn look_again(&self) -> Result<Value, String> {
+    fn look_again(&self, stop: &Arc<AtomicBool>) -> Result<Value, String> {
         std::thread::sleep(SETTLE_BEFORE_LOOK);
-        // 做完以后看一眼：操作已经做完了，这一眼不单独取消（最多排一次识别）
-        look(self.0, None, &OcrCancel::new())
+        let stop = stop.clone();
+        look(
+            self.0,
+            None,
+            &OcrCancel::linked(move || stop.load(Ordering::SeqCst)),
+        )
     }
 }
 
@@ -841,7 +846,7 @@ pub(crate) fn act_on(
         return Ok(out);
     }
     if look_again {
-        match desk.look_again() {
+        match desk.look_again(&flag) {
             Ok(after) => out["look"] = after,
             Err(e) => out["look"] = json!({"error": e}),
         }

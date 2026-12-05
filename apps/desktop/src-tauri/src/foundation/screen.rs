@@ -8,8 +8,8 @@
 //!   截图的坐标和窗口一一对应（`docs/tool-service.md`）。
 //!
 //! **短窗帧复用**（收尾小修 11g，锚点第二层“听和看”的“OCR 统一调度”）：Kotone 自己的取景（[`view`]）经 [`FrameCache`]。
-//! 同一个前台窗口、客户区和所在显示器都没变、离上一次截不到 [`FRAME_REUSE`]，就不再截，直接给上一帧的副本（各自裁自己要的
-//! 那块）；窗口换了、尺寸或位置变了、不在前台了、超过时窗、Kotone 自己发了按键鼠标（[`input_sent`]）就重新截。
+//! 同一个前台窗口、窗口现在的客户区和取景和截到的那一帧自己的一样、离上一次截不到 [`FRAME_REUSE`]，就不再截，直接给上一帧的
+//! 副本（各自裁自己要的那块）；窗口换了、尺寸或位置变了、不在前台了、超过时窗、Kotone 自己发了按键鼠标（[`input_sent`]）就重新截。
 //! 同时来的几个只截一次（排在截屏那把锁后面，轮到时先看前一个刚截的）；截屏时不拿着放帧的那把锁，Kotone 发按键鼠标
 //! 只给锁外的代数加一，不会被正在进行的截屏挡住（第三批审查）。没人截的时候什么都不做：没有常驻线程、没有循环；一帧留着最多
 //! [`FRAME_REUSE`]，到点由一个一次性的小线程放掉（不留大图）。外部 Agent 的 `screen.capture`（[`ScreenCapturer`]）不经它。
@@ -78,10 +78,11 @@ impl FrameKey {
         })
     }
 
-    /// 截到的这一帧自己的几何。
-    fn of(identity: &WindowIdentity, capture: &ViewCapture) -> Self {
+    /// 截到的这一帧自己的几何；身份用比对时那一份（`now` 里 `inspect` 查到的，调用方传进来的可能缺进程启动时间，
+    /// 第三批复审）。
+    fn of(now: &FrameKey, capture: &ViewCapture) -> Self {
         Self {
-            identity: *identity,
+            identity: now.identity,
             client: capture.image.client_rect,
             view: capture.view,
         }
@@ -153,12 +154,12 @@ impl FrameCache {
         self.captures.fetch_add(1, Ordering::SeqCst);
         // 截的时候不拿 slot：发按键（invalidate）、放帧的小线程都不用等它
         let capture = self.source.capture(identity)?;
-        if key.is_some() {
+        if let Some(now) = key {
             let mut slot = self.slot.lock().unwrap();
             // 存帧前再比一次代数：截的过程中 Kotone 发了按键鼠标，这一帧不留
             if self.generation.load(Ordering::SeqCst) == generation {
                 slot.frame = Some(Frame {
-                    key: FrameKey::of(identity, &capture),
+                    key: FrameKey::of(&now, &capture),
                     at: Instant::now(),
                     generation,
                     capture: capture.clone(),

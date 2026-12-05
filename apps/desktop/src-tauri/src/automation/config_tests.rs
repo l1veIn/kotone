@@ -1521,6 +1521,37 @@ fn draft_of(a: &kotone_script::library::Automation) -> kotone_script::library::A
     }
 }
 
+/// 去掉注释行（`//` 开头的，含文档注释）：注释掉的代码不算数（第三批复审）。
+fn code_only(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 自动化程序里的 `ocr()`（`DesktopHost::ocr`，要 `AppHandle`，照源码锁住）跟着程序的停止：识别带的是接到程序
+/// `Cancel::token()` 上的 `OcrCancel::linked`，停下时排着的那一次出队（第三批审查；出队的行为见
+/// `foundation::ocr_queue` 的 `a_stopped_automation_leaves_the_queue`）。
+#[test]
+fn the_program_ocr_follows_the_program_stop() {
+    let program = code_only(include_str!("program.rs"));
+    let ocr = &program[program
+        .find("    fn ocr(&self, region: Region)")
+        .expect("找不到 DesktopHost::ocr")..];
+    let ocr = &ocr[..ocr.find("\n    }\n").expect("ocr 没收尾")];
+    let token = ocr
+        .find("let token = self.cancel.token();")
+        .expect("不拿程序的停止标记了");
+    let linked = ocr
+        .find("OcrCancel::linked(move || token.is_cancelled())")
+        .expect("识别不跟着程序的停止了");
+    let used = ocr
+        .find("ocr_image_with(&self.app, crop, &cancel)")
+        .expect("识别没带这个取消");
+    assert!(token < linked && linked < used, "{ocr}");
+}
+
 /// 11f 的真入口（第三批审查）：自带的自动化开关会变的每一处（「自动化」页改实例、存、删、确认工具、忘掉确认、卸插件、
 /// 自带的自动化刷新）存完都把全量开关交给插件（`switches_follow`）。这些入口要 `AppHandle`，测不了真的调用，照源码锁住。
 #[test]
@@ -1537,7 +1568,8 @@ fn every_real_entry_tells_plugins_their_switches() {
             .unwrap_or(rest.len());
         &rest[..end]
     }
-    let automation = include_str!("mod.rs");
+    let automation = code_only(include_str!("mod.rs"));
+    let automation = automation.as_str();
     for signature in [
         "\npub fn set_instance(",
         "\nfn store(",
@@ -1553,7 +1585,8 @@ fn every_real_entry_tells_plugins_their_switches() {
         );
     }
     assert!(
-        body(include_str!("bundled.rs"), "\npub fn refresh(").contains("switches_follow(app)"),
+        body(&code_only(include_str!("bundled.rs")), "\npub fn refresh(")
+            .contains("switches_follow(app)"),
         "bundled::refresh 不把开关交给插件了"
     );
 }

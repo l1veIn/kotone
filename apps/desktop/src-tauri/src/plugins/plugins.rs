@@ -343,8 +343,9 @@ pub(crate) fn download_local_ocr_task(
     })
 }
 
-/// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里用低于正常的优先级跑（照 aramhex：不用最低，
-/// 低配机器上会饿死）。在线识别的费用记给插件 `plugin`（ADR 067）。这一次调用被丢下（插件那边超时、断开）时取消：
+/// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里跑。截屏、裁图照正常优先级（截屏拿着地基帧缓存的
+/// 截屏锁，降了会挡住 Kotone 自己的截屏，第三批复审）；本地识别在地基的识别队里才降成低于正常（`OcrQueue::run`）。
+/// 在线识别的费用记给插件 `plugin`（ADR 067）。这一次调用被丢下（插件那边超时、断开）时取消：
 /// 还在地基的本地识别队里排着的当场出队，在跑的照引擎的取消（收尾小修 11g）。
 pub(crate) fn screen_text_task(
     app: &AppHandle,
@@ -360,7 +361,6 @@ pub(crate) fn screen_text_task(
         let cancel = kotone_core::ocr::OcrCancel::new();
         let _dropped = crate::foundation::ocr_queue::CancelOnDrop(cancel.clone());
         tauri::async_runtime::spawn_blocking(move || {
-            let _priority = crate::foundation::ocr_queue::BelowNormalThread::enter();
             kotone_core::usage::with_source(&by, || {
                 computer::screen_text(&app, &process, region, local_only, &cancel)
             })

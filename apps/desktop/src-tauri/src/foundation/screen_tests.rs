@@ -44,6 +44,8 @@ struct Fake {
     held: AtomicBool,
     /// 正在截。
     in_capture: AtomicBool,
+    /// 截的过程中窗口挪到这里（截到的那一帧是挪过以后的）。
+    move_during_capture: Mutex<Option<PhysicalRect>>,
 }
 
 impl Fake {
@@ -61,6 +63,7 @@ impl Fake {
             fail_next: AtomicBool::new(false),
             held: AtomicBool::new(false),
             in_capture: AtomicBool::new(false),
+            move_during_capture: Mutex::new(None),
         })
     }
 
@@ -69,8 +72,17 @@ impl Fake {
     }
 }
 
+/// 系统查到的完整身份（调用方传进来的可能缺进程启动时间）。
+fn as_seen(identity: &WindowIdentity) -> WindowIdentity {
+    [game(), other()]
+        .into_iter()
+        .find(|known| known.handle == identity.handle)
+        .unwrap_or(*identity)
+}
+
 impl FrameSource for Fake {
     fn inspect(&self, identity: &WindowIdentity) -> Result<WindowInfo, String> {
+        let identity = &as_seen(identity);
         let foreground = self.foreground.load(Ordering::SeqCst) && *identity == game();
         Ok(WindowInfo {
             identity: *identity,
@@ -89,6 +101,9 @@ impl FrameSource for Fake {
 
     fn capture(&self, _identity: &WindowIdentity) -> Result<ViewCapture, String> {
         self.in_capture.store(true, Ordering::SeqCst);
+        if let Some(moved) = self.move_during_capture.lock().unwrap().take() {
+            *self.client.lock().unwrap() = moved;
+        }
         std::thread::sleep(self.takes);
         while self.held.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
@@ -265,21 +280,77 @@ fn input_sent_is_not_blocked_by_a_capture_in_progress() {
     drop(capturing);
 }
 
-/// 真入口（第三批审查）：全仓库唯一发按键鼠标的 `WindowsInject::send` 发完就调 `input_sent`（留着的帧作废）。
-/// 要真发按键才测得到调用，照源码锁住。
+/// 去掉注释行（`//` 开头的，含文档注释）：注释掉的代码不算数。
+fn code_only(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 真入口（第三批审查，复审后改严）：全仓库唯一发按键鼠标的 `WindowsInject::send` 先发（`send_now`）、发完再调
+/// `input_sent`（留着的帧作废）；注释掉的不算。要真发按键才测得到调用，照源码锁住。
 #[test]
 fn the_only_input_path_invalidates_frames() {
-    let session = include_str!("computer/session.rs");
+    let session = code_only(include_str!("computer/session.rs"));
     let start = session
         .find("impl Inject for WindowsInject {")
         .expect("找不到 WindowsInject 的 Inject 实现");
     let send = &session[start..];
     let send = &send[send.find("    fn send(").expect("找不到 send")..];
     let send = &send[..send.find("\n    }\n").expect("send 没收尾")];
-    assert!(
-        send.contains("Self::send_now(input)")
-            && send.contains("crate::foundation::screen::input_sent()"),
-        "WindowsInject::send 发完不作废留着的帧了"
+    let sent = send.find("Self::send_now(input)").expect("send 不发了");
+    let invalidated = send
+        .find("crate::foundation::screen::input_sent()")
+        .expect("WindowsInject::send 发完不作废留着的帧了");
+    assert!(sent < invalidated, "要先发、再作废：{send}");
+}
+
+/// 调用方传进来的身份缺进程启动时间（第三批复审）：存帧用的是查到的那一份，照样复用得上。
+#[test]
+fn a_caller_without_the_start_time_still_shares_the_frame() {
+    let fake = Fake::new(Duration::ZERO);
+    let frames = cache(&fake, FRAME_REUSE);
+    let partial = WindowIdentity {
+        process_started_at: None,
+        ..game()
+    };
+    assert_eq!(shot(&frames.view(&partial).unwrap()), 1);
+    assert_eq!(shot(&frames.view(&partial).unwrap()), 1, "复用上一帧");
+    assert_eq!(
+        shot(&frames.view(&game()).unwrap()),
+        1,
+        "带全了身份的也复用"
+    );
+    assert_eq!(fake.captures(), 1);
+}
+
+/// 截的过程中窗口挪了（第三批复审）：存下的帧照截到的那一帧自己的几何比——窗口在挪过以后的位置上就复用，挪回原处
+/// （截之前查到的位置）不会错用这一帧。
+#[test]
+fn a_window_moved_during_the_capture_is_matched_by_the_frame_itself() {
+    let fake = Fake::new(Duration::ZERO);
+    let frames = cache(&fake, FRAME_REUSE);
+    let before = *fake.client.lock().unwrap();
+    let moved = PhysicalRect {
+        x: 300,
+        y: 200,
+        ..before
+    };
+    *fake.move_during_capture.lock().unwrap() = Some(moved);
+    assert_eq!(shot(&frames.view(&game()).unwrap()), 1);
+    assert_eq!(*fake.client.lock().unwrap(), moved);
+    assert_eq!(
+        shot(&frames.view(&game()).unwrap()),
+        1,
+        "窗口就在截到的位置上：复用"
+    );
+    *fake.client.lock().unwrap() = before;
+    assert_eq!(
+        shot(&frames.view(&game()).unwrap()),
+        2,
+        "挪回截之前的位置：那一帧是挪过以后截的，不能用"
     );
 }
 

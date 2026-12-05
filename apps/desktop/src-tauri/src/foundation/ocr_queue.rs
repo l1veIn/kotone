@@ -13,7 +13,7 @@
 //!   排在后面的都是刚截的画面，等得最久的那张图最旧、最可能已经过时；会一直查的（三选一每秒查一次）下一轮自然再来。
 //! - **调用方不等了就出队**：取消或者过了截止时间，排着的当场从队里拿掉，不占后面的位置；已经在跑的照引擎原来的取消
 //!   （ONNX 中断）。能取消的几路（第三批审查后接齐）：插件截字（那一次调用被丢下）、外部 Agent 的 `ocr.recognize`、
-//!   `game.look` 和读游戏聊天（她的这一轮被停、这次调用被丢下）、开口那一刻的预识别（那次读被丢下）、自动化的 `ocr()`
+//!   `game.look` 和读游戏聊天（她的这一轮被停、这次调用被丢下）、`game.act` 做完后再看的那一眼（这一次操作的停止标记）、开口那一刻的预识别（那次读被丢下）、自动化的 `ocr()`
 //!   （程序被停：[`OcrCancel::linked`]，排着时每 [`LINKED_POLL`] 查一次）。
 //! - **没人识别时什么都不做**：没有常驻线程、没有循环，只是一把锁和一个条件变量。
 //! - 在线识别（DeepSeek）不排这个队：不占本机的 CPU，等网络的时间排进来反而挡住本地的。
@@ -336,6 +336,79 @@ mod tests {
         release.send(()).unwrap();
         first.join().unwrap();
         assert_eq!(queue.load(), (0, 0));
+    }
+
+    /// 去掉注释行（`//` 开头的，含文档注释）：注释掉的代码不算数。
+    fn code_only(source: &str) -> String {
+        source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// 降优先级只在识别那一下（第三批复审）：整个外壳里只有 `OcrQueue::run` 轮到以后、做 `work()` 之前降一次；截屏、裁图
+    /// （插件截字的 `screen_text_task`、地基的帧缓存）都照正常优先级，不然低优先级的线程拿着截屏锁会挡住 Kotone 自己的截屏。
+    #[test]
+    fn only_the_recognition_itself_runs_below_normal() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root.clone()];
+        let mut lowered = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let mut code = code_only(&std::fs::read_to_string(&path).unwrap());
+                // 这个文件自己的测试（检查优先级的那条）不算
+                if path.ends_with("foundation/ocr_queue.rs") {
+                    code = code[..code.find("#[cfg(test)]\nmod tests").unwrap()].to_string();
+                }
+                for word in ["BelowNormalThread::enter", "THREAD_PRIORITY_BELOW_NORMAL"] {
+                    if code.contains(word) {
+                        let rel = path.strip_prefix(&root).unwrap().display().to_string();
+                        lowered.push((rel.replace('\\', "/"), word, code.matches(word).count()));
+                    }
+                }
+            }
+        }
+        lowered.sort();
+        assert_eq!(
+            lowered,
+            [
+                (
+                    "foundation/ocr_queue.rs".to_string(),
+                    "BelowNormalThread::enter",
+                    1
+                ),
+                (
+                    "foundation/ocr_queue.rs".to_string(),
+                    "THREAD_PRIORITY_BELOW_NORMAL",
+                    2
+                ),
+            ],
+            "降优先级的地方变了"
+        );
+        let run = code_only(include_str!("ocr_queue.rs"));
+        let run = &run[run.find("    pub fn run<T>(").unwrap()..];
+        let run = &run[..run.find("\n    }\n").unwrap()];
+        let turn = run.find("let _turn = Turn(inner);").expect("轮到");
+        let lower = run.find("BelowNormalThread::enter()").expect("降优先级");
+        let work = run.rfind("work()").expect("识别");
+        assert!(turn < lower && lower < work, "轮到以后、识别之前才降");
+        let task = code_only(include_str!("../plugins/plugins.rs"));
+        let task = &task[task.find("pub(crate) fn screen_text_task(").unwrap()..];
+        let task = &task[..task.find("\n}\n").unwrap()];
+        assert!(task.contains("computer::screen_text("));
+        assert!(
+            !task.contains("Priority") && !task.contains("BelowNormal"),
+            "插件截字的线程又降优先级了"
+        );
     }
 
     /// 排着的被取消、过了截止时间：当场出队，不做，也不挡后面的。
