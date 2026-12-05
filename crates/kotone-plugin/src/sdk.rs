@@ -8,7 +8,8 @@
 //!   `game_voice.say`、`game_chat.read` 只在借按键、打字那一刻拿锁），这一次调用期间借给你按键、打字、等待、检查前台，
 //!   `game_voice.say` 的方法还能用她的声音合成；
 //! - 收宿主的通知：“停下”（[`PluginServer::on_stop`]）、“设置改了”（[`PluginServer::on_settings_changed`]）、“听到了一句”
-//!   （[`PluginServer::on_heard`]，[`Bridge::listen_start`] 开的那一路）、“宿主停了这一路”（[`PluginServer::on_listen_ended`]）；
+//!   （[`PluginServer::on_heard`]，[`Bridge::listen_start`] 开的那一路）、“宿主停了这一路”（[`PluginServer::on_listen_ended`]）、
+//!   “自带的自动化开关变了”（[`PluginServer::on_automations_changed`]；现在的样子随时查 [`Bridge::automation_enabled`]，收尾小修 11f）；
 //! - 设置（ADR 066 第 2 期）：读现在的设置（[`Bridge::settings`]，`secret` 用 [`Bridge::secret_get`] 按短名读）、设置格式升版本
 //!   时迁（[`PluginServer::on_migrate`]，宿主握手以后先发，SDK 迁完才跑 `on_start`）、保存前测试拿到还没存的那份
 //!   （[`Context::settings_test`]）、报凭据失效（[`Bridge::settings_invalid`]）。
@@ -136,6 +137,7 @@ type StopHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<()> + Send + Sync>;
 type SettingsHook = Arc<dyn Fn(Bridge, Vec<String>) -> BoxFuture<()> + Send + Sync>;
 type HeardHook = Arc<dyn Fn(Bridge, bridge::Heard) -> BoxFuture<()> + Send + Sync>;
 type ListenEndedHook = Arc<dyn Fn(Bridge, bridge::ListenEnded) -> BoxFuture<()> + Send + Sync>;
+type AutomationsHook = Arc<dyn Fn(Bridge, BTreeMap<String, bool>) -> BoxFuture<()> + Send + Sync>;
 type MigrateHook =
     Arc<dyn Fn(Bridge, MigrateParams) -> BoxFuture<Result<Value, String>> + Send + Sync>;
 type AssetsHook = Arc<dyn Fn(Bridge, String) -> BoxFuture<Option<Asset>> + Send + Sync>;
@@ -213,7 +215,10 @@ struct Inner {
     on_migrate: Option<MigrateHook>,
     on_heard: Option<HeardHook>,
     on_listen_ended: Option<ListenEndedHook>,
+    on_automations: Option<AutomationsHook>,
     assets: Option<AssetsHook>,
+    /// 宿主最近一次说的自带自动化开关（`notifications/kotone/automations`，全量；还没收到过是 None：当都开着）。
+    switches: Mutex<Option<BTreeMap<String, bool>>>,
     /// 听到的句子排队交给 `on_heard` 的那一个任务（第一句到时起）：一句一句照先后跑钩子，不占着收消息的循环（钩子里调桥要等回话）。
     heard_queue: Mutex<Option<tokio::sync::mpsc::UnboundedSender<(Bridge, Listened)>>>,
     /// 迁完了（或者宿主说不用迁）：`on_start` 等它。
@@ -234,6 +239,7 @@ pub struct PluginServer {
     on_migrate: Option<MigrateHook>,
     on_heard: Option<HeardHook>,
     on_listen_ended: Option<ListenEndedHook>,
+    on_automations: Option<AutomationsHook>,
     assets: Option<AssetsHook>,
 }
 
@@ -249,6 +255,7 @@ impl PluginServer {
             on_migrate: None,
             on_heard: None,
             on_listen_ended: None,
+            on_automations: None,
             assets: None,
         }
     }
@@ -382,6 +389,21 @@ impl PluginServer {
         self
     }
 
+    /// 自带的自动化开关变了（收尾小修 11f，`notifications/kotone/automations`）：参数是这个插件带的每条自动化（文件名，不带
+    /// `.luau`）→ 开着没有（全量；那条关着、玩家从它复制出来的那条也关着才是 false）。插件接上桥时宿主先给一份，之后变了再给。
+    /// 不注册也行：SDK 照样记着，随时用 [`Bridge::automation_enabled`] 查。后台采集只为某条自动化做的（截屏识别、去网上拉统计），
+    /// 那条关着时就别做；工具照旧。
+    pub fn on_automations_changed<F, Fut>(mut self, hook: F) -> Self
+    where
+        F: Fn(Bridge, BTreeMap<String, bool>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_automations = Some(Arc::new(move |bridge, switches| {
+            Box::pin(hook(bridge, switches))
+        }));
+        self
+    }
+
     /// 设置格式升了版本（清单 `[settings] version` 比玩家存着的新）：宿主启动你时握手以后先调它。拿到旧版本的值（`from` 版，
     /// 不含 `secret`），回新版本的值（短名 → 值；放不进新字段的宿主丢掉）。回 `Err` 宿主就照旧存着。没注册的话宿主当没迁。
     /// 迁完 SDK 才跑 [`PluginServer::on_start`]。
@@ -471,7 +493,9 @@ impl PluginServer {
             on_migrate: self.on_migrate,
             on_heard: self.on_heard,
             on_listen_ended: self.on_listen_ended,
+            on_automations: self.on_automations,
             assets: self.assets,
+            switches: Mutex::new(None),
             heard_queue: Mutex::new(None),
             migrated: tokio::sync::watch::channel(false).0,
             exit,
@@ -813,6 +837,22 @@ impl ServerHandler for Handler {
         note: CustomNotification,
         context: NotificationContext<RoleServer>,
     ) {
+        if note.method == notification::AUTOMATIONS {
+            // 认不出来的（宿主发错了）不记，照旧
+            let Some(switches) = note
+                .params
+                .clone()
+                .and_then(|p| serde_json::from_value::<bridge::AutomationSwitches>(p).ok())
+                .map(|s| s.automations)
+            else {
+                return;
+            };
+            *self.0.switches.lock().unwrap_or_else(|p| p.into_inner()) = Some(switches.clone());
+            if let Some(hook) = self.0.on_automations.clone() {
+                tokio::spawn(hook(self.bridge(context.peer.clone()), switches));
+            }
+            return;
+        }
         if note.method == notification::SETTINGS_CHANGED {
             if let Some(hook) = self.0.on_settings_changed.clone() {
                 let changed = note
@@ -1188,6 +1228,27 @@ impl Bridge {
 
     pub fn manifest(&self) -> &Manifest {
         &self.inner.manifest
+    }
+
+    /// 自带的自动化 `name`（`automations/<name>.luau` 的文件名）现在开着没有（收尾小修 11f）：照宿主最近一次说的
+    /// （`notifications/kotone/automations`）。宿主还没说过、说的里面没有这一条时当开着（和以前一样，什么都照做）。
+    pub fn automation_enabled(&self, name: &str) -> bool {
+        self.inner
+            .switches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|s| s.get(name).copied())
+            .unwrap_or(true)
+    }
+
+    /// 宿主最近一次说的自带自动化开关（全量；还没说过是 None）。
+    pub fn automation_switches(&self) -> Option<BTreeMap<String, bool>> {
+        self.inner
+            .switches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// 宿主在握手时说的（不是 Kotone 的宿主、或者握手还没完时是 None）。

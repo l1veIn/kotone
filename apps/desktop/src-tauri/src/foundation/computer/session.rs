@@ -69,6 +69,19 @@ fn platform_button(button: Button) -> inject::MouseButton {
 
 impl Inject for WindowsInject {
     fn send(&self, input: &Input) -> Result<(), InjectError> {
+        let sent = Self::send_now(input);
+        // 发过按键鼠标：地基留着的那一帧作废，下一次看重新截（短窗帧复用，收尾小修 11g）
+        crate::foundation::screen::input_sent();
+        sent
+    }
+
+    fn key_known(&self, keys: &str) -> bool {
+        inject::key_spec_valid(keys)
+    }
+}
+
+impl WindowsInject {
+    fn send_now(input: &Input) -> Result<(), InjectError> {
         match input {
             Input::KeyPress { keys } => inject::key_down_up(keys),
             Input::KeyDown { keys } => inject::key_down(keys),
@@ -87,10 +100,6 @@ impl Inject for WindowsInject {
                 horizontal: true,
             } => inject::mouse_hwheel(*clicks),
         }
-    }
-
-    fn key_known(&self, keys: &str) -> bool {
-        inject::key_spec_valid(keys)
     }
 }
 

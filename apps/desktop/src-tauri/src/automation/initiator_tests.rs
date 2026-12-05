@@ -235,7 +235,12 @@ fn shout_as(
     let auto = shout(&home);
     let source = program_of(&auto);
     let initiators = initiators_of(started_by, running);
-    let before = super::grants::initiators_allow(&table, started_by, &initiators, &source);
+    // 安排前那一道照真的 `schedule` 用的那个函数判（第二批审查后）
+    let before = super::initiators_checked(started_by, || running.to_vec(), &table, &source).map(
+        |checked| {
+            assert_eq!(checked, initiators);
+        },
+    );
     let host = Host::new(&source, lol_program(&auto), initiators, table);
     let report = host.go(&source);
     (before, report, host.did())
@@ -366,7 +371,7 @@ fn the_run_carries_its_initiators() {
 
 /// 8b-3 待定 1 的口子：她那一行禁止“发到游戏聊天”，她用 `automation.run`（或 `saved.*`）跑一键喊话 → 安排前就拒、原因交回给她
 /// （“你那一行不允许……是发起方的权限，不是这条自动化坏了”，工具服务照 PERMISSION_DENIED 交回）；排上以后玩家才改的，跑到
-/// `chat()` 照样拒、一个字不发（喊话照它的规矩说一句原因，执行记录里写“发起这次运行的她那一行”）。同一条热键按（玩家）、事件
+/// `chat()` 照样拒、一个字不发（喊话照它的规矩说一句原因：“她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改”）。同一条热键按（玩家）、事件
 /// 触发（地基）、页面上点的和 ▶（玩家）照旧发。
 #[test]
 fn her_row_stops_a_shout_she_runs_but_not_a_press_an_event_or_a_click() {
@@ -385,11 +390,15 @@ fn her_row_stops_a_shout_she_runs_but_not_a_press_an_event_or_a_click() {
         }
         other => panic!("照 PERMISSION_DENIED 交回：{other:?}"),
     }
+    // 喊话念出来的那一句（第二批审查后）：给玩家听的，不带代号、不说“发起方”“请玩家”
     let why = said_why(&report, &did);
     assert!(
-        why.contains("发起这次运行的她那一行不允许“发到游戏聊天”"),
+        why.ends_with("没成：她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改"),
         "{why}"
     );
+    for internal in [PERMISSION_DENIED, "发起方", "请玩家"] {
+        assert!(!why.contains(internal), "{why}");
+    }
     // 后台的事也是她那一行
     let (before, report, did) = shout_as(
         &Caller::Companion { background: true },
@@ -429,7 +438,9 @@ fn an_external_agents_row_counts_the_same_way() {
     assert!(refused.contains("要在「设置 → 权限」允许"), "{refused}");
     let why = said_why(&report, &did);
     assert!(
-        why.contains("发起这次运行的外部 Agent「Claude」那一行“发到游戏聊天”要先问玩家"),
+        why.ends_with(
+            "没成：外部 Agent「Claude」那一行发到游戏聊天要先问，这次没做，可以在「设置 → 权限」里改成允许"
+        ),
         "{why}"
     );
     let mut trusted = table_with(None, &[]);
@@ -489,7 +500,10 @@ fn the_stricter_row_wins() {
     let (before, report, did) = shout_as(&Caller::companion(), &[], she_asks);
     assert!(before.is_err());
     let why = said_why(&report, &did);
-    assert!(why.contains("她那一行“发到游戏聊天”要先问玩家"), "{why}");
+    assert!(
+        why.contains("她那一行发到游戏聊天要先问，这次没做"),
+        "{why}"
+    );
     // 两个发起方：她禁止（2）、外部 Agent 先问（1）→ 照禁止的说，顺序不影响
     for both in [
         [Caller::companion(), claude()],
@@ -536,7 +550,7 @@ fn first_tier_outputs_are_not_checked_against_the_initiator() {
 fn game_voice_and_ask_follow_the_initiator_too() {
     let her = [Caller::companion()];
     let reason = initiator_gate(&table_with(None, &[]), &her, output::GAME_VOICE).unwrap_err();
-    assert!(reason.contains("“说到游戏语音里”要先问玩家"), "{reason}");
+    assert!(reason.contains("她那一行说到游戏语音里要先问"), "{reason}");
     initiator_gate(
         &table_with(None, &[(output::GAME_VOICE, Rule::Allow)]),
         &her,
@@ -550,17 +564,108 @@ fn game_voice_and_ask_follow_the_initiator_too() {
         output::ASK,
     )
     .unwrap_err();
-    assert!(reason.contains("那一行不允许“叫她”"), "{reason}");
+    assert!(reason.contains("她那一行不允许叫她"), "{reason}");
     let reason = initiator_gate(&table_with(None, &[]), &[claude()], output::ASK).unwrap_err();
     assert!(
         !reason.contains("你那一行"),
         "跑的时候的原因不说“你”：{reason}"
     );
     assert!(
-        reason.contains("外部 Agent「Claude」那一行“叫她”要先问玩家"),
+        reason.contains("外部 Agent「Claude」那一行叫她要先问"),
         "{reason}"
     );
     for output in kotone_core::permissions::SECOND_TIER_OUTPUTS {
         initiator_gate(&she_may_not_chat(), &[], output).unwrap();
     }
+}
+
+/// 安排前那一道（[`super::initiators_checked`]，真的 `schedule` 调它）：只有调的是一段程序（程序里再 `automation.run`）才去拿执行
+/// 记录（第二批审查：以前每次安排都把全部执行记录复制一份）；没有发起方的不查、直接放行。
+#[test]
+fn checking_before_scheduling_reads_runs_only_for_nested_runs() {
+    let reads = std::cell::Cell::new(0);
+    let running = || {
+        reads.set(reads.get() + 1);
+        vec![run(
+            "run-1",
+            Some("auto-outer"),
+            RunStatus::Running,
+            vec![Caller::companion()],
+        )]
+    };
+    let chat = "chat('gg')";
+    // 她、外部 Agent、玩家、地基：不读执行记录
+    for caller in [
+        Caller::companion(),
+        claude(),
+        Caller::Player,
+        Caller::Kotone,
+    ] {
+        let _ = super::initiators_checked(&caller, running, &table_with(None, &[]), chat);
+    }
+    assert_eq!(reads.get(), 0);
+    // 没有发起方：她那一行禁止也放行（不关她的事）
+    assert!(
+        super::initiators_checked(&Caller::Player, running, &she_may_not_chat(), chat)
+            .unwrap()
+            .is_empty()
+    );
+    // 程序里再跑：读一次，带上外面那次的发起方，照她那一行拒
+    let outer = Caller::automation("auto-outer", Author::Player);
+    let refused =
+        super::initiators_checked(&outer, running, &she_may_not_chat(), chat).unwrap_err();
+    assert_eq!(reads.get(), 1);
+    assert!(refused.starts_with(PERMISSION_DENIED), "{refused}");
+    assert_eq!(
+        super::initiators_checked(&outer, running, &table_with(None, &[]), chat).unwrap(),
+        [Caller::companion()]
+    );
+}
+
+/// 真宿主的每个入口都过发起方那一道（第二批审查：别的测试都用假宿主，删掉真宿主里的检查没有测试会挂）。真宿主要 AppHandle、
+/// 这里起不来，所以照源码查：`DesktopHost` 的 `chat_receipt`（发到游戏聊天）、`tool`（说到游戏语音里、`game_chat.send`）、
+/// `ask_checked`（叫她）带着这一次的发起方判；`schedule` 安排前调 [`super::initiators_checked`]。
+#[test]
+fn the_real_host_checks_the_initiators_at_every_entry() {
+    fn body<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("找不到 {signature}"));
+        let rest = &source[start + signature.len()..];
+        let end = ["\n    fn ", "\nfn ", "\npub fn ", "\npub(crate) fn "]
+            .iter()
+            .filter_map(|next| rest.find(next))
+            .min()
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let program = include_str!("program.rs");
+    let chat = body(program, "    fn chat_receipt(");
+    assert!(
+        chat.contains("output_gate_now(")
+            && chat.contains("&self.action.initiators")
+            && chat.contains("output::GAME_CHAT"),
+        "chat_receipt 不过发起方那一道了"
+    );
+    let tool = body(program, "    fn tool(");
+    for output in ["output::GAME_VOICE", "output::GAME_CHAT"] {
+        assert!(
+            tool.contains("output_gate_now(")
+                && tool.contains("&self.action.initiators")
+                && tool.contains(output),
+            "tool 不过发起方那一道了：{output}"
+        );
+    }
+    let ask = body(program, "    fn ask_checked(");
+    assert!(
+        ask.contains("initiator_gate(")
+            && ask.contains("&self.action.initiators")
+            && ask.contains("output::ASK"),
+        "ask_checked 不过发起方那一道了"
+    );
+    let schedule = body(include_str!("mod.rs"), "\nfn schedule(");
+    assert!(
+        schedule.contains("initiators_checked("),
+        "schedule 安排前不查发起方了"
+    );
 }

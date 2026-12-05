@@ -171,11 +171,13 @@ pub(crate) async fn blocking<T: Send + 'static>(
 ///   宿主里的 transport 认，不写插件名），放行以后照样过下面那道规则；
 /// - 规则在问完以后又改成禁止的：拒（玩家把 `automation.set_params` 设成禁止的，自带插件的自动化也拒）。
 ///
-/// 玩家自己（回执上的「撤销」）、Kotone 自己不拦。
+/// 玩家自己（回执上的「撤销」）、Kotone 自己不拦。`is_switch` 认插件带的自动化那一条的开关（`switch_in`：照目录里登记的那一项，
+/// 不照键名猜——参数里也可能有叫 `enabled` 的）。
 pub(crate) fn params_permitted(
     tool: &str,
     caller: &Caller,
     keys: &[String],
+    is_switch: &dyn Fn(&str) -> bool,
 ) -> Result<(), HostError> {
     if !ops::touches_plugins_or_automations(keys) || caller.is_player() {
         return Ok(());
@@ -190,16 +192,36 @@ pub(crate) fn params_permitted(
         keys,
         kotone_own,
         &kotone_core::permissions::store::table(),
+        is_switch,
     )
 }
 
-/// [`params_permitted`] 照给的表判（测试直接用）：`kotone_own` 是这段程序是不是 Kotone 自带插件带的自动化。
+/// [`params_permitted`] 在桌面端用的 `is_switch`：要用到时才拼一次整份目录（多半用不到：只有程序改插件的那几个键时才看）。
+fn lazy_switch(app: &AppHandle) -> impl Fn(&str) -> bool + '_ {
+    let registry = std::cell::OnceCell::new();
+    move |key| {
+        registry
+            .get_or_init(|| catalog(app))
+            .get(key)
+            .is_some_and(Entry::is_switch)
+    }
+}
+
+/// 这个键是不是插件带的自动化那一条的开关（照目录里登记的那一项认：参数里也有叫 `enabled` 的，第二批审查）。
+#[cfg(test)]
+pub(crate) fn switch_in(registry: &Registry) -> impl Fn(&str) -> bool + '_ {
+    |key| registry.get(key).is_some_and(Entry::is_switch)
+}
+
+/// [`params_permitted`] 照给的表判（测试直接用）：`kotone_own` 是这段程序是不是 Kotone 自带插件带的自动化；`is_switch` 认开关
+/// （`switch_in`）。
 pub(crate) fn params_permitted_in(
     tool: &str,
     caller: &Caller,
     keys: &[String],
     kotone_own: bool,
     table: &kotone_core::permissions::Table,
+    is_switch: &dyn Fn(&str) -> bool,
 ) -> Result<(), HostError> {
     if !ops::touches_plugins_or_automations(keys) || caller.is_player() {
         return Ok(());
@@ -216,11 +238,7 @@ pub(crate) fn params_permitted_in(
         } if kotone_own => {
             // 开关（收尾小修 11c）不算：程序里不能开关自动化，只有参数放行
             let own = format!("automation.{id}.");
-            let switch = format!(".{}", registry::SWITCH);
-            !keys.is_empty()
-                && keys
-                    .iter()
-                    .all(|k| k.starts_with(&own) && !k.ends_with(&switch))
+            !keys.is_empty() && keys.iter().all(|k| k.starts_with(&own) && !is_switch(k))
         }
         _ => false,
     };
@@ -439,14 +457,14 @@ pub(crate) async fn invoke(
                 })
                 .collect();
             let keys: Vec<String> = changes.iter().map(|c| c.key.clone()).collect();
-            params_permitted(tool, caller, &keys)?;
+            params_permitted(tool, caller, &keys, &lazy_switch(app))?;
             let outcome = set(app, caller, changes, reason.clone()).await?;
             let receipt = post_receipts(app, &outcome, caller, reason.trim());
             Ok(outcome_json(app, &outcome, receipt))
         }
         c::TOOL_CONFIG_REVERT => {
             let keys = ops::touched_keys(tool, &args, &history(&catalog(app)));
-            params_permitted(tool, caller, &keys)?;
+            params_permitted(tool, caller, &keys, &lazy_switch(app))?;
             let RevertArgs {
                 change_id,
                 keys,

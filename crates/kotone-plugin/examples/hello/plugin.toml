@@ -44,7 +44,7 @@ label = "打了个招呼"
 schema = { type = "object", properties = { name = { type = "string", description = "跟谁打的招呼" }, count = { type = "integer", description = "这是第几次打招呼（次）" } }, required = ["name", "count"] }
 
 [state]
-schema = { type = "object", properties = { greetings = { type = "integer", description = "一共打了几次招呼（次）" }, last = { type = "string", description = "最近一次跟谁打的招呼" }, settings = { type = "object", description = "最近一次收到“设置改了”时读到的设置（改了哪几项、招呼语、语气）" } } }
+schema = { type = "object", properties = { greetings = { type = "integer", description = "一共打了几次招呼（次）" }, last = { type = "string", description = "最近一次跟谁打的招呼" }, settings = { type = "object", description = "最近一次收到“设置改了”时读到的设置（改了哪几项、招呼语、语气）" }, automations = { type = "object", description = "最近一次收到的自带自动化开关（文件名 → 开着没有）" } } }
 
 # 发到游戏聊天：只给一个假游戏 hello-game（不会接管真游戏的聊天）
 [[methods]]

@@ -596,8 +596,18 @@ fn plugin_off_frees_the_key() {
 fn params_ok(host: &PluginHost, caller: &Caller, keys: &[&str], table: &Table) -> bool {
     let keys: Vec<String> = keys.iter().map(|s| s.to_string()).collect();
     let own = super::grants::kotone_own_in(Some(host), caller);
-    crate::foundation::config_cmd::params_permitted_in("config.set", caller, &keys, own, table)
-        .is_ok()
+    // 这几条测试里没有自动化库：目录里没有开关
+    let registry = crate::foundation::config_cmd::catalog_of(Some(host), Vec::new());
+    let ok = crate::foundation::config_cmd::params_permitted_in(
+        "config.set",
+        caller,
+        &keys,
+        own,
+        table,
+        &crate::foundation::config_cmd::switch_in(&registry),
+    )
+    .is_ok();
+    ok
 }
 
 /// Kotone 自带插件带的自动化经 `config.set` 只能改同一个插件带的自动化的参数（“开关文字处理”“换一种处理”）：别的插件的、插件
@@ -970,8 +980,14 @@ impl ConfigRig {
                     .collect();
                 let keys: Vec<String> = changes.iter().map(|c| c.key.clone()).collect();
                 let own = super::grants::kotone_own_in(Some(&self.host), caller);
+                let registry = self.catalog();
                 if let Err(e) = crate::foundation::config_cmd::params_permitted_in(
-                    name, caller, &keys, own, table,
+                    name,
+                    caller,
+                    &keys,
+                    own,
+                    table,
+                    &crate::foundation::config_cmd::switch_in(&registry),
                 ) {
                     return Some(Err(format!("{e:?}")));
                 }

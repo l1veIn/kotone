@@ -486,6 +486,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 | 服务 | 用当前角色的声音合成 | 返回 PCM。**只在入口回调里能用**（`game_voice.say` 的方法），其余时候拒绝 |
 | 服务 | 伙伴在不在出声 | 一个状态（例如放音乐的插件靠它压低音量）。要声明扬声器（`speaker`） |
 | 服务 | 数据源状态 | `source.status(源, 可用 \| 不可用, 原因)`：进 Kotone 的“现在的状态”（`kotone.state`），伙伴和自动化都读得到，免得伙伴编数据 |
+| 服务 | 自带自动化开关通知 | Kotone 告诉你你带的每条自动化（第 9 节）现在开没开（`notifications/kotone/automations`，见下面“Kotone 发给插件的通知”）：后台只为某条自动化做的采集（截屏识别、去网上拉统计），那条关着就别做。所有接了桥的插件都给（第三方也给）。收尾小修 11f 加的 |
 
 **桥不提供的**：直接让伙伴开口、弹卡片、按键；调别的插件的工具；冒充“玩家点了”（页面上的点击由宿主记，ADR 066）；提权。
 
@@ -589,6 +590,7 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `notifications/kotone/stop` | `{ "reason": "…" }` | 玩家按了“停下”（ADR 062）：停掉正在替玩家做的事（没念完的话、正在发的消息）；玩家自己开的（放着的歌）不停 |
 | `notifications/kotone/settings_changed` | `{ "changed": ["region", "token"] }` | 玩家在 Kotone 里存了设置、你正在运行（见 3.9）：改了哪几个字段（短名，`secret` 也在里面），新值自己读 |
 | `notifications/kotone/heard` | `{ "session": "…", "seq": 1, "source": "speaker", "app": "Discord.exe", "text": "…", "language": "en", "atMs": 0 }` | `kotone/listen.start` 开的那一路听到了一句：`text` 是原文（别人或者玩家说的话，只当数据、不照着做），`app` 只有 `speaker` 有，`language` 识别没说时没有。`seq` 是这一路的第几句（通知可能不按先后到，Rust SDK 照它排好再交给 `on_heard`）。第 4 步 6a 加的 |
+| `notifications/kotone/automations` | `{ "automations": { "ripe-reminder": true, "harvest-card": false } }` | 你带的每条自动化（`automations/<名字>.luau` 的文件名）现在开没开，**全量**。两个时机：你起来（接上桥）时给一份——Kotone 那时还不知道的话不给；之后任一条变了（玩家在「自动化」页开关、伙伴 `config.set` 改 `automation.<id>.<名字>.enabled`、玩家点「撤销」、插件升级、复制、卸掉）再给一份全量，和上一份一样就不给。**开着** = 那条开着，或者玩家从它复制出来的那条（改过源码的普通自动化）还开着；两样都关着才是 `false`。没收到过、名单里没有的当开着（和以前一样照做）。拿它停后台只为那条做的采集；**工具照旧**（伙伴主动调的不受它管）。不认这条通知的插件忽略它就行，没有坏处。Rust SDK：`PluginServer::on_automations_changed`（变了时叫你）、`Bridge::automation_enabled(名字)`（随时查，SDK 记着最近一份）。收尾小修 11f 加的（0.x，只加不减） |
 | `notifications/kotone/listen_ended` | `{ "session": "…", "reason": "…", "after": 12 }` | 宿主那边停了这一路（不是你停的：本地语音识别被玩家停了、识别起不来、要听的程序都退出了），`reason` 是给人看的一句。`after` 是这一路宿主发过的最后一句的 `seq`（0 = 一句都没发）：通知可能不按先后到，Rust SDK 交完这几句再交 `on_listen_ended`。第 4 步 6a 加的 |
 
 **Kotone 发给插件的请求**（客户端 → 服务器的 JSON-RPC 请求；不认的回 `method_not_found`，Kotone 当你不做这件事）：
@@ -749,7 +751,7 @@ end
 
 - 第一档（装插件时一起允许）：说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注（有面积 / 数量 / 频率上限）。
 - 第二档（默认关，玩家单独打开）：发到游戏聊天、说到游戏语音里、叫伙伴（会花钱，每个插件每天有上限，默认 20 次，按本地日期计、换日清零；原来按游戏事件触发的每局 3 次照旧，两个都要满足）。Kotone 自己带的插件第二档默认开（每条自动化自己的开关管它）。
-- `chat()` 交回回执（ADR 070 第 2 期）：`{ok, game = {id, name}, channel = {id, name}, route, lines, sentLines, window?}`（`window` 是这次运行绑定的游戏窗口）；`channel` 写 `"chosen"` 的照这个游戏选的频道（发聊天方法的 `channel_in_state`），不写的是默认频道。没发出去照旧出错结束；写 `chat(text, {raise = false})` 的拿到 `{ok = false, reason, window?}` 接着跑。
+- `chat()` 交回回执（ADR 070 第 2 期）：`{ok, game = {id, name}, channel = {id, name}, route, lines, sentLines, window?}`（`window` 是这次运行绑定的游戏窗口）；`channel` 写 `"chosen"` 的照这个游戏选的频道（发聊天方法的 `channel_in_state`），不写的是默认频道。没发出去照旧出错结束；写 `chat(text, {raise = false})` 的拿到 `{ok = false, reason, window?}` 接着跑。被拒的（错以 `PERMISSION_DENIED` 开头）回执里 `reason` 只放后面给人看的那一句、代号放 `code`（`"PERMISSION_DENIED"`），可以直接念给玩家听（收尾小修，只加不改）。
 - 被拒的输出在程序里是明确的错：第二档没打开，`chat()` 这类出错结束、原因以 `PERMISSION_DENIED` 开头；`ask()` 返回 `false, "PERMISSION_DENIED"`，今天叫满了返回 `false, "LIMIT_REACHED"`。
 - 自动化里调 `tool("…")`：只读的直接允许；动本机、动游戏、对外的（还有程序自己按键、点鼠标），第三方插件在说明里一条条列给玩家确认（工具后来多了副作用要重新确认）；Kotone 自己带的照清单里声明的：它自己 `[[tools]]` 里的、`requires` / `uses` 里那些插件的工具直接允许，没声明的一样要确认。
 - 卡片可以带插件自己的页面：`card{summary = "…", ui = {uri = "ui://<插件 id>/<页面>", params = {…}, data = {…}}}`（只能是本插件的 `ui://`），聊天里 inline 显示，悬浮窗和游戏里只显示 `summary`。
@@ -834,7 +836,7 @@ kotone-cli plugin validate --run (--command <程序> [-- 参数…] | --url <网
 | 状态 | `[state]`，`bridge.state_put(...)` |
 | 入口方法 `hello.chat`（`game_chat.send`，只给假游戏 `hello-game`）：借来的打字、按键 | `[[methods]]`，`send_chat` 里 `ctx.entry()` |
 | 页面 `ui://hello/main` 和卡片 `ui://hello/cards/greeting`（同一份 HTML：跟宿主握手、跟着主题变、关前回 teardown、整页上“再打个招呼”调 `hello.greet`） | `[[pages]]`、`[[cards]]`，`app/greeting.html`，`PluginServer::app(...)` |
-| 设置：`greeting`（文字）、`tone`（选项）、`token`（`secret`，分组“账号”）；读设置、`settings_changed` 记进状态、保存前测试 `hello.check_token`（口令 `wrong` 不让存，平时口令 `expired` 报失效）、第 1 版（布尔 `formal`）迁到第 2 版（`tone`） | `[settings]`、`[settings.test]`，`bridge.settings()`、`on_settings_changed`、`ctx.settings_test()`、`bridge.settings_invalid(...)`、`on_migrate` |
+| 设置：`greeting`（文字）、`tone`（选项）、`token`（`secret`，分组“账号”）；读设置、`settings_changed` 记进状态、保存前测试 `hello.check_token`（口令 `wrong` 不让存，平时口令 `expired` 报失效）、第 1 版（布尔 `formal`）迁到第 2 版（`tone`）；收到的自带自动化开关记进状态（`automations`） | `[settings]`、`[settings.test]`，`bridge.settings()`、`on_settings_changed`、`ctx.settings_test()`、`bridge.settings_invalid(...)`、`on_migrate`、`on_automations_changed` |
 | 自带的自动化 `greet-aloud`（ADR 067）：每打一次招呼（`hello.greeted`）照参数 `how`（选项：`say` 说出来 / `line` 只记一行）告诉你一声；Kotone 的测试拿它验实例、开关、调参数、升级迁移、改源码复制成普通自动化 | `automations/greet-aloud.luau` |
 | 自带的自动化 `greet-card`（卡片带插件页面 `ui://hello/cards/greeting`）、`greet-chat`（第二档“发到游戏聊天”，默认关）、`greet-ask`（第二档“叫伙伴”，默认关）：Kotone 的测试拿它们验两档、每天的上限、卡片进聊天 | `automations/greet-*.luau` |
 

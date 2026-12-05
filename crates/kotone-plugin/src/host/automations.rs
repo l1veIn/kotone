@@ -14,10 +14,17 @@
 //!
 //! 只经 `mcp.json` 连、没有包的服务器（清单是 `kotone://manifest` 给的）**现在交不了自带的自动化**：最保守的做法，写进标准第 9 节，
 //! 等玩家定要不要加一个 MCP 资源来交。只给工具的第三方（0.1 清单、没有清单）也没有。
+//!
+//! **自带自动化开关通知**（收尾小修 11f，锚点原则 5 的宿主服务；`notifications/kotone/automations`）：外壳每次自动化库变了交来
+//! 每个插件带的每条自动化开没开（[`PluginHost::set_automation_switches`]，全量），宿主记着（按插件 id，插件拿掉再登记也不丢）。
+//! 和上一次一样什么都不做；变了、插件在跑就通知它；插件每次起来（接上桥）时给一份记着的全量。发通知排一个队（每个插件一个），
+//! 发的总是发那一刻记着的最新的一份：先后交错时插件最后收到的也是最新的。给所有接了桥的插件（第三方也给：只是它自己的
+//! 自动化开没开的事实）；只给工具的不发。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::{Launch, PluginHost};
+use super::{Launch, Managed, PluginHost, Shared, Status};
 
 /// 一个插件最多读几条自带的自动化（多的不读）。和 `kotone_script::bundled::MAX_PER_PLUGIN` 一样。
 pub const MAX_FILES: usize = 32;
@@ -118,6 +125,74 @@ impl PluginHost {
             return Vec::new();
         };
         read_automations(&dir.join("automations"))
+    }
+}
+
+impl PluginHost {
+    /// 外壳交来这个插件带的每条自动化现在开没开（文件名 → 开着，全量；见模块说明“自带自动化开关通知”）。和上一次交来的一样什么都
+    /// 不做，返回 false；变了记下，插件在跑就通知它，返回 true。
+    pub fn set_automation_switches(&self, id: &str, switches: BTreeMap<String, bool>) -> bool {
+        {
+            let mut all = self
+                .shared
+                .switches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if all.get(id) == Some(&switches) {
+                return false;
+            }
+            all.insert(id.to_string(), switches);
+        }
+        if let Some(managed) = self.shared.get(id).filter(|m| !m.tools_only) {
+            let shared = self.shared.clone();
+            self.shared.runtime.spawn(async move {
+                shared.push_switches(&managed).await;
+            });
+        }
+        true
+    }
+
+    /// 宿主记着的这个插件带的每条自动化开没开（外壳还没交来过是 None）。
+    pub fn automation_switches(&self, id: &str) -> Option<BTreeMap<String, bool>> {
+        self.shared
+            .switches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(id)
+            .cloned()
+    }
+}
+
+impl Shared {
+    /// 把记着的这个插件的开关全量发给它（插件在跑才发；还没交来过不发）。一个插件一个队：发的是排到时记着的最新一份。
+    pub(crate) async fn push_switches(&self, managed: &Managed) {
+        if managed.tools_only {
+            return;
+        }
+        let _turn = managed.switches_turn.lock().await;
+        let Some(switches) = self
+            .switches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(managed.id())
+            .cloned()
+        else {
+            return;
+        };
+        let Some(conn) = managed
+            .conn()
+            .filter(|_| managed.life().status == Status::Running)
+        else {
+            return;
+        };
+        conn.notify(
+            crate::bridge::notification::AUTOMATIONS,
+            serde_json::to_value(crate::bridge::AutomationSwitches {
+                automations: switches,
+            })
+            .unwrap_or_default(),
+        )
+        .await;
     }
 }
 

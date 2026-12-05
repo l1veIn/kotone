@@ -223,11 +223,101 @@ fn literals(line: &str) -> Vec<String> {
     out
 }
 
+/// Rust 文件每一行里字符串字面量的内容，**跨行的也算**（第二批审查后加的，收尾小修：[`literals`] 一行一行看，跨行的字符串——
+/// 行尾 `\` 续行的、直接换行的——第二行起就看不到了）。`"…"` 可以跨行；`'…'` 只认同一行里的（生命周期 `'a` 不能当成字符串的开头
+/// 一路吃下去）；字符串外面的 `//` 到行尾、`/* … */` 是注释。只用在 Rust 上：TS 里的正则（`/"([^"]+)"/`）会把引号配错。
+/// 和 [`literals`] 一起用（两边哪边找到都算），只会比以前严。返回每一行的那些片段（下标同 `lines`）。
+fn literal_lines(lines: &[&str]) -> Vec<Vec<String>> {
+    let mut out = Vec::with_capacity(lines.len());
+    // 跨行带过来的：在哪种引号里（还没收尾），或者在块注释里
+    let mut open: Option<char> = None;
+    let mut block_comment = false;
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        let mut parts = Vec::new();
+        let mut body = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if block_comment {
+                if c == '*' && chars.get(i + 1) == Some(&'/') {
+                    block_comment = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(quote) = open {
+                if c == '\\' {
+                    body.push(c);
+                    if let Some(next) = chars.get(i + 1) {
+                        body.push(*next);
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    parts.push(std::mem::take(&mut body));
+                    open = None;
+                } else {
+                    body.push(c);
+                }
+                i += 1;
+                continue;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'/') {
+                break;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'*') {
+                block_comment = true;
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                open = Some(c);
+                i += 1;
+                continue;
+            }
+            if c == '\'' {
+                // 同一行里收得了尾才算
+                let mut j = i + 1;
+                let mut quoted = String::new();
+                while j < chars.len() && chars[j] != '\'' {
+                    if chars[j] == '\\' && j + 1 < chars.len() {
+                        quoted.push(chars[j]);
+                        j += 1;
+                    }
+                    quoted.push(chars[j]);
+                    j += 1;
+                }
+                if j < chars.len() {
+                    parts.push(quoted);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        // 跨到下一行的：这一行的那一段先算进这一行
+        if open.is_some() && !body.is_empty() {
+            parts.push(body);
+        }
+        out.push(parts);
+    }
+    out
+}
+
 /// 这个文件里有游戏 id 的字符串的行数（注释、`#[cfg(test)]` 的模块不算）。
 fn hits(path: &Path, ids: &[String]) -> usize {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let rust = path.extension().is_some_and(|e| e == "rs");
     let lines: Vec<&str> = text.lines().collect();
+    let continued = if rust {
+        literal_lines(&lines)
+    } else {
+        Vec::new()
+    };
     let mut count = 0;
     for (i, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -244,13 +334,22 @@ fn hits(path: &Path, ids: &[String]) -> usize {
             // 测试模块写在文件末尾（这个仓库的习惯）：后面都是测试
             break;
         }
+        let has_id = |body: &String| {
+            body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|token| ids.iter().any(|id| id == token))
+        };
+        // 跨行字符串里的（注释行的判断管不到它们：字符串里以 `//`、`*` 开头的行照样是字）
+        if continued
+            .get(i)
+            .is_some_and(|parts| parts.iter().any(has_id))
+        {
+            count += 1;
+            continue;
+        }
         if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
             continue;
         }
-        let found = literals(line).iter().any(|body| {
-            body.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .any(|token| ids.iter().any(|id| id == token))
-        });
+        let found = literals(line).iter().any(has_id);
         if found {
             count += 1;
         }
@@ -279,6 +378,29 @@ fn body_files(code_only: bool) -> Vec<PathBuf> {
     walk(&repo().join("crates"), code_only, &mut files);
     walk(&repo().join("apps/desktop"), code_only, &mut files);
     files
+}
+
+/// 跨行的字符串也看（第二批审查：`prompt.rs` 里行尾续行的那句“如 lol”以前漏了）：续行的第二行、直接换行的、字符串里以
+/// `//` 开头的行都算；字符串外面的注释不算，生命周期不会把后面的行当成字符串。
+#[test]
+fn continued_strings_are_scanned() {
+    let ids = vec!["lol".to_string(), "zzz".to_string()];
+    let dir = std::env::temp_dir().join(format!("kotone-no-game-ids-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.rs");
+    let text = [
+        "const A: &str = \"第一行，\\",
+        "  namespace 是游戏插件 id，如 lol；\\",
+        "  最后一行\";",
+        "const B: &str = \"直接换行",
+        "// 字符串里的 zzz",
+        "\";",
+        "fn f<'a>(x: &'a str) {} // 注释里的 lol",
+    ]
+    .join("\n");
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(hits(&file, &ids), 2);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

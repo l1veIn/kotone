@@ -28,6 +28,8 @@ pub(crate) struct RecordingHost {
     pub(crate) states: Mutex<Vec<(std::time::Instant, Value)>>,
     /// 报过的数据源状态（数据开关、可不可用、原因；每次都记，不去重：去重是插件桥那一份做的）。
     pub(crate) sources: Mutex<Vec<(String, bool, Option<String>)>>,
+    /// 关着的自带自动化（文件名；收尾小修 11f：宿主经插件桥告诉插件的）。
+    pub(crate) automations_off: Mutex<HashSet<String>>,
 }
 
 /// 测试宿主的目录编号（同一个测试进程里各不相同）。
@@ -48,6 +50,7 @@ impl RecordingHost {
             client_pid: Mutex::default(),
             states: Mutex::default(),
             sources: Mutex::default(),
+            automations_off: Mutex::default(),
         })
     }
 
@@ -62,6 +65,7 @@ impl RecordingHost {
             client_pid: Mutex::default(),
             states: Mutex::default(),
             sources: Mutex::default(),
+            automations_off: Mutex::default(),
         })
     }
 
@@ -100,6 +104,9 @@ impl Host for RecordingHost {
     }
     fn source_enabled(&self, source: &str) -> bool {
         !self.off.lock().unwrap().contains(source)
+    }
+    fn automation_enabled(&self, name: &str) -> bool {
+        !self.automations_off.lock().unwrap().contains(name)
     }
     fn settings(&self) -> Value {
         json!({})

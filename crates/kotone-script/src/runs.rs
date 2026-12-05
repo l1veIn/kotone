@@ -136,8 +136,10 @@ pub struct ProgramAction {
     /// 发起方（收尾小修 11e，玩家 2026-12-05 定的 #3，锚点原则 7）：伙伴或外部 Agent 用 `automation.run`（她的 `saved.*` 也是）
     /// 跑的这一次是它；这次运行里再 `automation.run` 别的，一路带下去（嵌套洗不掉）。第二档输出（发到游戏聊天、说到游戏语音里、
     /// 叫伙伴）除了照作者那一行，还照这几行各判一次、取严。热键、事件、状态条件、定时、页面上点的、「自动化」页 ▶ 都是空的。
-    /// 只在内存里（不存盘、不对外），和 [`Self::started`] 一样。
-    #[serde(skip)]
+    /// **随执行记录存盘**（第二批审查后改，收尾小修：以前只在内存里，`delaySeconds` / `at` 晚一会儿跑的那一次 Kotone 重开以后
+    /// 就没有发起方了，绕过了锚点原则 7）：空的不写；以前存的没有这个字段，读进来是空的（那时还没有发起方这回事）。不对外：
+    /// 执行记录的对外形状（外壳的 `run_json`）里去掉。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initiators: Vec<kotone_core::catalog::Caller>,
 }
 

@@ -888,6 +888,49 @@ fn the_triggering_event_is_kept_with_the_run() {
     assert!(queue.runs().iter().all(|r| r.program().event.is_some()));
 }
 
+/// 发起方随执行记录存盘（第二批审查后，收尾小修）：她用 `delaySeconds` / `at` 晚一会儿跑的那一次，Kotone 重开以后读回来仍带着
+/// 她（跑的时候第二档输出照样照她那一行判）；没有发起方的不写这个字段，旧记录（没有这个字段）读进来是空的。
+#[test]
+fn initiators_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automation-runs.json");
+    let (queue, _, _) = open_with_launcher(path.clone());
+    let hers = ProgramAction {
+        initiators: vec![Caller::companion()],
+        ..plain("五分钟后喊一句")
+    };
+    let delayed = queue
+        .schedule_program(&Caller::companion(), hers, now_ms() + 300_000)
+        .unwrap();
+    let pressed = queue
+        .schedule_program(&Caller::Player, plain("玩家安排的"), now_ms() + 300_000)
+        .unwrap();
+    drop(queue);
+    let stored = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        stored.matches("\"initiators\"").count(),
+        1,
+        "空的不写：{stored}"
+    );
+    let (queue, _, _) = open_with_launcher(path);
+    assert_eq!(
+        queue.get(&delayed.id).unwrap().program().initiators,
+        [Caller::companion()]
+    );
+    assert!(queue
+        .get(&pressed.id)
+        .unwrap()
+        .program()
+        .initiators
+        .is_empty());
+    // 旧记录：没有这个字段，读进来是空的
+    let old: ProgramAction = serde_json::from_value(serde_json::json!({
+        "name": "旧的", "source": "say('hi')"
+    }))
+    .unwrap();
+    assert!(old.initiators.is_empty());
+}
+
 /// ADR 046 D4：结果不可信的工具，程序只拿到 `{status}`（小写英文词才带上，否则 "ok"）；没成只有“没成”。
 #[test]
 fn programs_only_see_the_status_of_untrusted_tool_results() {

@@ -849,6 +849,8 @@ pub(crate) struct Managed {
     listens: Mutex<BTreeMap<String, crate::bridge::ListenSource>>,
     /// 下一路的编号（这个插件里不重）。
     listen_serial: std::sync::atomic::AtomicU64,
+    /// 发自带自动化开关通知排的队（[`Shared::push_switches`]，收尾小修 11f）。
+    switches_turn: tokio::sync::Mutex<()>,
 }
 
 /// 一次工具调用在进行（[`Managed::tool_calls`] 记上这个工具，结束、被取消时去掉）。
@@ -1014,6 +1016,8 @@ pub(crate) struct Shared {
     /// 凭据库里哪些条目存着（条目名 → 存没存，[`Shared::secret_is_set`]）：第一次问到读一次，之后经宿主存、删的时候跟着改，
     /// 不再为看有没有每次读出明文（配置目录、插件页表单都要问）。
     secrets_known: Mutex<BTreeMap<String, bool>>,
+    /// 外壳交来的每个插件带的每条自动化开没开（插件 id → 文件名 → 开着；收尾小修 11f，[`PluginHost::set_automation_switches`]）。
+    switches: Mutex<BTreeMap<String, BTreeMap<String, bool>>>,
 }
 
 /// 插件宿主。进程里一份（外壳）；测试各建各的。
@@ -1052,6 +1056,7 @@ impl PluginHost {
                 folders: Mutex::new(BTreeMap::new()),
                 embedded: Mutex::new(BTreeMap::new()),
                 secrets_known: Mutex::new(BTreeMap::new()),
+                switches: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -1156,6 +1161,7 @@ impl PluginHost {
             elevation_tickets: Default::default(),
             listens: Mutex::new(BTreeMap::new()),
             listen_serial: std::sync::atomic::AtomicU64::new(1),
+            switches_turn: tokio::sync::Mutex::new(()),
             manifest,
         });
         // 清单 `[state]` 的字段说明注册进地基共享状态表（ADR 075 第 2 期，`state.schema` 查得到）；在登记表的锁里做，和拿掉时的
@@ -2352,6 +2358,8 @@ impl Shared {
                     *managed.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(conn);
                     managed.log.line("kotone", "启动了");
                     self.set_status(&managed, Status::Running, None);
+                    // 自带自动化开关（收尾小修 11f）：接上桥时给一份记着的全量
+                    self.push_switches(&managed).await;
                     // 清单 `[[watches]]`：宿主替插件定时调只读工具（ADR 065 第 5 期）
                     watch::spawn(&self, &managed, generation);
                     Ok(())

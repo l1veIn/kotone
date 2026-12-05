@@ -898,7 +898,7 @@ pub fn tools_called(source: &str) -> Result<Vec<String>, String> {
         };
         if !is_tool_name(name) {
             return Err(format!(
-                "tool(\"{}\") 的工具名不对：工具名是 music、lol.match 这样的（字母开头，只有字母、数字、_ - .，\
+                "tool(\"{}\") 的工具名不对：工具名是 music、game-library.focus 这样的（字母开头，只有字母、数字、_ - .，\
                  最多 64 个字符）",
                 name.chars().take(64).collect::<String>()
             ));
@@ -1096,12 +1096,12 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
     out
 }
 
-/// 程序里当全局名字用到的名字（保守：字段 `a.b`、方法 `a:b`、表键 / 赋值目标 `b = …` 不算，`_G.b` 算）。
 /// 程序里调了这个全局函数没有（照源码判，注释和字符串里的不算；收尾小修 11e：安排前看用不用第二档输出）。
 pub fn calls(source: &str, function: &str) -> bool {
     used_names(source).contains(&function)
 }
 
+/// 程序里当全局名字用到的名字（保守：字段 `a.b`、方法 `a:b`、表键 / 赋值目标 `b = …` 不算，`_G.b` 算）。
 fn used_names(source: &str) -> Vec<&str> {
     let tokens = tokens(source);
     let mut out = Vec::new();
@@ -2088,6 +2088,30 @@ impl AutomationLibrary {
         out
     }
 
+    /// 每个现在装着的插件带的每条自动化“在不在用”（插件 id → 文件名 → 开着；收尾小修 11f，插件桥的自带自动化开关通知）：
+    /// 实例开着（还没有实例的照说明的 `default_enabled`，和 [`Self::switches`] 一样），**或者**玩家从它复制出来的普通自动化
+    /// 还开着（触发或定时开着；两样都没有的——只靠热键、▶ 跑的——也算开着：拿不准就照旧采集）。没装着的插件不在里面。
+    pub fn plugin_switches(&self) -> BTreeMap<String, BTreeMap<String, bool>> {
+        let state = self.state.lock().unwrap();
+        let bundles = self.bundles.lock().unwrap();
+        let mut out: BTreeMap<String, BTreeMap<String, bool>> = BTreeMap::new();
+        for bundle in bundles.iter() {
+            let own = out.entry(bundle.plugin.clone()).or_default();
+            for bundled in &bundle.automations {
+                let instance = instance_in(&state, &bundle.plugin, &bundled.id)
+                    .map_or(bundled.default_enabled, |i| i.enabled);
+                let copy = state.automations.iter().any(|a| {
+                    a.forked_from
+                        .as_ref()
+                        .is_some_and(|f| f.plugin == bundle.plugin && f.automation == bundled.id)
+                        && copy_in_use(a)
+                });
+                own.insert(bundled.id.clone(), instance || copy);
+            }
+        }
+        out
+    }
+
     /// 卸载插件（ADR 067 第 2 期）：它的实例全部去掉（不再跑；参数不留）。`drop_copies`：玩家选了“不留”时，连从它的实例复制出来的
     /// 普通自动化也删（默认留：它们已经是玩家自己的了）。返回删掉的复制品 id。
     pub fn remove_plugin(&self, plugin: &str, drop_copies: bool) -> Result<Vec<String>, String> {
@@ -2545,6 +2569,16 @@ impl AutomationLibrary {
     fn persist(&self, stored: &StoredAutomations) -> Result<(), String> {
         let bytes = serde_json::to_vec(stored).map_err(|e| e.to_string())?;
         write_atomic(&self.path, &bytes, "自动化")
+    }
+}
+
+/// 复制出来的普通自动化还在不在用（[`AutomationLibrary::plugin_switches`]）：触发或定时有一个开着；两样都没有（只靠热键、▶）算在用。
+fn copy_in_use(automation: &Automation) -> bool {
+    match (&automation.on, &automation.schedule) {
+        (None, None) => true,
+        (on, schedule) => {
+            on.as_ref().is_some_and(|t| t.enabled()) || schedule.as_ref().is_some_and(|s| s.enabled)
+        }
     }
 }
 

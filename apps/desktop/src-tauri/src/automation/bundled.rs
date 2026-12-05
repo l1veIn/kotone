@@ -451,6 +451,8 @@ pub fn refresh(app: &AppHandle) {
     }
     let _ = app.emit("kotone://automations-updated", ());
     super::hotkeys_follow(app);
+    // 升级、装上 / 卸掉插件以后开关可能变了：告诉插件（收尾小修 11f）
+    super::switches_follow(app);
 }
 
 /// 在另一个线程里重新交一遍（从插件宿主的回调、设置的事务里调，不在它们的锁里读文件）。

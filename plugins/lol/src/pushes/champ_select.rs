@@ -387,7 +387,8 @@ pub(crate) fn champ_select_data(
 }
 
 impl LolPlugin {
-    /// 每一轮：选英雄时算卡片的数据（“用网上的统计”开着时才取网上的数据，以前推送要它）、报 `lol.champ_select`（本机客户端的
+    /// 每一轮：选英雄时算卡片的数据（“用网上的统计”和自带的自动化“选英雄时强度和出装”都开着时才取网上的数据，
+    /// [`super::champ_select_stats`]）、报 `lol.champ_select`（本机客户端的
     /// 事实，事实变了才报）；离开选英雄时卡片数据标上结束了、报 ended（带进没进游戏：被秒退、回到房间的是 false）。
     pub(super) async fn champ_select_card(&self, host: &dyn Host, lcu: &Lcu, phase: &str) {
         if phase != "ChampSelect" {
@@ -427,7 +428,7 @@ impl LolPlugin {
             .unwrap()
             .champ_select
             .key(|| run_key(&session, &flow, super::now_ms()));
-        if host.source_enabled(SOURCE_STATS) {
+        if super::champ_select_stats(host) {
             if let Some(panel) = self.champ_select_panel(host, lcu, &session, queue).await {
                 self.card_store(host)
                     .save("champ_select", &key, &panel, super::now_ms());
@@ -1575,5 +1576,69 @@ pub(crate) mod tests {
             .champ_select_card(fake.as_ref(), &picked, "InProgress")
             .await;
         assert_eq!(fake.events().len(), 3);
+    }
+
+    /// 收尾小修 11f（玩家定的 1 下半）：“用网上的统计”开着、自带的自动化“选英雄时强度和出装”关着——选英雄几轮都一次不去网上要
+    /// （假数据源计数，不连网），事件照报（`hasCard` 是 false）；打开以后下一轮就去要；她的工具不受影响（不经这里）。
+    #[tokio::test]
+    async fn champ_select_off_means_no_stats_fetched() {
+        use std::collections::HashMap;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        use crate::test_host::{serve, RecordingHost};
+
+        let flow = json!({"gameData": {"gameId": 0, "queue": {"id": 420}}});
+        let lcu = serve(HashMap::from([
+            (
+                paths::CHAMP_SELECT.to_string(),
+                json!({
+                    "localPlayerCellId": 1,
+                    "myTeam": [
+                        {"cellId": 0, "championId": 157, "assignedPosition": "middle"},
+                        {"cellId": 1, "championId": 24, "assignedPosition": "top"}
+                    ]
+                }),
+            ),
+            (paths::SESSION.to_string(), flow),
+        ]))
+        .await;
+        let plugin = LolPlugin::new();
+        let fake = RecordingHost::new(&[]);
+        assert!(plugin
+            .stats
+            .set(crate::stats::Stats::new(fake.data_dir().join("stats")).offline())
+            .is_ok());
+        let fetches = || plugin.stats.get().unwrap().fetches.load(SeqCst);
+        fake.automations_off
+            .lock()
+            .unwrap()
+            .insert(super::super::AUTOMATION_CHAMP_SELECT.into());
+        assert!(!super::super::champ_select_stats(fake.as_ref()));
+        for _ in 0..3 {
+            plugin
+                .champ_select_card(fake.as_ref(), &lcu, "ChampSelect")
+                .await;
+        }
+        assert_eq!(fetches(), 0, "关着：一次都没去网上要");
+        let events = fake.events();
+        assert_eq!(events.len(), 1, "事实照报");
+        assert_eq!(events[0].1["hasCard"], false);
+        // 打开：下一轮就去要（假数据源不连网，只数）
+        fake.automations_off.lock().unwrap().clear();
+        assert!(super::super::champ_select_stats(fake.as_ref()));
+        plugin
+            .champ_select_card(fake.as_ref(), &lcu, "ChampSelect")
+            .await;
+        let after_on = fetches();
+        assert!(after_on > 0, "开着：照旧去要");
+        // 再关上：下一轮又不要了
+        fake.automations_off
+            .lock()
+            .unwrap()
+            .insert(super::super::AUTOMATION_CHAMP_SELECT.into());
+        plugin
+            .champ_select_card(fake.as_ref(), &lcu, "ChampSelect")
+            .await;
+        assert_eq!(fetches(), after_on);
     }
 }

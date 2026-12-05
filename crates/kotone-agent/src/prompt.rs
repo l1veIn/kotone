@@ -104,7 +104,7 @@ const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 - 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.save、models.download）的事，交给后台去做。\n\
 - 页面：插件工具的结果带页面的（例如查战绩），聊天里会自动出现一张卡片，玩家点开就是完整页面，你不用把数据念全、也不用再打开；\
 玩家说“打开 / 给我看看”某个页面（某人的战绩、英雄联盟插件、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。\n\
-- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是游戏插件 id，如 lol；字段不清楚先 state.schema），\
+- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），\
 不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
 
 /// 后台手上的工具（几乎全部）。

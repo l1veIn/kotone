@@ -341,6 +341,11 @@ pub mod notification {
     /// 宿主那边停了这一路（不是插件自己停的：本地语音识别被玩家停了、识别起不来、要听的程序都退出了）：[`super::ListenEnded`]。
     /// 带着宿主在这一路发过的最后一句是第几句（[`super::ListenEnded::after`]），SDK 交完那几句再交它。
     pub const LISTEN_ENDED: &str = "notifications/kotone/listen_ended";
+    /// 自带自动化开关状态（收尾小修 11f，锚点原则 5“自带自动化开关通知”）：[`super::AutomationSwitches`]，这个插件带的
+    /// **每一条**自动化现在开没开（全量）。两个时机：插件起来（接上桥）时给一份（宿主那时已经知道的话），之后任一条变了
+    /// （「自动化」页、`config.set`、撤销、升级、复制、卸掉）再给一份全量。插件拿它决定后台采集要不要做（没人用就不截屏、
+    /// 不去网上拉）；工具照旧。没实现它的插件忽略这条通知就行（插件标准 0.x 只加不减）。没收到过时当“都开着”（和以前一样）。
+    pub const AUTOMATIONS: &str = "notifications/kotone/automations";
 }
 
 /// 听哪一路（`kotone/listen.start`）。
@@ -623,6 +628,14 @@ pub const MAX_PLAYER_STARTED_KEY_CHARS: usize = 32;
 pub struct SettingsChanged {
     /// 改了的字段（短名）。
     pub changed: Vec<String>,
+}
+
+/// `notifications/kotone/automations` 的参数（收尾小修 11f）：这个插件带的每条自动化（`automations/<名>.luau` 的文件名，
+/// 不带 `.luau`）→ 开着没有。**开着** = 那条自带的自动化开着，或者玩家从它复制出来的那条（改过源码、不再跟着插件升级的）
+/// 开着——两样都关着才算关（复制的那条还在用同样的事件）。宿主没交来的（插件没带的、宿主还不知道的）当开着。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AutomationSwitches {
+    pub automations: std::collections::BTreeMap<String, bool>,
 }
 
 /// `kotone/settings.migrate` 的参数。

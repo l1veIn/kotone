@@ -234,6 +234,8 @@ impl Rig {
             );
         }
         self.library.set_bundles(bundles).unwrap();
+        // 收尾小修 11f：和桌面端 `bundled::refresh` 一样，交完以后把开关交给插件宿主
+        crate::automation::follow_switches(&self.host, &self.library);
     }
 
     /// 这一刻的整份目录（桌面端 `config_cmd::catalog` 的拼法）。
@@ -319,10 +321,13 @@ impl Store for Rig {
     }
 
     /// 「自动化」页那个开关同一条路（收尾小修 11c）。
+    /// 收尾小修 11f：和桌面端一样，库改好以后把开关交给插件宿主（`automation::set_instance` → `switches_follow`）。
     fn apply_switch(&self, automation: &str, enabled: bool) -> Result<(), String> {
         self.library
             .set_instance(automation, Some(enabled), None)
-            .map(|_| ())
+            .map(|_| ())?;
+        crate::automation::follow_switches(&self.host, &self.library);
+        Ok(())
     }
 }
 
@@ -1168,14 +1173,23 @@ fn config_set_and_set_params_agree_on_permissions() {
     // 「这段对话都允许」分开记：kotone-agent 的 `config_set_on_plugins_also_asks_like_set_params_and_grants_apart`
     // 程序里：automation.set_params 调不了；config.set 改这些由处理函数拒，改地基的照旧
     let program = Caller::automation("a-1", Author::Player);
-    let refused = config_cmd::params_permitted(TOOL_CONFIG_SET, &program, &[WHOSE.to_string()]);
+    let no_switch = |_: &str| false;
+    let refused =
+        config_cmd::params_permitted(TOOL_CONFIG_SET, &program, &[WHOSE.to_string()], &no_switch);
     assert!(refused.is_err());
-    assert!(config_cmd::params_permitted(TOOL_CONFIG_SET, &program, &[MERGE.to_string()]).is_ok());
+    assert!(config_cmd::params_permitted(
+        TOOL_CONFIG_SET,
+        &program,
+        &[MERGE.to_string()],
+        &no_switch
+    )
+    .is_ok());
     // 玩家自己（回执上的「撤销」）不拦
     assert!(config_cmd::params_permitted(
         kotone_core::catalog::host::TOOL_CONFIG_REVERT,
         &Caller::Player,
-        &[WHOSE.to_string()]
+        &[WHOSE.to_string()],
+        &no_switch
     )
     .is_ok());
 }
@@ -1235,13 +1249,16 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
     // 权限：她默认允许；「设置 → 权限」把“改自动化参数”设成禁止就拒（和改参数一样）
     let her = Caller::companion();
     let keys_set = [ULT_SWITCH.to_string()];
+    let is_switch = config_cmd::switch_in(&registry);
+    assert!(is_switch(ULT_SWITCH));
     let allowed = kotone_core::permissions::Table::default();
     assert!(config_cmd::params_permitted_in(
         kotone_core::catalog::host::TOOL_CONFIG_SET,
         &her,
         &keys_set,
         false,
-        &allowed
+        &allowed,
+        &is_switch,
     )
     .is_ok());
     let mut denied = kotone_core::permissions::Table::default();
@@ -1255,6 +1272,7 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
         &keys_set,
         false,
         &denied,
+        &is_switch,
     )
     .unwrap_err();
     assert!(
@@ -1277,7 +1295,8 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
         &own_program,
         &[WHOSE.to_string()],
         true,
-        &with_lol
+        &with_lol,
+        &is_switch,
     )
     .is_ok());
     let program_switch = config_cmd::params_permitted_in(
@@ -1286,12 +1305,25 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
         &keys_set,
         true,
         &with_lol,
+        &is_switch,
     )
     .unwrap_err();
     assert!(
         format!("{program_switch:?}").contains("程序里不能"),
         "{program_switch:?}"
     );
+    // 第二批审查：认开关照目录里登记的那一项，不照键名——参数里叫 `enabled` 的（参数先登记、开关登记不上，目录里那一项是参数）
+    // 照参数放行。这里让目录说这个键是参数
+    let param_named_enabled = format!("automation.lol.{ITEM}.enabled");
+    assert!(config_cmd::params_permitted_in(
+        kotone_core::catalog::host::TOOL_CONFIG_SET,
+        &own_program,
+        std::slice::from_ref(&param_named_enabled),
+        true,
+        &with_lol,
+        &|key: &str| key != param_named_enabled && is_switch(key),
+    )
+    .is_ok());
 
     // 关
     let off = ops::set(
@@ -1349,4 +1381,142 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
             .is_empty()
     );
     rig.shutdown();
+}
+
+// ---------------------------------------------------------------- 收尾小修 11f：自带自动化开关通知
+
+impl Rig {
+    /// 等跑着的 hello 把收到的自带自动化开关（`notifications/kotone/automations`）记进状态，等到是 `want` 为止。
+    fn hello_saw_switches(&self, want: &Value) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            let seen = self
+                .host
+                .state_of("hello")
+                .and_then(|s| s.get("automations").cloned());
+            if seen.as_ref() == Some(want) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+}
+
+/// 玩家定的 1 下半（锚点原则 5“自带自动化开关通知”）：交给自动化库以后插件收到一份全量；她 `config.set` 关掉一条，插件收到；
+/// 玩家点「撤销」打开回来，插件也收到；「自动化」页那个开关同一条路。英雄联盟在宿主里装着、没起来：宿主记着最新的那份
+/// （起来时给它）。
+#[test]
+fn plugins_hear_their_switches_from_config_set_and_undo() {
+    let rig = Rig::new();
+    let registry = rig.catalog();
+    let history = rig.history();
+    // 一开始（交给库的那一下）：照各条的 default_enabled
+    let initial =
+        json!({"greet-aloud": true, "greet-ask": false, "greet-card": true, "greet-chat": false});
+    assert!(rig.hello_saw_switches(&initial), "接上以后收到一份全量");
+    let lol = rig.host.automation_switches("lol").expect("英雄联盟也交了");
+    assert_eq!(lol.len(), 17);
+    assert!(lol["augment-pick"]);
+    assert!(!lol["scout-on-loading"]);
+
+    // 她 config.set 关掉“打招呼的卡片”
+    let changed = ops::set(
+        &registry,
+        &rig,
+        &history,
+        &Caller::companion(),
+        &[SetChange {
+            key: "automation.hello.greet-card.enabled".into(),
+            value: json!(false),
+        }],
+        "玩家说别放卡片了",
+    )
+    .unwrap();
+    let id = changed.change_id.clone().unwrap();
+    let off =
+        json!({"greet-aloud": true, "greet-ask": false, "greet-card": false, "greet-chat": false});
+    assert!(rig.hello_saw_switches(&off), "config.set 关掉的插件收到了");
+
+    // 玩家点「撤销」
+    ops::revert(
+        &registry,
+        &rig,
+        &history,
+        &Caller::Player,
+        &RevertTarget::Change(id),
+        None,
+    )
+    .unwrap();
+    assert!(rig.hello_saw_switches(&initial), "撤销的插件也收到了");
+
+    // 英雄联盟的“海斗三选一”：关掉以后宿主记着（它没起来，起来时给它）
+    ops::set(
+        &registry,
+        &rig,
+        &history,
+        &Caller::Player,
+        &[SetChange {
+            key: "automation.lol.augment-pick.enabled".into(),
+            value: json!(false),
+        }],
+        "玩家说海斗三选一不用看了",
+    )
+    .unwrap();
+    assert!(!rig.host.automation_switches("lol").unwrap()["augment-pick"]);
+    rig.shutdown();
+}
+
+/// 改了源码复制出来的那条还开着：插件那边照旧当开着（复制的那条还在用同样的事件）；复制的那条也关了才算关。
+#[test]
+fn a_forked_copy_keeps_the_switch_on() {
+    let rig = Rig::new();
+    let card = "hello.greet-card";
+    let original = rig.library.get(card).unwrap();
+    let mut draft = draft_of(&original);
+    let kotone_script::library::AutomationBody::Program(program) = &mut draft.action;
+    program.source = format!("{}\n-- 玩家改了一行\n", program.source);
+    let settings = rig.shell.repo.snapshot();
+    let copy = rig
+        .library
+        .save(
+            draft,
+            kotone_script::library::CreatedBy::User,
+            &events(&rig.host, &settings),
+        )
+        .unwrap();
+    crate::automation::follow_switches(&rig.host, &rig.library);
+    assert_eq!(rig.library.switches()[card], json!(false), "原来那条关掉了");
+    assert!(
+        rig.host.automation_switches("hello").unwrap()["greet-card"],
+        "复制的那条开着：照旧"
+    );
+    // 复制的那条也关了（触发关掉）
+    let mut draft = draft_of(&copy);
+    if let Some(on) = draft.on.as_mut() {
+        on.set_enabled(false);
+    }
+    rig.library
+        .save(
+            draft,
+            kotone_script::library::CreatedBy::User,
+            &events(&rig.host, &settings),
+        )
+        .unwrap();
+    crate::automation::follow_switches(&rig.host, &rig.library);
+    assert!(!rig.host.automation_switches("hello").unwrap()["greet-card"]);
+    rig.shutdown();
+}
+
+/// 照现在的样子拼一份草稿（「自动化」页保存时交来的那种）。
+fn draft_of(a: &kotone_script::library::Automation) -> kotone_script::library::AutomationDraft {
+    kotone_script::library::AutomationDraft {
+        id: Some(a.id.clone()),
+        name: a.name.clone(),
+        description: a.description.clone(),
+        params: a.params.clone(),
+        action: a.action.clone(),
+        schedule: a.schedule.clone(),
+        on: a.on.clone(),
+    }
 }

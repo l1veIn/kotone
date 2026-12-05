@@ -16,6 +16,9 @@
 //! - **事件、数据源状态、日志**：按先后排一个队发（一个任务）：事件带 `game = "lol"`、游戏时间，不带对局 id（和旧插件表报到
 //!   总线的一样：`Event::in_game(game).at_game_time(t)`）；读不到客户端时报 `source.status("client", 不可用, 原因)`（ADR 068，
 //!   照 CS2），读到了报回可用，变了才报。
+//! - **自带的自动化开没开**（收尾小修 11f）：宿主经插件桥通知（`notifications/kotone/automations`），SDK 记着，
+//!   [`BridgeHost`] 照它答 [`Host::automation_enabled`]（没收到过当开着）。后台只为某条自动化做的采集照它停：“海斗三选一”关着
+//!   不截屏识别、不问要不要下载识别模型；“选英雄时强度和出装”关着不去网上拉统计（[`crate::pushes`]）。
 //! - **数据开关**：插件桥没有“开关变了”的通知，开关由外壳在建插件时交进来（[`Switch`]，现读；照 CS2 7a 的先例）；[`server`] 照
 //!   清单里每个开关的默认值（“操作客户端”默认关）。
 //! - **日志**：`crate::log::set_sink` 接到桥的 `log`（info 级，和事件同一个队）；桥断了以后写回 stderr。
@@ -559,6 +562,10 @@ impl Host for BridgeHost {
     }
     fn source_enabled(&self, source: &str) -> bool {
         (self.switch)(source)
+    }
+    /// 照宿主最近一次说的（`notifications/kotone/automations`，SDK 记着；收尾小修 11f）：没说过当开着。
+    fn automation_enabled(&self, name: &str) -> bool {
+        self.bridge.automation_enabled(name)
     }
     fn app_version(&self) -> String {
         self.bridge.host().map(|h| h.kotone).unwrap_or_default()

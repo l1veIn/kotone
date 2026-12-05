@@ -192,6 +192,8 @@ pub enum OcrError {
     ResponseInvalid(String),
     /// 本地推理失败。
     Engine(String),
+    /// 本机识别排队太长、这一次被让掉了（地基的本地识别队，收尾小修 11g）：过一会儿再试。
+    Busy(String),
 }
 
 impl std::fmt::Display for OcrError {
@@ -221,6 +223,7 @@ impl std::fmt::Display for OcrError {
             Self::Transport { message, .. } => write!(f, "在线 OCR 传输失败: {message}"),
             Self::ResponseInvalid(m) => write!(f, "OCR 响应无效: {m}"),
             Self::Engine(m) => write!(f, "本地 OCR 推理失败: {m}"),
+            Self::Busy(m) => write!(f, "本机文字识别正忙: {m}"),
         }
     }
 }

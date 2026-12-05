@@ -58,6 +58,12 @@ pub struct Stats {
     aramhex: Mutex<Option<(SystemTime, Arc<aramhex::Dataset>)>>,
     nicknames: Mutex<Option<(SystemTime, Arc<nicknames::Nicknames>)>>,
     statics: Mutex<Option<(SystemTime, Arc<statics::Statics>)>>,
+    /// 测试用（收尾小修 11f）：去网上要了几次（下载、OP.GG 调用；不管成没成）。
+    #[cfg(test)]
+    pub(crate) fetches: std::sync::atomic::AtomicUsize,
+    /// 测试用：不连网（要的时候只记一次、直接说连不上）。
+    #[cfg(test)]
+    offline: bool,
 }
 
 fn hash(text: &str) -> String {
@@ -92,7 +98,29 @@ impl Stats {
             aramhex: Mutex::new(None),
             nicknames: Mutex::new(None),
             statics: Mutex::new(None),
+            #[cfg(test)]
+            fetches: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            offline: false,
         }
+    }
+
+    /// 测试用：不连网，只数要了几次（[`Stats::fetches`]）。
+    #[cfg(test)]
+    pub(crate) fn offline(mut self) -> Self {
+        self.offline = true;
+        self
+    }
+
+    /// 测试用：记一次去网上要；不连网的直接说连不上。
+    #[cfg(test)]
+    fn count_fetch(&self) -> Result<(), String> {
+        self.fetches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.offline {
+            return Err("测试里不连网".into());
+        }
+        Ok(())
     }
 
     /// 测试用：OP.GG 换成本地的测试服务器。
@@ -107,6 +135,8 @@ impl Stats {
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        self.count_fetch()?;
         let response = self
             .http
             .get(url)
@@ -443,6 +473,8 @@ impl Stats {
         arguments: Value,
         version: &str,
     ) -> Result<String, String> {
+        #[cfg(test)]
+        self.count_fetch()?;
         let _slot = self
             .opgg_slots
             .acquire()

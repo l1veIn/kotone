@@ -175,6 +175,14 @@ async fn settings_changed(bridge: kotone_plugin::sdk::Bridge, changed: Vec<Strin
         .await;
 }
 
+/// 自带的自动化开关变了（收尾小修 11f）：记进状态（让人看得到插件收到了）。
+async fn automations_changed(
+    bridge: kotone_plugin::sdk::Bridge,
+    switches: std::collections::BTreeMap<String, bool>,
+) {
+    let _ = bridge.state_patch(json!({ "automations": switches })).await;
+}
+
 /// 第 1 版（布尔 `formal`）→ 第 2 版（选项 `tone`）。招呼语原样留着。
 async fn migrate(
     _bridge: kotone_plugin::sdk::Bridge,
@@ -216,6 +224,7 @@ pub fn server() -> PluginServer {
         .app(CARD, APP_HTML)
         .app(SIDEBAR, MINI_HTML)
         .on_settings_changed(settings_changed)
+        .on_automations_changed(automations_changed)
         .on_migrate(migrate)
         .on_stop(|bridge, reason| async move {
             bridge

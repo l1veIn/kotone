@@ -81,6 +81,13 @@ async fn raw(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     if args["fail"].as_bool() == Some(true) {
         return Err(ToolError::new("说好了没做成"));
     }
+    // switch：SDK 记着的那条自带自动化开没开（收尾小修 11f；probe 没注册 on_automations_changed）
+    if let Some(name) = args["switch"].as_str() {
+        return Ok(ToolOutput::json(json!({
+            "enabled": ctx.bridge().automation_enabled(name),
+            "known": ctx.bridge().automation_switches().is_some(),
+        })));
+    }
     let name = args["method"].as_str().unwrap_or_default().to_string();
     if name.is_empty() {
         return Ok(ToolOutput::json(json!({})));
@@ -2054,4 +2061,63 @@ async fn download_ocr(ctx: Context, _args: Value) -> Result<ToolOutput, ToolErro
             Err(e) => json!({"error": e.kind.map(|k| k.name()), "message": e.message}),
         },
     ))
+}
+
+/// 收尾小修 11f：插件没注册 `on_automations_changed`（probe 就没有）时收到自带自动化开关通知不出错，工具照常；SDK 照样记着，
+/// `automation_enabled` 查得到；没收到过、名单里没有的当开着。
+#[tokio::test]
+async fn automation_switches_without_a_hook_do_no_harm() {
+    let host = FakeHost::start(server()).await.unwrap();
+    let ask = |name: &'static str| json!({"switch": name});
+    let out = host.call_tool("probe.raw", ask("augment")).await.unwrap();
+    assert_eq!(
+        out.structured.unwrap(),
+        json!({"enabled": true, "known": false}),
+        "还没收到过：当开着"
+    );
+    host.set_automations(
+        [("augment".to_string(), false), ("draft".to_string(), true)]
+            .into_iter()
+            .collect(),
+    )
+    .await;
+    let start = Instant::now();
+    loop {
+        let out = host.call_tool("probe.raw", ask("augment")).await.unwrap();
+        assert!(!out.is_error);
+        if out.structured.as_ref().unwrap()["enabled"] == false {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "没记下");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let out = host.call_tool("probe.raw", ask("draft")).await.unwrap();
+    assert_eq!(out.structured.unwrap()["enabled"], true);
+    let out = host.call_tool("probe.raw", ask("other")).await.unwrap();
+    assert_eq!(
+        out.structured.unwrap(),
+        json!({"enabled": true, "known": true}),
+        "名单里没有的当开着"
+    );
+    // 一开始就交了的（像 Kotone 接上桥时那样）
+    let host2 = FakeHost::start_with(
+        server(),
+        Fake {
+            automations: Some([("augment".to_string(), false)].into_iter().collect()),
+            ..Fake::default()
+        },
+    )
+    .await
+    .unwrap();
+    let start = Instant::now();
+    loop {
+        let out = host2.call_tool("probe.raw", ask("augment")).await.unwrap();
+        if out.structured.as_ref().unwrap()["enabled"] == false {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "接上时那份没记下");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.close().await;
+    host2.close().await;
 }

@@ -1095,6 +1095,11 @@ mod tests {
             .iter()
             .chain(kotone_core::catalog::host::REWORDED_IN_068_9E)
         {
+            // 058 快照以后才有的工具（config.search / config.set……）上面已经照目录比过、拿掉了，不用还原
+            if !old.iter().any(|t| t["name"] == mcp_name(tool)) {
+                assert!(listed.iter().all(|t| t["name"] != mcp_name(tool)), "{tool}");
+                continue;
+            }
             let at_tool = at(&listed, &mcp_name(tool));
             let text = listed[at_tool]["description"].as_str().unwrap().to_string();
             assert_eq!(text.matches(now).count(), 1, "{tool}");

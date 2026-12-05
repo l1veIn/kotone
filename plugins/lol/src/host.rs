@@ -30,6 +30,12 @@ pub trait Host: Send + Sync {
     fn state_put(&self, _value: Value) {}
     /// 插件里的某个数据开关（清单 `[[sources]]` 的 id）开着没有（插件关着时也是关）。
     fn source_enabled(&self, source: &str) -> bool;
+    /// 插件自带的某条自动化（`automations/<name>.luau` 的文件名）开着没有（收尾小修 11f）：插件桥那一份照宿主的通知答
+    /// （那条关着、玩家从它复制的那条也关着才是 false）；宿主没说过、测试的假宿主默认开着（和以前一样）。
+    fn automation_enabled(&self, name: &str) -> bool {
+        let _ = name;
+        true
+    }
     /// Kotone 的版本（告诉 OP.GG 是哪个应用在用它的接口）。
     fn app_version(&self) -> String {
         String::new()

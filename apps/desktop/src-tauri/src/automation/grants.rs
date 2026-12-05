@@ -113,8 +113,9 @@ pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
 /// - 叫伙伴（`ask`）由她发起的：叫的就是她自己，她那一行没有“叫她”这一格，只认玩家按名字设的规则（外部 Agent 发起的照影响
 ///   分级“对外”，没设成完全信任的不叫）。
 ///
-/// 拒了的原因写明是发起方那一行、不是自动化坏了，以 [`PERMISSION_DENIED`] 开头（执行记录、程序里 `raise = false` 的回执里玩家
-/// 也看得到：她写成“她”）。
+/// 拒了的原因以 [`PERMISSION_DENIED`] 开头。跑的时候拒的（这里）后面是给玩家听、看的一句（第二批审查后：一键喊话把
+/// `raise = false` 回执里的原因念出来，执行记录里也是它）：“她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改”，不说
+/// “发起方”、不说“请玩家”；回执里代号另放（`code`）。安排前交回给她、外部 Agent 的（[`initiators_allow`]）照旧写明是发起方的权限。
 pub(crate) fn initiator_gate(
     table: &Table,
     initiators: &[Caller],
@@ -150,12 +151,38 @@ fn initiator_refusal(
             request = request.with_effect(cap.effect);
         }
         let what = permissions::second_tier_label(output);
+        let decision = table.decide(who, &request);
+        if matches!(decision, Decision::Allow) {
+            continue;
+        }
+        // 跑的时候（`you` 没有）：给玩家听、看的一句
+        if you.is_none() {
+            let name = initiator_row(who);
+            let refused = match decision {
+                Decision::Deny { .. } => (
+                    2,
+                    format!(
+                        "{PERMISSION_DENIED}：{name}那一行不允许{what}，可以在「设置 → 权限」里改"
+                    ),
+                ),
+                _ => (
+                    1,
+                    format!(
+                        "{PERMISSION_DENIED}：{name}那一行{what}要先问，这次没做，可以在「设置 → 权限」里改成允许"
+                    ),
+                ),
+            };
+            if worst.as_ref().map_or(true, |(rank, _)| refused.0 > *rank) {
+                worst = Some(refused);
+            }
+            continue;
+        }
         let row = if you == Some(who) {
             "你".to_string()
         } else {
             format!("发起这次运行的{}", initiator_row(who))
         };
-        let refused = match table.decide(who, &request) {
+        let refused = match decision {
             Decision::Allow => continue,
             Decision::Deny { reason } => (
                 2,

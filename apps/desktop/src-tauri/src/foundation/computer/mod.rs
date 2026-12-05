@@ -178,11 +178,14 @@ fn crop_ratio(image: &RgbaImage, [x, y, w, h]: [f64; 4]) -> RgbaImage {
 /// [`super::ocr_engines::pick_local`]），一个都没装时报错、不截图。
 /// 盖在游戏上的 Kotone 窗口（悬浮窗、覆盖层的穿透层：弹幕和屏幕标注，ADR 074）建的时候都设了不进截图
 /// （`window::exclude_from_capture`），不会把自己画的东西认进去。
+/// 截图经地基的短窗帧复用（[`crate::foundation::screen::view`]），识别排地基的本地识别队（[`super::ocr_queue`]）；
+/// `cancel`：插件那一次调用被丢下时取消，排着的当场出队（收尾小修 11g）。
 pub fn screen_text(
     app: &AppHandle,
     process: &str,
     region: [f64; 4],
     local_only: bool,
+    cancel: &kotone_core::ocr::OcrCancel,
 ) -> Result<Vec<kotone_plugin::bridge::ScreenText>, String> {
     if local_only {
         if let kotone_plugin::bridge::LocalOcr::Missing { .. } =
@@ -204,9 +207,9 @@ pub fn screen_text(
     let [rx, ry, rw, rh] = region;
     let crop = crop_ratio(&capture, region);
     let lines = if local_only {
-        super::ocr_engines::ocr_image_local(app, &crop)?
+        super::ocr_engines::ocr_image_local(app, &crop, cancel)?
     } else {
-        super::ocr_engines::ocr_image(app, &crop)?
+        super::ocr_engines::ocr_image_with(app, &crop, cancel)?
     };
     Ok(lines
         .into_iter()

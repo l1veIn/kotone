@@ -980,7 +980,17 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             }
             let receipt = match s.host.chat_receipt(&text, channel.as_deref()) {
                 Err(reason) if raise == Some(false) && !s.cancel.is_cancelled() => {
-                    let mut failed = serde_json::json!({ "ok": false, "reason": reason });
+                    // 被拒的（以 PERMISSION_DENIED 开头）：`reason` 只放后面给人看的那一句（喊话会把它念出来），代号另放 `code`
+                    // （第二批审查后，收尾小修）
+                    let denied = format!("{}：", kotone_core::permissions::PERMISSION_DENIED);
+                    let mut failed = match reason.strip_prefix(&denied) {
+                        Some(said) => serde_json::json!({
+                            "ok": false,
+                            "reason": said,
+                            "code": kotone_core::permissions::PERMISSION_DENIED,
+                        }),
+                        None => serde_json::json!({ "ok": false, "reason": reason }),
+                    };
                     if let Some(window) = s.host.chat_window() {
                         failed["window"] = serde_json::json!(window);
                     }

@@ -171,7 +171,8 @@ pub static REWORDED_IN_068_8D: &[(&str, &str, &str)] = &[(
 )];
 
 /// 发版前收尾小修（玩家 2026-12-05 定）加进说明的几句：第 11b 期 `line` / `card` 可选 `tone`（第一批审查补的半句）、第 11e 期
-/// `automation.run` 发起方那一行也算。（工具，现在的一段，以前的一段）：最先照它还原，再照更早的几层（[`REWORDED_IN_068_9E`]……）
+/// `automation.run` 发起方那一行也算（第二批审查后写准：没设成完全信任的外部 Agent 跑会发游戏聊天的自动化被拒）、第 11c 期
+/// `config.search` / `config.set` 认插件带的自动化那一条的开关（第二批审查补：外部 Agent 那条路漏了）。（工具，现在的一段，以前的一段）：最先照它还原，再照更早的几层（[`REWORDED_IN_068_9E`]……）
 /// 还原，四个出口的快照测试照它还原回去再比，快照不重新生成。
 pub static REWORDED_IN_11: &[(&str, &str, &str)] = &[
     (
@@ -181,8 +182,18 @@ pub static REWORDED_IN_11: &[(&str, &str, &str)] = &[
     ),
     (
         "automation.run",
-        "external Agents can. When 琴音 or an external Agent runs an automation (this tool or saved.*), its game chat, game voice and ask() are also checked against that caller's own permission row and the stricter of that row and the automation's own rules wins: a refusal there is the caller's row, not a broken automation (a row set to ask first counts as refused while running — allow it in 设置 → 权限); automations it runs from inside carry the same caller; hotkeys, game events, ▶ and plugin page clicks are unaffected.",
+        "external Agents can. When 琴音 or an external Agent runs an automation (this tool or saved.*), its game chat, game voice and ask() are also checked against that caller's own permission row and the stricter of that row and the automation's own rules wins: a refusal there is the caller's row, not a broken automation. A row set to ask first counts as refused (a run cannot stop to ask), so by default an external Agent that is not set to full trust cannot run an automation that sends to the game chat, speaks in game voice or asks 琴音: it is refused before it starts (PERMISSION_DENIED) until the player allows it in 设置 → 权限; automations it runs from inside carry the same caller; hotkeys, game events, ▶ and plugin page clicks are unaffected.",
         "external Agents can.",
+    ),
+    (
+        "config.search",
+        "automation.<plugin>.<automation>.<param> for the params of automations that came with a plugin, e.g. automation.<plugin>.<automation>.volume; automation.<plugin>.<automation>.enabled is the on/off switch of such an automation, the same switch as on the automations page: off stops the whole automation and keeps its params), label,",
+        "automation.<plugin>.<automation>.<param> for the params of automations that came with a plugin, e.g. automation.<plugin>.<automation>.volume), label,",
+    ),
+    (
+        "config.set",
+        "Plugin settings (plugin.*), the params of automations that came with a plugin (automation.*) and the on/off switch of such an automation (automation.<plugin>.<automation>.enabled, the same switch as on the automations page; the receipt names the automation and Undo turns it back) can be changed too,",
+        "Plugin settings (plugin.*) and the params of automations that came with a plugin (automation.*) can be changed too,",
     ),
 ];
 

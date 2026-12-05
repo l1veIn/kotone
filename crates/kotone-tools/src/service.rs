@@ -311,6 +311,13 @@ fn ocr_error(backend: &str, error: OcrError, tool: &str, timeout_ms: u64) -> Too
         OcrError::Engine(message) => {
             ToolError::new(ErrorCode::OcrFailed, message).with_details(json!({"backend": backend}))
         }
+        // 本机识别排队太长被让掉（收尾小修 11g）：和别的“忙”一样，过一会儿可以再试
+        OcrError::Busy(message) => {
+            let mut e =
+                ToolError::new(ErrorCode::Busy, message).with_details(json!({"backend": backend}));
+            e.retryable = true;
+            e
+        }
     }
 }
 

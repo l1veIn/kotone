@@ -59,11 +59,24 @@ pub(crate) const SOURCE_ARAMHEX: &str = "aramhex";
 pub(crate) const SOURCE_OPGG: &str = "opgg";
 pub(crate) const SOURCE_CLIENT_DATA: &str = "client";
 
+/// 自带的自动化“海斗三选一”（`automations/augment-pick.luau`）：`lol.augment_offer` 只有它用。
+pub(crate) const AUTOMATION_AUGMENT_PICK: &str = "augment-pick";
+/// 自带的自动化“选英雄时强度和出装”（`automations/champ-select.luau`）：选英雄卡片的数据只有它放。
+pub(crate) const AUTOMATION_CHAMP_SELECT: &str = "champ-select";
+
 /// 看不看海克斯三选一的画面（截屏识别，[`augment_pick`]）：插件设置 `watchAugments` 没写或是 true 时看（默认开），还要“用网上的
-/// 统计”开着（判断要 aramhex-data 的胜率）。关着时不截屏、不问要不要下载识别模型、不报 `lol.augment_offer`。
+/// 统计”开着（判断要 aramhex-data 的胜率），还要自带的自动化“海斗三选一”开着（收尾小修 11f：没人用就不看；宿主没说过当开着）。
+/// 关着时不截屏、不问要不要下载识别模型、不报 `lol.augment_offer`。
 pub(crate) fn watch_augments(host: &dyn Host) -> bool {
     host.settings()[SETTING_WATCH_AUGMENTS].as_bool() != Some(false)
         && host.source_enabled(SOURCE_STATS)
+        && host.automation_enabled(AUTOMATION_AUGMENT_PICK)
+}
+
+/// 选英雄时算不算卡片的数据（去网上拉统计）：“用网上的统计”开着，还要自带的自动化“选英雄时强度和出装”开着（收尾小修 11f：
+/// 卡片只有它放；宿主没说过当开着）。关着时选英雄照样报 `lol.champ_select`（本机客户端的事实，`hasCard` 是 false）。
+pub(crate) fn champ_select_stats(host: &dyn Host) -> bool {
+    host.source_enabled(SOURCE_STATS) && host.automation_enabled(AUTOMATION_CHAMP_SELECT)
 }
 
 /// 现在的 Unix 毫秒。

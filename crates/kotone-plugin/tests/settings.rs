@@ -889,3 +889,85 @@ async fn the_host_remembers_which_secrets_are_set(transport: Transport) {
     rig.host.shutdown().await;
 }
 both!(the_host_remembers_which_secrets_are_set);
+
+// ---------------------------------------------------------------- 收尾小修 11f：自带自动化开关通知
+
+/// 等插件把收到的自带自动化开关记进状态，等到是 `want` 为止（`hello` 的 `on_automations_changed`）。
+async fn switches_seen(rig: &Rig, want: &Value) -> Option<Value> {
+    let start = Instant::now();
+    let mut last = None;
+    while start.elapsed() < Duration::from_secs(5) {
+        last = rig
+            .host
+            .state_of(hello::ID)
+            .and_then(|s| s.get("automations").cloned());
+        if last.as_ref() == Some(want) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    last
+}
+
+fn switches(pairs: &[(&str, bool)]) -> BTreeMap<String, bool> {
+    pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+}
+
+/// 外壳先交了开关、插件后起来：接上桥时收到一份全量；之后一条变了再收到一份全量；交一样的什么都不发（返回 false）；
+/// 插件停了再起来，又收到宿主记着的最新那份。
+async fn automation_switches_reach_the_plugin_at_start_and_on_change(transport: Transport) {
+    let rig = rig(transport);
+    assert_eq!(rig.host.automation_switches(hello::ID), None);
+    let first = switches(&[("greet-aloud", true), ("greet-card", true)]);
+    assert!(rig.host.set_automation_switches(hello::ID, first.clone()));
+    rig.running().await;
+    let want = json!({"greet-aloud": true, "greet-card": true});
+    assert_eq!(
+        switches_seen(&rig, &want).await,
+        Some(want),
+        "接上桥时给一份全量"
+    );
+
+    let second = switches(&[("greet-aloud", true), ("greet-card", false)]);
+    assert!(rig.host.set_automation_switches(hello::ID, second.clone()));
+    let want = json!({"greet-aloud": true, "greet-card": false});
+    assert_eq!(switches_seen(&rig, &want).await, Some(want.clone()));
+    assert!(
+        !rig.host.set_automation_switches(hello::ID, second.clone()),
+        "一样的不再发"
+    );
+    assert_eq!(rig.host.automation_switches(hello::ID), Some(second));
+
+    // 停了以后变了：不发（没在跑），记着；再起来时给最新的
+    rig.host.stop(hello::ID).await;
+    let third = switches(&[("greet-aloud", false), ("greet-card", false)]);
+    assert!(rig.host.set_automation_switches(hello::ID, third));
+    rig.host.restart(hello::ID).await.unwrap();
+    rig.running().await;
+    let want = json!({"greet-aloud": false, "greet-card": false});
+    assert_eq!(switches_seen(&rig, &want).await, Some(want));
+    // 工具照旧能用
+    let out = rig
+        .host
+        .call_tool("hello.greet", json!({"name": "琴音"}))
+        .await
+        .unwrap();
+    assert!(!out.is_error, "{out:?}");
+    rig.host.shutdown().await;
+}
+both!(automation_switches_reach_the_plugin_at_start_and_on_change);
+
+/// 宿主还不知道（外壳没交过）：起来时不发，插件照旧（当都开着）。
+async fn no_switches_no_notification(transport: Transport) {
+    let rig = rig(transport);
+    rig.running().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        rig.host
+            .state_of(hello::ID)
+            .and_then(|s| s.get("automations").cloned()),
+        None
+    );
+    rig.host.shutdown().await;
+}
+both!(no_switches_no_notification);

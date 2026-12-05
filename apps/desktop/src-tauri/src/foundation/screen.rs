@@ -6,21 +6,210 @@
 //!   的部分、超过 [`MAX_CAPTURE_PIXELS`] 等比缩小（[`view`]、[`foreground`]）；
 //! - 外部 Agent 的 `screen.capture`（工具服务经 [`ScreenCapturer`] 调到这里）照旧严格：跨屏、太大直接拒绝，不裁不缩，
 //!   截图的坐标和窗口一一对应（`docs/tool-service.md`）。
+//!
+//! **短窗帧复用**（收尾小修 11g，锚点第二层“听和看”的“OCR 统一调度”）：Kotone 自己的取景（[`view`]）经 [`FrameCache`]。
+//! 同一个前台窗口、客户区和所在显示器都没变、离上一次截不到 [`FRAME_REUSE`]，就不再截，直接给上一帧的副本（各自裁自己要的
+//! 那块）；窗口换了、尺寸或位置变了、不在前台了、超过时窗、Kotone 自己发了按键鼠标（[`input_sent`]）就重新截。
+//! 截的这一下拿着锁，同时来的几个只截一次。没人截的时候什么都不做：没有常驻线程、没有循环；一帧留着最多
+//! [`FRAME_REUSE`]，到点由一个一次性的小线程放掉（不留大图）。外部 Agent 的 `screen.capture`（[`ScreenCapturer`]）不经它。
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use kotone_core::tools::{
-    CaptureBackendInfo, CapturedImage, ViewCapture, WindowCapturer, WindowIdentity, WindowInfo,
-    WindowObserver, WindowToolError,
+    CaptureBackendInfo, CapturedImage, PhysicalRect, ViewCapture, WindowCapturer, WindowIdentity,
+    WindowInfo, WindowObserver, WindowToolError,
 };
 use kotone_platform_windows::window_tools::{GdiForegroundCapturer, WindowsWindowObserver};
 
 /// Kotone 自己截图的像素上限（4K）：超过就等比缩小。
 pub const MAX_CAPTURE_PIXELS: u64 = 3840 * 2160;
 
+/// 一帧能给后来的调用方用多久。200 毫秒：一次 GDI 截 1080p 客户区加复制要十几到几十毫秒，几个调用方（三选一的截字、
+/// 自动化的 `ocr()` / `color_at`、她的 `game.look`、开口那一刻的截图）同时来时一般前后差不到这么多；游戏画面 200 毫秒里
+/// 变不了多少（卡片、聊天、血条这些字都比这慢），而人看的反应时间也在这个量级。更长就可能拿到已经过时的画面（这一次的按键
+/// 已经生效了），更短就碰不到一起。Kotone 自己发了按键鼠标的话，不管多新都作废（[`input_sent`]）。
+pub const FRAME_REUSE: Duration = Duration::from_millis(200);
+
+/// 截图这一边（真的接 GDI；测试用假的、数截了几次）。
+pub(crate) trait FrameSource: Send + Sync {
+    /// 窗口现在的样子（前台、客户区、所在显示器）。
+    fn inspect(&self, identity: &WindowIdentity) -> Result<WindowInfo, String>;
+    /// 真的截一次（地基的取景）。
+    fn capture(&self, identity: &WindowIdentity) -> Result<ViewCapture, String>;
+}
+
+/// 真的截图。
+struct Gdi;
+
+impl FrameSource for Gdi {
+    fn inspect(&self, identity: &WindowIdentity) -> Result<WindowInfo, String> {
+        WindowsWindowObserver
+            .inspect(identity)
+            .map_err(|e| e.to_string())
+    }
+
+    fn capture(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
+        GdiForegroundCapturer
+            .capture_foreground_view(identity, MAX_CAPTURE_PIXELS)
+            .map_err(|e| format!("截图失败：{e}"))
+    }
+}
+
+/// 一帧是谁的、截的时候窗口什么样：都一样才能复用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameKey {
+    identity: WindowIdentity,
+    client: Option<PhysicalRect>,
+    monitor: Option<PhysicalRect>,
+}
+
+impl FrameKey {
+    fn of(info: &WindowInfo) -> Self {
+        Self {
+            identity: info.identity,
+            client: info.client_rect,
+            monitor: info.monitor_rect,
+        }
+    }
+}
+
+struct Frame {
+    key: FrameKey,
+    at: Instant,
+    capture: ViewCapture,
+}
+
+#[derive(Default)]
+struct Slot {
+    frame: Option<Frame>,
+    /// 第几代：Kotone 发了按键鼠标就换一代，之前截的（包括正在截的）都不留。
+    generation: u64,
+    /// 放帧的小线程已经在等了。
+    janitor: bool,
+}
+
+/// 短窗帧复用（见模块说明）。
+pub(crate) struct FrameCache {
+    source: Arc<dyn FrameSource>,
+    reuse: Duration,
+    slot: Arc<Mutex<Slot>>,
+    /// 真的截了几次（测试和粗测用）。
+    captures: AtomicUsize,
+}
+
+impl FrameCache {
+    pub(crate) fn new(source: Arc<dyn FrameSource>, reuse: Duration) -> Self {
+        Self {
+            source,
+            reuse,
+            slot: Arc::new(Mutex::new(Slot::default())),
+            captures: AtomicUsize::new(0),
+        }
+    }
+
+    /// 取这个窗口的一帧：能复用就给上一帧的副本，不能就截一次（截的时候拿着锁：同时来的只截一次）。
+    /// 结果和直接截一模一样（同一个取景，错也是同样的错）；截失败的不留。
+    pub(crate) fn view(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
+        // 窗口现在的样子：要在前台、能截（和真截时同一个判断），客户区和显示器都没变才复用
+        let key = self
+            .source
+            .inspect(identity)
+            .ok()
+            .filter(|info| kotone_platform_windows::window_tools::view_rect(info).is_ok())
+            .map(|info| FrameKey::of(&info));
+        let mut slot = self.slot.lock().unwrap();
+        if let (Some(key), Some(frame)) = (key, slot.frame.as_ref()) {
+            if frame.key == key && frame.at.elapsed() < self.reuse {
+                return Ok(frame.capture.clone());
+            }
+        }
+        // 旧的不要了（换了窗口、过了时窗）：先放掉再截，不同时拿着两张大图
+        slot.frame = None;
+        let generation = slot.generation;
+        self.captures.fetch_add(1, Ordering::SeqCst);
+        let capture = self.source.capture(identity)?;
+        if let Some(key) = key.filter(|_| slot.generation == generation) {
+            slot.frame = Some(Frame {
+                key,
+                at: Instant::now(),
+                capture: capture.clone(),
+            });
+            self.release_later(&mut slot);
+        }
+        Ok(capture)
+    }
+
+    /// Kotone 自己发了按键鼠标：之前截的都作废、马上放掉。
+    pub(crate) fn invalidate(&self) {
+        let mut slot = self.slot.lock().unwrap();
+        slot.generation += 1;
+        slot.frame = None;
+    }
+
+    /// 到点放掉留着的帧：一个一次性的小线程（已经有一个在等就不再开），放完就退出。
+    fn release_later(&self, slot: &mut Slot) {
+        if slot.janitor {
+            return;
+        }
+        slot.janitor = true;
+        let (shared, reuse) = (self.slot.clone(), self.reuse);
+        let spawned = std::thread::Builder::new()
+            .name("kotone-frame-release".into())
+            .spawn(move || loop {
+                let wait = {
+                    let mut slot = shared.lock().unwrap();
+                    match slot.frame.as_ref().map(|f| f.at.elapsed()) {
+                        Some(age) if age < reuse => reuse - age,
+                        _ => {
+                            slot.frame = None;
+                            slot.janitor = false;
+                            return;
+                        }
+                    }
+                };
+                std::thread::sleep(wait);
+            });
+        if spawned.is_err() {
+            // 开不了线程：不留这一帧（宁可下次重截）
+            slot.janitor = false;
+            slot.frame = None;
+        }
+    }
+
+    /// 现在留着一帧吗（测试用）。
+    #[cfg(test)]
+    fn holding(&self) -> bool {
+        self.slot.lock().unwrap().frame.is_some()
+    }
+
+    /// 真的截了几次（测试用）。
+    #[cfg(test)]
+    pub(crate) fn captures(&self) -> usize {
+        self.captures.load(Ordering::SeqCst)
+    }
+}
+
+/// 全进程共用的那一份（第一次截图时才建）。
+static FRAMES: OnceLock<FrameCache> = OnceLock::new();
+
+fn frames() -> &'static FrameCache {
+    FRAMES.get_or_init(|| FrameCache::new(Arc::new(Gdi), FRAME_REUSE))
+}
+
 /// 截这个窗口的取景区域（跨屏只截主要那块屏上的部分，超过上限等比缩小；都写进 `image.warnings`）。
+/// 经短窗帧复用（[`FrameCache`]）：同一个窗口 [`FRAME_REUSE`] 内再要，给的是同一帧。
 pub fn view(identity: &WindowIdentity) -> Result<ViewCapture, String> {
-    GdiForegroundCapturer
-        .capture_foreground_view(identity, MAX_CAPTURE_PIXELS)
-        .map_err(|e| format!("截图失败：{e}"))
+    frames().view(identity)
+}
+
+/// Kotone 自己刚发了按键鼠标（全仓库唯一发按键的 `computer::session::WindowsInject` 调）：留着的帧作废，下一次重新截，
+/// 免得自动化按了键马上看、看到的还是按之前的画面。
+pub fn input_sent() {
+    if let Some(frames) = FRAMES.get() {
+        frames.invalidate();
+    }
 }
 
 /// 截现在的前台窗口（[`view`]）：返回窗口和截到的图。
@@ -49,3 +238,7 @@ impl WindowCapturer for ScreenCapturer {
         GdiForegroundCapturer.capture_foreground_client(identity, max_pixels)
     }
 }
+
+#[cfg(test)]
+#[path = "screen_tests.rs"]
+mod tests;

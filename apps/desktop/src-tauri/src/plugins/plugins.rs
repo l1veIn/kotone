@@ -245,42 +245,6 @@ fn tool_available(
             .all(|s| source_enabled(settings, plugin, s))
 }
 
-/// 在这个线程上临时用“低于正常”的优先级，离开作用域时改回来。
-struct BelowNormalThread(#[cfg(windows)] i32);
-
-impl BelowNormalThread {
-    fn enter() -> Self {
-        #[cfg(windows)]
-        {
-            use windows::Win32::System::Threading::{
-                GetCurrentThread, GetThreadPriority, SetThreadPriority,
-                THREAD_PRIORITY_BELOW_NORMAL,
-            };
-            // SAFETY: 只改当前线程的优先级。
-            unsafe {
-                let old = GetThreadPriority(GetCurrentThread());
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-                Self(old)
-            }
-        }
-        #[cfg(not(windows))]
-        Self()
-    }
-}
-
-impl Drop for BelowNormalThread {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        // SAFETY: 改回进来时的优先级。
-        unsafe {
-            use windows::Win32::System::Threading::{
-                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY,
-            };
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(self.0));
-        }
-    }
-}
-
 /// 插件在**这一次**调用里标、去“玩家开的”（ADR 062 第 2 期）：外壳调内置插件的工具时交给 `builtin::call_on` 的那一份。默认标不上
 /// （没有调用范围的、测试里的替身）。
 pub trait PlayerMarks: Send + Sync {
@@ -380,7 +344,8 @@ pub(crate) fn download_local_ocr_task(
 }
 
 /// 截前台窗口（要是 `process` 的）的一块区域、识别文字：在后台线程里用低于正常的优先级跑（照 aramhex：不用最低，
-/// 低配机器上会饿死）。在线识别的费用记给插件 `plugin`（ADR 067）。
+/// 低配机器上会饿死）。在线识别的费用记给插件 `plugin`（ADR 067）。这一次调用被丢下（插件那边超时、断开）时取消：
+/// 还在地基的本地识别队里排着的当场出队，在跑的照引擎的取消（收尾小修 11g）。
 pub(crate) fn screen_text_task(
     app: &AppHandle,
     plugin: &str,
@@ -392,15 +357,26 @@ pub(crate) fn screen_text_task(
     let process = process.to_string();
     let by = Caller::plugin(plugin);
     Box::pin(async move {
+        let cancel = kotone_core::ocr::OcrCancel::new();
+        let _dropped = CancelOnDrop(cancel.clone());
         tauri::async_runtime::spawn_blocking(move || {
-            let _priority = BelowNormalThread::enter();
+            let _priority = crate::foundation::ocr_queue::BelowNormalThread::enter();
             kotone_core::usage::with_source(&by, || {
-                computer::screen_text(&app, &process, region, local_only)
+                computer::screen_text(&app, &process, region, local_only, &cancel)
             })
         })
         .await
         .map_err(|e| e.to_string())?
     })
+}
+
+/// 放下时取消（等结果的那一方不等了）；做完了再取消没有影响。
+struct CancelOnDrop(kotone_core::ocr::OcrCancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// 用她现在的声音合成 PCM（调用方先查过能不能用：老宿主是 [`gate::HostGate::synthesize`]，新宿主只在入口回调里）。
@@ -2128,7 +2104,7 @@ visible_to = ["page"]
     ];
 
     /// 第 11d 期加的提示词（主会话开放共享世界状态表，玩家 2026-12-05 定的 #2）：主会话“工作方式”末尾一句，比之前去掉。
-    const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是游戏插件 id，如 lol；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
+    const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
 
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。

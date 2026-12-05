@@ -1592,6 +1592,10 @@ pub(crate) mod tests {
         /// 报的游戏事件（类型，数据）。
         events: Mutex<Vec<(String, Map<String, Value>)>>,
         stats: bool,
+        /// 自带的自动化“海斗三选一”开没开（收尾小修 11f：宿主经插件桥告诉插件）。
+        augment_on: std::sync::atomic::AtomicBool,
+        /// 截屏识别调了几次（`screen_text`）。
+        screens: std::sync::atomic::AtomicUsize,
     }
 
     impl FakeHost {
@@ -1601,6 +1605,8 @@ pub(crate) mod tests {
                 settings: Mutex::new(json!({})),
                 events: Mutex::new(Vec::new()),
                 stats: true,
+                augment_on: std::sync::atomic::AtomicBool::new(true),
+                screens: std::sync::atomic::AtomicUsize::new(0),
             })
         }
         fn events(&self) -> Vec<(String, Map<String, Value>)> {
@@ -1663,6 +1669,21 @@ pub(crate) mod tests {
         }
         fn local_ocr(&self) -> LocalOcr {
             self.ocr.lock().unwrap().clone()
+        }
+        fn automation_enabled(&self, name: &str) -> bool {
+            name != super::super::AUTOMATION_AUGMENT_PICK
+                || self.augment_on.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn screen_text(
+            &self,
+            _process: &str,
+            _region: [f64; 4],
+            _local_only: bool,
+        ) -> crate::host::BoxFuture<'static, Result<Vec<ScreenText>, String>> {
+            self.screens
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // 当游戏不在前台（不去网上取海克斯数据）：只数截了几次
+            Box::pin(async { Err("前台不是 League of Legends.exe".to_string()) })
         }
         fn download_local_ocr(&self) -> crate::host::BoxFuture<'static, Result<(), String>> {
             *self.ocr.lock().unwrap() = LocalOcr::Ready {
@@ -1764,6 +1785,8 @@ pub(crate) mod tests {
                 settings: Mutex::new(settings.clone()),
                 events: Mutex::new(Vec::new()),
                 stats,
+                augment_on: std::sync::atomic::AtomicBool::new(true),
+                screens: std::sync::atomic::AtomicUsize::new(0),
             });
             let host: Arc<dyn Host> = fake.clone();
             assert_eq!(super::super::watch_augments(host.as_ref()), watching);
@@ -1815,5 +1838,55 @@ pub(crate) mod tests {
         assert_eq!(seen.last().unwrap(), "ready", "{seen:?}");
         assert!(plugin.local_ocr_ready(&host, 1), "下好了：能看画面了");
         assert_eq!(fake.states(), ["ocr_missing"], "不再问、不报原因");
+    }
+
+    /// 收尾小修 11f（玩家定的 1 下半）：自带的自动化“海斗三选一”关着——在海斗对局里也一次都不截屏识别，没有模型也不问要不要
+    /// 下载；打开以后下一轮照常截；再关上，下一轮又停。
+    #[tokio::test]
+    async fn augment_pick_off_means_no_screen_and_no_question() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let in_mayhem = |plugin: &LolPlugin| {
+            plugin.pushes.lock().unwrap().pick.live = Some(LiveMayhem {
+                game_id: 3,
+                alias: "Irelia".into(),
+                at: Instant::now(),
+            });
+        };
+        // 没有模型、自动化关着：不问
+        let plugin = Arc::new(LolPlugin::new());
+        let fake = FakeHost::new(missing());
+        fake.augment_on.store(false, SeqCst);
+        let host: Arc<dyn Host> = fake.clone();
+        assert!(!super::super::watch_augments(host.as_ref()));
+        plugin.ask_for_local_ocr(host.as_ref());
+        in_mayhem(&plugin);
+        plugin.pick_tick(&host).await;
+        assert!(fake.states().is_empty(), "{:?}", fake.states());
+        assert_eq!(fake.screens.load(SeqCst), 0);
+
+        // 有模型：关着时几轮都不截
+        let plugin = Arc::new(LolPlugin::new());
+        let fake = FakeHost::new(LocalOcr::Ready {
+            model: "ppocrv5-ch-mobile".into(),
+            name: "PP-OCRv5 mobile".into(),
+        });
+        fake.augment_on.store(false, SeqCst);
+        let host: Arc<dyn Host> = fake.clone();
+        for _ in 0..3 {
+            in_mayhem(&plugin);
+            plugin.pick_tick(&host).await;
+        }
+        assert_eq!(fake.screens.load(SeqCst), 0, "关着：一次都没截");
+        // 打开：下一轮就截
+        fake.augment_on.store(true, SeqCst);
+        in_mayhem(&plugin);
+        plugin.pick_tick(&host).await;
+        assert_eq!(fake.screens.load(SeqCst), 1, "开着：照旧");
+        // 再关上：下一轮又停
+        fake.augment_on.store(false, SeqCst);
+        in_mayhem(&plugin);
+        plugin.pick_tick(&host).await;
+        assert_eq!(fake.screens.load(SeqCst), 1);
+        assert!(fake.events().is_empty(), "{:?}", fake.events());
     }
 }

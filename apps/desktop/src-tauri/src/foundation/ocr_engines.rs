@@ -7,6 +7,8 @@
 //! - “只用本地识别”的功能（插件的 `Host::screen_text(.., local_only = true)`，海斗三选一，ADR 043 D7）固定用本地包，
 //!   和全局的选择无关（[`pick_local`]）：全局选的是本地包就用它，否则用装好的第一个本地包；一个都没有时插件问玩家要不要
 //!   下载推荐的那个（[`local_status`]，下载走「设置 → 模型 → 文字识别」同一套，不改全局的选择）。
+//! - 本地包交出去的后端都套着地基的本地识别队（[`super::ocr_queue`]，收尾小修 11g）：不管谁调（她、自动化、插件、
+//!   外部 Agent 的 `ocr.recognize`），同一时间只跑一次本地识别、低优先级；在线的不排。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ use crate::SharedState;
 pub struct OcrEngines {
     local: Mutex<HashMap<(&'static str, PathBuf), Arc<kotone_ocr::local::LocalPpOcr>>>,
     deepseek: Arc<kotone_ocr::DeepSeekOcr>,
+    /// 本地识别排的那一个队（[`super::ocr_queue`]）。
+    queue: super::ocr_queue::OcrQueue,
 }
 
 fn package_dir(root: &std::path::Path, package: &ModelPackage) -> PathBuf {
@@ -50,6 +54,7 @@ impl OcrEngines {
         Self {
             local: Mutex::new(HashMap::new()),
             deepseek: Arc::new(kotone_ocr::DeepSeekOcr::new(source)),
+            queue: super::ocr_queue::OcrQueue::new(),
         }
     }
 
@@ -57,10 +62,12 @@ impl OcrEngines {
         let dir = package_dir(root, package);
         let mut cache = self.local.lock().unwrap();
         cache.retain(|(id, cached), _| *id != package.id || *cached == dir);
-        cache
+        let backend: Arc<dyn OcrBackend> = cache
             .entry((package.id, dir.clone()))
             .or_insert_with(|| Arc::new(kotone_ocr::local::LocalPpOcr::with_package(dir, *package)))
-            .clone()
+            .clone();
+        // 排地基的本地识别队（收尾小修 11g）
+        Arc::new(super::ocr_queue::Queued::new(backend, self.queue.clone()))
     }
 
     /// 全部 OCR 后端（工具服务 `ocr.backends`），本地包目录按给定配置计算。
@@ -154,13 +161,14 @@ pub fn local_status(app: &AppHandle) -> kotone_plugin::bridge::LocalOcr {
 pub fn ocr_image_local(
     app: &AppHandle,
     image: &kotone_tools::image::RgbaImage,
+    cancel: &OcrCancel,
 ) -> Result<Vec<OcrLine>, String> {
     let settings = settings_of(app);
     let root = kotone_stt::model::models_dir_from(&settings);
     let package = pick_local(&settings.ocr.active_model_id, |p| local_ready(&root, p))
         .ok_or("没有装好的本地文字识别模型")?;
     let backend = app.state::<OcrEngines>().local(&root, package);
-    recognize(backend.as_ref(), image)
+    recognize(backend.as_ref(), image, cancel)
 }
 
 /// 用陪玩选定的 OCR 模型识别一张图：返回每行文字与它在图里的比例框 `[x, y, w, h]`（0–1）。
@@ -169,14 +177,24 @@ pub fn ocr_image(
     app: &AppHandle,
     image: &kotone_tools::image::RgbaImage,
 ) -> Result<Vec<OcrLine>, String> {
+    ocr_image_with(app, image, &OcrCancel::new())
+}
+
+/// [`ocr_image`]，调用方不等了能取消（排着的当场出队，收尾小修 11g；插件那一次调用被丢下时用）。
+pub fn ocr_image_with(
+    app: &AppHandle,
+    image: &kotone_tools::image::RgbaImage,
+    cancel: &OcrCancel,
+) -> Result<Vec<OcrLine>, String> {
     let settings = settings_of(app);
     let (_, backend) = ocr_backend(app, &settings)?;
-    recognize(backend.as_ref(), image)
+    recognize(backend.as_ref(), image, cancel)
 }
 
 fn recognize(
     backend: &dyn OcrBackend,
     image: &kotone_tools::image::RgbaImage,
+    cancel: &OcrCancel,
 ) -> Result<Vec<OcrLine>, String> {
     let info = backend.info();
     if !info.ready {
@@ -202,7 +220,7 @@ fn recognize(
                 language: info.default_language,
                 options: Value::Null,
             },
-            &OcrCancel::new(),
+            cancel,
             Instant::now() + Duration::from_secs(20),
         )
         .map_err(|e| format!("文字识别失败：{e}"))?;

@@ -516,6 +516,8 @@ pub fn run_json(run: &Run, with_source: bool) -> Value {
         if let Some(event) = action.get_mut("event") {
             *event = json!({"type": event["type"], "game": event["game"]});
         }
+        // 发起方随执行记录存盘（第二批审查后），不对外
+        action.remove("initiators");
     }
     value
 }
@@ -1026,14 +1028,12 @@ fn schedule(
 ) -> Result<Value, String> {
     // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
     let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
-    // 发起方（收尾小修 11e）：她、外部 Agent 跑的记下来；程序里再跑别的，接着带外面那次的
-    let running = scheduler(app).map(|s| s.runs()).unwrap_or_default();
-    cause.initiators = initiators_of(caller, &running);
-    // 发起方那一行现在就不让的第二档输出：不排，原因直接交回给调的那一个（她、外部 Agent 看到“你那一行……”）
-    grants::initiators_allow(
-        &kotone_core::permissions::store::table(),
+    // 发起方（收尾小修 11e）：她、外部 Agent 跑的记下来；程序里再跑别的，接着带外面那次的。发起方那一行现在就不让的第二档
+    // 输出：不排，原因直接交回给调的那一个（她、外部 Agent 看到“你那一行……”）
+    cause.initiators = initiators_checked(
         caller,
-        &cause.initiators,
+        || scheduler(app).map(|s| s.runs()).unwrap_or_default(),
+        &kotone_core::permissions::store::table(),
         request.source,
     )?;
     let kotone_own = grants::kotone_own(&program);
@@ -1098,6 +1098,26 @@ fn prepare(
         started,
         initiators,
     })
+}
+
+/// [`schedule`] 安排前那一道（不依赖 AppHandle，第二批审查后抽出来、测试直接调）：算出这一次的发起方（[`initiators_of`]），
+/// 发起方那一行现在就不让的第二档输出直接拒（[`grants::initiators_allow`]）。`running` 只在调的是一段程序（程序里再
+/// `automation.run`）时才去拿（第二批审查：以前每次安排都把全部执行记录复制一份）；没有发起方的直接放行。
+pub(crate) fn initiators_checked(
+    caller: &Caller,
+    running: impl FnOnce() -> Vec<kotone_script::runs::Run>,
+    table: &kotone_core::permissions::Table,
+    source: &str,
+) -> Result<Vec<Caller>, String> {
+    let initiators = match caller {
+        Caller::Automation { .. } => initiators_of(caller, &running()),
+        _ => initiators_of(caller, &[]),
+    };
+    if initiators.is_empty() {
+        return Ok(initiators);
+    }
+    grants::initiators_allow(table, caller, &initiators, source)?;
+    Ok(initiators)
 }
 
 /// 这一次运行的发起方（收尾小修 11e，玩家 2026-12-05 定的 #3，锚点原则 7；[`ProgramAction::initiators`]）：
@@ -1630,6 +1650,7 @@ fn store(
     notes.extend(library::trigger_hints(&saved, &events));
     on_when::wake();
     hotkeys_follow(app);
+    switches_follow(app);
     Ok((saved, notes))
 }
 
@@ -1651,6 +1672,33 @@ fn hotkeys_follow(app: &AppHandle) {
     }
     if let Some(manager) = app.try_state::<crate::foundation::hotkey::HotkeyManager>() {
         manager.apply_app_hotkeys(&settings);
+    }
+}
+
+/// 自带自动化开关通知（收尾小修 11f，锚点原则 5）：自动化库每次变了（「自动化」页开关、`config.set` 和它的撤销、`automation.delete`
+/// 关掉实例、改源码复制、升级时重新交一遍、卸掉插件）以后，把每个插件带的每条自动化在不在用交给插件宿主
+/// （[`follow_switches`]），宿主和上一次比，变了才通知那个插件。和 [`hotkeys_follow`] 一起调。
+fn switches_follow(app: &AppHandle) {
+    let Some(host) = crate::plugins::host::host() else {
+        return;
+    };
+    let Some(library) = app
+        .try_state::<AutomationManager>()
+        .and_then(|m| m.library.clone().ok())
+    else {
+        return;
+    };
+    follow_switches(host, &library);
+}
+
+/// [`switches_follow`] 的那一半（不要 `AppHandle`，测试直接调）：库里现在装着的插件，每个交一份全量
+/// （[`AutomationLibrary::plugin_switches`]）。宿主里有、库里没有它带的自动化的插件不交（宿主没说过，插件当都开着）。
+pub(crate) fn follow_switches(host: &kotone_plugin::host::PluginHost, library: &AutomationLibrary) {
+    let all = library.plugin_switches();
+    for id in host.ids() {
+        if let Some(switches) = all.get(&id) {
+            host.set_automation_switches(&id, switches.clone());
+        }
     }
 }
 
@@ -1719,6 +1767,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<bool, String> {
         // 「自动化」页订阅总线上的 `automation.deleted` 刷新
         crate::foundation::bus::publish_kotone("automation.deleted", json!({"id": id}));
         hotkeys_follow(app);
+        switches_follow(app);
     }
     Ok(deleted)
 }
@@ -1734,6 +1783,7 @@ pub fn set_instance(
     let updated = library(app)?.set_instance(id, enabled, params)?;
     let _ = app.emit("kotone://automations-updated", ());
     hotkeys_follow(app);
+    switches_follow(app);
     Ok(describe(&updated, true, &ToolRules::now(app)))
 }
 
@@ -1751,6 +1801,7 @@ fn confirm_tools(
     let confirmed = library(app)?.confirm(&automation.id, automation.action.source(), map)?;
     let _ = app.emit("kotone://automations-updated", ());
     hotkeys_follow(app);
+    switches_follow(app);
     kotone_core::log::log(&format!(
         "automation {}: 玩家允许了 {}",
         confirmed.id,
@@ -1778,6 +1829,7 @@ pub fn forget_confirmations(app: &AppHandle, prefix: &str) {
             kotone_core::log::log(&format!("automation: 清掉了对 {prefix}* 的确认"));
             let _ = app.emit("kotone://automations-updated", ());
             hotkeys_follow(app);
+            switches_follow(app);
         }
         Ok(false) => {}
         Err(error) => {
@@ -2102,6 +2154,7 @@ pub(crate) fn plugin_removed(app: &AppHandle, plugin: &str, keep_copies: bool) {
             }
             let _ = app.emit("kotone://automations-updated", ());
             hotkeys_follow(app);
+            switches_follow(app);
         }
         Err(why) => kotone_core::log::log(&format!("卸载插件 {plugin} 时自动化没清干净：{why}")),
     }

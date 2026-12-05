@@ -1005,6 +1005,38 @@ fn chat_returns_a_receipt_and_raise_false_keeps_going() {
     assert!(!report.log.iter().any(|l| l.contains("不该到这")));
 }
 
+/// 被拒的（宿主的错以 `PERMISSION_DENIED：` 开头）：`raise = false` 的回执里 `reason` 只有后面给人看的那一句（喊话把它念出来），
+/// 代号在 `code`；不写 `raise = false` 的照旧出错结束、原因带代号（第二批审查后，收尾小修）。
+#[test]
+fn a_refused_chat_says_why_without_the_code() {
+    let refused = || {
+        Fake::with(|f| {
+            f.chat_fails = Some(
+                "PERMISSION_DENIED：她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改".into(),
+            )
+        })
+    };
+    let report = go(
+        r#"local r = chat("gg", { raise = false })
+        if r.ok ~= false or r.code ~= "PERMISSION_DENIED" then error("回执不对") end
+        log(r.reason)"#,
+        &refused(),
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert!(
+        report.log.iter().any(|l| l
+            .ends_with("她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改")
+            && !l.contains("PERMISSION_DENIED")),
+        "{:?}",
+        report.log
+    );
+    let report = go(r#"chat("gg")"#, &refused());
+    let Outcome::Error(why) = &report.outcome else {
+        panic!("{report:?}")
+    };
+    assert!(why.contains("PERMISSION_DENIED"), "{why}");
+}
+
 /// 没发出去的回执也带这次发去的窗口（宿主给的，“重发”只发回它）；`channel = "chosen"` 原样交给宿主（照这个游戏选的频道），
 /// 别的频道名照旧报错。
 #[test]

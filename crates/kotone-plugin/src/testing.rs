@@ -19,7 +19,9 @@
 //! - **设置**（ADR 066 第 2 期）：一开始存着的设置和版本（[`Fake::settings`]、[`Fake::settings_version`]，版本比清单旧就像
 //!   Kotone 一样握手以后先发 `kotone/settings.migrate`，迁完的在 [`FakeHost::stored_settings`]）；插件读 `kotone/settings.get`；
 //!   玩家改了设置（[`FakeHost::set_settings`]，发 `settings_changed`）；保存前测试（[`FakeHost::test_settings`]）；插件报的凭据
-//!   失效（[`FakeHost::invalid_settings`]）。
+//!   失效（[`FakeHost::invalid_settings`]）；
+//! - **自带自动化开关**（收尾小修 11f，`notifications/kotone/automations`）：接上时发一份（[`Fake::automations`]），玩家开关了
+//!   （[`FakeHost::set_automations`]，全量）。
 //!
 //! **规矩和真宿主一样**（`docs/plugin-standard.md` 第 5、6 节；同一份规矩的放在标准侧两边共用：问玩家
 //! [`bridge::question_from_elicitation`]、键名 [`bridge::key_known`]、每秒件数 [`bridge::EVENTS_PER_SECOND`]）：
@@ -167,6 +169,9 @@ pub struct Fake {
     pub local_ocr_download: Result<(), String>,
     /// 别的模型正在下载（`kotone/ocr.download_local` 回 `busy`，不下）。默认没有。
     pub model_download_busy: bool,
+    /// 插件带的每条自动化开没开（文件名 → 开着；收尾小修 11f）：有的话像 Kotone 一样，接上以后先发一份
+    /// `notifications/kotone/automations`（全量）；之后用 [`FakeHost::set_automations`] 改。默认 None（不发：宿主还不知道）。
+    pub automations: Option<BTreeMap<String, bool>>,
 }
 
 impl Default for Fake {
@@ -203,8 +208,25 @@ impl Default for Fake {
             listen_tools: Vec::new(),
             local_ocr_download: Err("假宿主不下载文字识别模型".into()),
             model_download_busy: false,
+            automations: None,
         }
     }
+}
+
+/// 发一份自带自动化开关（`notifications/kotone/automations`，全量）。
+async fn send_automations(peer: &Peer<RoleClient>, switches: BTreeMap<String, bool>) {
+    let note = CustomNotification::new(
+        bridge::notification::AUTOMATIONS,
+        Some(
+            serde_json::to_value(bridge::AutomationSwitches {
+                automations: switches,
+            })
+            .unwrap_or_default(),
+        ),
+    );
+    let _ = peer
+        .send_notification(ClientNotification::CustomNotification(note))
+        .await;
 }
 
 /// 插件发的一件事。
@@ -1595,6 +1617,10 @@ impl FakeHost {
                 }
             }
         }
+        // 和 Kotone 一样：接上（迁完）以后给一份自带自动化开关的全量（收尾小修 11f）
+        if let Some(switches) = shared.fake.automations.clone() {
+            send_automations(&peer, switches).await;
+        }
         Ok(Self {
             shared,
             peer,
@@ -2068,6 +2094,12 @@ impl FakeHost {
     /// 插件报失效的 `secret` 设置（短名 → 原因）。插件自己存了同名的新凭据就去掉。
     pub fn invalid_settings(&self) -> BTreeMap<String, Option<String>> {
         self.shared.lock().invalid.clone()
+    }
+
+    /// 玩家开关了插件带的自动化（「自动化」页、`config.set`、撤销……，收尾小修 11f）：像 Kotone 一样发
+    /// `notifications/kotone/automations`（`switches` 是全量）。
+    pub async fn set_automations(&self, switches: BTreeMap<String, bool>) {
+        send_automations(&self.peer, switches).await;
     }
 
     /// 玩家改了设置：`values` 合进存着的（null = 恢复默认），`secrets` 存进凭据（None = 清掉），然后像 Kotone 一样发
