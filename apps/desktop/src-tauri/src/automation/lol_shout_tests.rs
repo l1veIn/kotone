@@ -97,7 +97,7 @@ impl Rig {
 
 /// 记下来的一样。
 #[derive(Debug, Clone, PartialEq)]
-enum Did {
+pub(super) enum Did {
     Tool(String, Value),
     /// 发到游戏聊天：（字，频道）。
     Chat(String, Option<String>),
@@ -105,7 +105,7 @@ enum Did {
     Danmaku(String),
 }
 
-struct ShoutHost {
+pub(super) struct ShoutHost {
     rules: ToolRules,
     called: Vec<String>,
     /// `lol.shout_text` 交回的（Err = 插件说没成）。
@@ -116,7 +116,7 @@ struct ShoutHost {
 }
 
 impl ShoutHost {
-    fn new(automation: &Automation, reply: Result<Value, String>) -> Arc<Self> {
+    pub(super) fn new(automation: &Automation, reply: Result<Value, String>) -> Arc<Self> {
         Self::with(automation, reply, Ok(()), Settings::default())
     }
 
@@ -137,7 +137,7 @@ impl ShoutHost {
     }
 
     /// 照热键触发那样跑一次（参数 = 实例现在的值）。
-    fn press(self: &Arc<Self>, automation: &Automation) -> Vec<Did> {
+    pub(super) fn press(self: &Arc<Self>, automation: &Automation) -> Vec<Did> {
         let args: Map<String, Value> = automation
             .instance
             .as_ref()

@@ -195,6 +195,63 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
     }
 }
 
+/// 启动时的设置升级（ADR 072 搬迁表里改 `config.json` 的那几行）：`kotone_core::upgrade::upgrade_on_start` 读进设置以后、存盘以前
+/// 调它，改了设置返回 true，带上给“0.2.0 变了什么”的几笔。顺序就是启动的顺序（`lib.rs` 的 setup 调它；外壳的升级链测试
+/// `automation::upgrade_chain_tests` 也调它，测的就是启动时真跑的这一段）。`home` 是 `KOTONE_HOME`（插件的旧数据从这里搬），
+/// `secrets` 是凭据库（模型配置里的明文 Key 挪进去）。
+pub(crate) fn upgrade_settings(
+    settings: &mut Settings,
+    home: &std::path::Path,
+    secrets: &dyn SecretStore,
+) -> (bool, Vec<String>) {
+    let secrets_moved = kotone_core::model_secrets::migrate(settings, secrets);
+    let voice_changed = foundation::tts_online::migrate_settings(settings);
+    // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）
+    let retired = kotone_core::output::method::retire_builtin_chat_methods(
+        &mut settings.game_methods,
+        plugins::game_library::library::chat_method_id,
+    );
+    // 0.1 的文字处理、识别记录（ADR 070 第 1 期搬进语音输入插件）：换成插件的设置，以前的记录复制一份进插件
+    let (voice_input_changed, voice_input_notes) = plugins::voice_input::upgrade(settings, home);
+    // 0.1 / rc 的游戏语音设置（第 4 步 3b 搬上插件桥，ADR 068）：换成插件的设置，记下的原来的默认麦克风写进插件
+    let (game_voice_changed, game_voice_notes) = plugins::game_voice::upgrade(settings, home);
+    // 0.1 / rc 的网易云音乐设置、推送开关（第 4 步 4a 搬上插件桥，ADR 068）：换成插件清单第 1 版的设置
+    let (music_changed, music_notes) = plugins::music::upgrade(settings, home);
+    // 0.1 / rc 的原神设置、推送开关、老插件目录里的接收端地址和备份（第 4 步 5a 搬上插件桥，ADR 068）
+    let (genshin_changed, genshin_notes) = plugins::genshin::upgrade(settings, home);
+    // 0.1 / rc 的 CS2 设置、推送开关、端口和令牌、写 cfg 前的备份（第 4 步 7a 搬上插件桥，ADR 068）
+    let (cs2_changed, cs2_notes) = plugins::cs2::upgrade(settings, home);
+    // 0.1 / rc 的同传设置（第 4 步 6a 搬上插件桥，ADR 068）：换成插件清单第 1 版的设置；以前的推送开关
+    // “这局的同传”（6c 删了推送）去掉，关过的记一笔
+    let (interpreter_changed, interpreter_notes) = plugins::interpreter::upgrade(settings);
+    // 英雄联盟对局中的六个推送开关（第 4 步 8b-1 删了推送，成了自带的自动化）去掉，关过的记一笔
+    let (lol_changed, mut lol_notes) = plugins::lol::upgrade(settings);
+    // 英雄联盟搬上插件桥（第 4 步 8d-2b，ADR 068）：旧插件表存的设置（第 0 版）换成清单第 1 版、偏好写进插件的
+    // 数据目录；旧数据目录里的卡片快照、统计缓存带过去。排在上一步后面（关过三选一的 watchAugments 先搬成关）
+    let (lol_bridge_changed, lol_bridge_notes) = plugins::lol::upgrade_to_bridge(settings, home);
+    lol_notes.extend(lol_bridge_notes);
+    let changed = secrets_moved
+        | voice_changed
+        | !retired.is_empty()
+        | voice_input_changed
+        | game_voice_changed
+        | music_changed
+        | genshin_changed
+        | cs2_changed
+        | interpreter_changed
+        | lol_changed
+        | lol_bridge_changed;
+    let mut notes = retired;
+    notes.extend(voice_input_notes);
+    notes.extend(game_voice_notes);
+    notes.extend(music_notes);
+    notes.extend(genshin_notes);
+    notes.extend(cs2_notes);
+    notes.extend(interpreter_notes);
+    notes.extend(lol_notes);
+    (changed, notes)
+}
+
 #[cfg(test)]
 mod startup_options_tests {
     use super::{has_background_flag, parse_onboarding_launch_mode, OnboardingLaunchMode};

@@ -31,14 +31,14 @@ mod modes;
 mod upgrade;
 
 /// “语音输入”那条实例的 id（插件 id + 说明里的 id）。
-const TALK: &str = "voice-input.talk";
+pub(super) const TALK: &str = "voice-input.talk";
 
 fn manifest() -> kotone_plugin::Manifest {
     kotone_plugin::Manifest::from_toml(vi::MANIFEST).unwrap()
 }
 
 /// 照启动时那样装上内置插件（清单 + 进程内）和它们自带的自动化（`plugins/host/mod.rs` 的启动那一段）。
-fn host(home: &Path) -> PluginHost {
+pub(super) fn host(home: &Path) -> PluginHost {
     host_with(home, Arc::new(NoServices))
 }
 
@@ -99,7 +99,7 @@ fn args(automation: &Automation, changes: Value) -> Map<String, Value> {
 
 /// 程序做过的事（先后顺序）。
 #[derive(Debug, Clone, PartialEq)]
-enum Did {
+pub(super) enum Did {
     Listen(Until, bool),
     Tool(String, Value),
     Ask(String, Vec<String>),
@@ -109,7 +109,7 @@ enum Did {
 
 /// 假宿主：按住的热键（“这个键”）触发的那一次。听到的话、发到游戏聊天的回执、玩家的回答照测试给的；`tool()` 先过
 /// [`program_tool`]，再调真的语音输入插件（`voice-input.*`）。
-struct TalkHost {
+pub(super) struct TalkHost {
     rules: ToolRules,
     called: Vec<String>,
     host: Arc<PluginHost>,
@@ -136,7 +136,7 @@ struct TalkHost {
 type Extra = Arc<dyn Fn(&str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
 
 impl TalkHost {
-    fn new(host: Arc<PluginHost>, automation: &Automation, heard: Vec<Heard>) -> Self {
+    pub(super) fn new(host: Arc<PluginHost>, automation: &Automation, heard: Vec<Heard>) -> Self {
         let source = program(automation);
         Self {
             rules: ToolRules::of(Settings::default()).for_plugin(vi::ID, table()),
@@ -161,7 +161,11 @@ impl TalkHost {
         }
     }
 
-    fn run(self: &Arc<Self>, automation: &Automation, args: &Map<String, Value>) -> Outcome {
+    pub(super) fn run(
+        self: &Arc<Self>,
+        automation: &Automation,
+        args: &Map<String, Value>,
+    ) -> Outcome {
         kotone_script::run_with_args(
             &program(automation),
             args,
@@ -172,11 +176,11 @@ impl TalkHost {
         .outcome
     }
 
-    fn did(&self) -> Vec<Did> {
+    pub(super) fn did(&self) -> Vec<Did> {
         self.did.lock().unwrap().clone()
     }
 
-    fn chats(&self) -> Vec<String> {
+    pub(super) fn chats(&self) -> Vec<String> {
         self.did()
             .into_iter()
             .filter_map(|d| match d {
@@ -197,7 +201,7 @@ impl TalkHost {
     }
 
     /// 识别记录（经真的插件读）。
-    fn records(&self) -> Vec<Value> {
+    pub(super) fn records(&self) -> Vec<Value> {
         let out = tauri::async_runtime::block_on(
             self.host
                 .call_tool("voice-input.records", json!({"limit": 10})),

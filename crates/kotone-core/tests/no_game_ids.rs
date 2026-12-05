@@ -110,6 +110,11 @@ const OLD_NAMES_ALLOWED: &[(&str, &str)] = &[
         "apps/desktop/src-tauri/tests/fixtures/config-0.2.0-rc.17-full.json",
         "升级夹具：rc.17 什么都用的配置原样",
     ),
+    (
+        "apps/desktop/src-tauri/tests/fixtures/config-0.2.0-rc.17-pushes-off.json",
+        "升级夹具：上面那份 rc.17 的配置只加了各插件的旧推送开关 pushes（英雄联盟 11 条里放了 5 条）、关了“自动卡片”；\
+         第 4 步第 10 期",
+    ),
 ];
 
 /// 生成的、装的东西不看；`code_only` 时测试目录（`tests/`）和 e2e 也不看。

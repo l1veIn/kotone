@@ -2147,6 +2147,8 @@ mod match_recap_tests;
 #[cfg(test)]
 mod music_tests;
 #[cfg(test)]
+mod upgrade_chain_tests;
+#[cfg(test)]
 mod voice_input_tests;
 #[cfg(test)]
 mod tests {
