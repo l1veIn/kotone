@@ -1501,30 +1501,40 @@ mod tests {
     /// 所以在宿主这里对所有插件一起查。第 9b 期（ADR 068 收尾删推送）：推送开关（`pushes.<id> <名字>`）那一半跟着推送删了。
     ///
     /// 第 9c 期：以前只查老插件表里的插件（第 4 步 8d-2b 起表空了，这条什么都没查）；老表删了，改查所有内置插件（走插件桥的）。
-    /// 说明里现在没写的两个（[`NOT_IN_HER_SETTINGS_GUIDE_YET`]）是查出来的旧缺口：这一期不改她看的说明（待玩家定），先列在这里，
-    /// 也查它们确实还没写（写上了就从这里删掉）。
+    /// 第 9e-2 期：说明里“现有插件”那一段照内置插件的清单生成（`builtin::her_settings_guide`，启动时交给地基），9c 查出来的两个
+    /// 缺口（游戏库、语音输入）补上了，例外表删掉。每个内置插件都写成 `<id>（<名字>`（她照它写 `plugins.<id>.enabled`），
+    /// 数据开关也都在。
     #[test]
     fn every_plugin_is_in_her_settings_guide() {
-        /// 她的设置说明里还没写的内置插件（第 9c 期查出来的，待玩家定）。
-        const NOT_IN_HER_SETTINGS_GUIDE_YET: &[&str] = &["game-library", "voice-input"];
-        let guide = kotone_core::config::foundation::FIELDS
+        crate::plugins::host::builtin::guide_her_settings();
+        let described = kotone_core::config::foundation::describe(None);
+        let guide = described
             .iter()
             .find(|f| f.path == "plugins.*")
             .expect("设置说明里要有 plugins.*")
             .description;
         for p in builtins() {
             let m: &PluginEntry = p;
-            let written = guide.contains(&format!("{}（{}", m.id, m.name));
-            if NOT_IN_HER_SETTINGS_GUIDE_YET.contains(&m.id.as_str()) {
+            assert!(
+                guide.contains(&format!("{}（{}", m.id, m.name)),
+                "设置说明里没有插件 {}",
+                m.id
+            );
+            for source in &m.sources {
                 assert!(
-                    !written,
-                    "{} 写上了：从 NOT_IN_HER_SETTINGS_GUIDE_YET 里删掉",
-                    m.id
+                    guide.contains(&format!("sources.{}“{}”", source.id, source.name)),
+                    "设置说明里没有 {} 的数据开关 {}",
+                    m.id,
+                    source.id
                 );
-                continue;
             }
-            assert!(written, "设置说明里没有插件 {}", m.id);
         }
+        // 配置目录（`config.search` 看到的 `kotone.plugins.*`）是同一段
+        let registry = kotone_core::config::registry::with_foundation(Vec::new());
+        assert_eq!(
+            registry.by_path("plugins.*").unwrap().spec.description,
+            guide
+        );
     }
 
     /// 第 4 步 8d-2b：老表空了（英雄联盟搬上插件桥），查的是所有内置插件（走插件桥的，[`builtins`]）。第 9c 期删了老表：以前对

@@ -92,7 +92,7 @@
 | 外部 Agent | 从外面接进来的第四个调用方（Claude、Codex、DSH……），用 Kotone 干活，不给 Kotone 提供能力 | 工具服务 `kotone-tools`（默认关，`toolService.enabled`）、`kotone.exe mcp`、命令行。`assistant.route = agent` 时呼叫的话交给它（`user.request`） | external agent |
 | 共享资源 / 管家 | 共享资源：全进程（或全屏、全机）只有一份、又有两个以上的用户要用的东西，例如热键、往游戏里输入、麦克风、扬声器、屏幕上的位置和前台、语音识别。管家：拥有它的那一处代码，“能不能用、谁先用”只写在那里 | 例如输入锁 `InputLock`、热键表 `hotkey_table` | shared resource / owner |
 | 输入锁 | 往游戏里按键、打字的几路共用的一把锁：一条发言、一次 `game.act`、程序里的每一下各拿一次，后来的排队 | `InputLock`；占着的是谁用调用方 `Caller`、在做什么用 `InputUse`（`InputHolder`，ADR 057），宿主只有一份 | input lock |
-| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`（`kotone.call`，插件 `plugin.toml` 里 `[[commands]]` 登记的 `voice-input.talk`）。热键表：每条是 键 + 命令，或者玩家自己加的（`command: kotone.call` + `say` 叫伙伴带一句话、`automation` 运行一条自动化，可选 `press: hold` 按住，ADR 063）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
+| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`，现在只有 `kotone.call`、`kotone.stop`（插件按热键做的事是它自带的自动化，例如语音输入的“语音输入”`voice-input.talk`，热键表里那一行是运行这条自动化；ADR 068 收尾删了清单里的命令登记）。热键表：每条是 键 + 命令，或者玩家自己加的（`command: kotone.call` + `say` 叫伙伴带一句话、`automation` 运行一条自动化，可选 `press: hold` 按住，ADR 063）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
 | 主会话 | 玩家唯一看得到的对话，语音和打字共用一段、共用一小套马上出结果的工具。界面上就叫“对话” | `kotone_agent::catalog::main_offers` | main conversation |
 | 后台的事 | 主会话交出去的慢的、多步的事，聊天里是一张卡片。代码里叫子代理，界面上不这么说 | `agent.start`、`Subagent`、`kotone_agent::subagents`；它能用的命令和文件工具在 `kotone-exec` | background task |
 

@@ -11,19 +11,19 @@
 | 给她和页面的工具 `lol.match`、`lol.spell`、`lol.scout`（都马上返回；`lol.match` 只写英雄、不写玩家名，是可信的，还带一份给自动化程序的结构化数据，见下面“游戏事件和这局的数据”；别的结果按不可信数据给她） | `src/tools.rs` |
 | 后台：客户端开着时每 2 秒看一次阶段，进加载界面就查战绩，报 `lol.*` 事件（进加载、局内的事）；工具的实现 | `src/watcher.rs` |
 | 客户端和局内接口、游戏资料、战绩、技能计时、写给她看的文字（纯函数 + 只连 127.0.0.1 的 HTTP） | `src/client/` |
-| 页面（插件页、游戏配置页里的一节） | `ui/` |
+| 页面（插件自己的 MCP App：首页、这局、战绩、单局、英雄、强度榜、操作客户端，和几种卡片；见技能的“页面”一节） | `app/` |
 | 界面文字（`plugin_lol_*`，中文要和 `plugin.toml` 一致，有测试） | `messages/` |
-| 页面的测试（桌面端的 Playwright 一起跑） | `e2e/` |
+| 页面的测试（桌面端的 Playwright 一起跑）、浏览器预览的假数据（`e2e/mock.ts`，第 4 步 9e-1 从 `ui/` 和外壳挪来） | `e2e/` |
 | 网上的统计（腾讯 101、aramhex-data、外号和名字表、OP.GG）和它的工具 `lol.champion` / `lol.tier` | `src/stats/`、`src/stats_tools.rs` |
-| 推送：选英雄卡片、海斗三选一的卡片 + 语音（照 aramhex 的判断规则，本地文字识别，只看名字那一横条；原来的两个覆盖层）；对局中的提醒（关键等级、出装、技能转好、资源快刷、对面阵亡、你阵亡时对面装备的卡片）第 4 步 8b-1 起不是推送了：插件只报事件，说法在自带的自动化 `automations/*.luau` 里；等级、装备两类事件（B 轮）；开局战绩、这局总结 | `src/pushes.rs`、`src/pushes/`（`alerts.rs` 是对局中的提醒）、`app/src/pages/ChampSelect.svelte`、`AugmentPick.svelte`、`EnemyBuild.svelte`、`AugmentOcr.svelte`；`src/watcher/auto_cards.rs` |
+| 卡片和提醒背后的事实：选英雄、海斗三选一（照 aramhex 的判断规则，本地文字识别，只看名字那一横条）、对局中的提醒（关键等级、出装、技能转好、资源快刷、对面阵亡、你阵亡时对面装备）、开局战绩、这局总结、今天的状态。插件只报事件（`lol.*`），卡片、一行字和说的话都在自带的自动化 `automations/*.luau` 里（第 4 步 8b-1 / 8b-2 起；以前是写死在 Rust 里的推送） | `src/pushes.rs`、`src/pushes/`（判断规则和事件的数据，模块名沿用；`alerts.rs` 是对局中的提醒）、`app/src/pages/ChampSelect.svelte`、`AugmentPick.svelte`、`EnemyBuild.svelte`、`AugmentOcr.svelte`；`src/watcher/auto_cards.rs` |
 | 页面的数据（这局、战绩、单局详情；图只给 id 和客户端路径） | `src/pages.rs` |
 | 素材层：页面要的图（英雄、召唤师头像、段位、海克斯、装备、技能、符文），见下面“素材” | `src/client/assets.rs` |
 | 用录下来的真实数据离线跑三个工具的文字；真接口跑一遍统计 | `examples/render_probe.rs`、`examples/stats_probe.rs` |
 
-## 推送和自带的自动化
+## 自带的自动化
 
-- **推送**：清单 `plugin.toml` 里 11 条 `[[pushes]]`（上表“推送”一行），规则写死在 Rust 里，玩家只能在插件页「设置 → 推送」里整条开关。[锚点](../../docs/what-is-kotone.md)第 8 项定了要拆成三份：事实变成事件，规则变成插件自带的自动化，说话、弹卡片走地基的输出。
-- **自带的自动化**：`automations/*.luau`（插件桥的说明块格式，编译进插件交给宿主，`Plugin::automations`；ADR 067 第 5 期），现在两条：`game-end-cheer`（“英雄联盟这局打得特别好或特别差时她说几句”，默认开，按 `lol.game_end` 触发，见下面“这局结算了”）、`scout-on-loading`（“英雄联盟进加载界面播报突破口”，默认关，进加载界面时一局一次）。玩家库里记成实例（`lol.game-end-cheer`、`lol.scout-on-loading`），在「自动化」页和插件页能开关、调参数，删不掉只能关；插件关着时不跑。
+- 以前的 11 条推送（规则写死在 Rust 里、只能整条开关）第 4 步 8b-1 / 8b-2 照[锚点](../../docs/what-is-kotone.md)拆成三份：事实变成事件，规则变成插件自带的自动化，说话、放卡片走地基的输出；推送这个概念 ADR 068 收尾删了。
+- **自带的自动化**：`automations/*.luau`（插件桥的说明块格式，编译进插件交给宿主；ADR 067 第 5 期），现在 17 条（名字和触发见技能 `skills/lol/SKILL.md` 的“自带的自动化”和“事件”）：卡片和提醒（“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”“出装提醒”“对面大招好了”“召唤师技能转好”“对面倒了一片”“资源刷新提醒”“我阵亡时看对面装备”），叫她的两条（`game-end-cheer`“英雄联盟这局打得特别好或特别差时她说几句”，默认开，按 `lol.game_end` 触发，见下面“这局结算了”；`scout-on-loading`“英雄联盟进加载界面播报突破口”，默认关，进加载界面时一局一次），四条一键喊话（见下面“一键喊话”）。玩家库里记成实例（`lol.<自动化 id>`），在「自动化」页和插件页能开关、调参数，删不掉只能关；插件关着时不跑。
 
 ## 数据从哪来
 
@@ -53,7 +53,7 @@
 
 `lol.shout` 按这局已有的数据现生成几行（不调 AI、不现查），经宿主交给本体唯一的发话入口（`Host::send_to_game`，和 `game_chat.send` 同一个入口）：选英雄、房间里客户端在前台时又交回这个插件的客户端聊天接口发（上一节），对局里是本体照游戏配置按键。插件只生成内容、不按键。`lol.shout_text`（第 4 步 8b-3）只返回同样的几行（`{status, lines, text}`），一个字都不发，给自动化的程序用。
 
-四条一键喊话是插件自带的自动化（`automations/shout-*.luau`，第 4 步 8b-3 以前是清单 `[[commands]]` 的热键预设）：热键触发（按一下），程序里 `tool("lol.shout_text", {what, side})` 拿几行，`chat(几行, {channel = "team"})` 发到队伍聊天。
+四条一键喊话是插件自带的自动化（`automations/shout-*.luau`，第 4 步 8b-3 以前是清单里登记的热键预设）：热键触发（按一下），程序里 `tool("lol.shout_text", {what, side})` 拿几行，`chat(几行, {channel = "team"})` 发到队伍聊天。
 
 | 自动化 | 参数 | 发什么 | 没东西可喊时 |
 | --- | --- | --- | --- |
@@ -75,13 +75,13 @@
 - **比前后两份局内数据**（每 2 秒一份，和对局中的提醒同一处、同一个判断，`pushes/alerts.rs`；ADR 068 第 8a 期起范围照 ADR 068 变大）：
   - `lol.level`：自己、对面每升一级都报，我方别人到了关键等级也报（`spike`、`levelMark`、`laneOpponent`……）；第 8a 期以前只报自己每一级和对面到 6 / 11 / 16 级（= `me` 或“对面且 `levelMark`”）。
   - `lol.item`：双方的成装、关键装备、第一次有重伤（`kind`、`completed`）；第 8a 期以前只报对面和自己的成装（= `completed` 且“`me` 或对面”）。
-  - `lol.spell_ready`、`lol.objective_soon`（刷新前 60 秒）、`lol.enemies_down`（每多倒一个就报）：和对应的推送同一个判断。和推送配对的几种带 `frame`（同一份数据同一个值），推送把同一帧的并成一行时按它比。
+  - `lol.spell_ready`、`lol.objective_soon`（刷新前 60 秒）、`lol.enemies_down`（每多倒一个就报）：和以前对应的推送（现在是自带的自动化）同一个判断。这几种带 `frame`（游戏时间，同一份数据同一个值）：以前推送把同一帧的并成一行时按它比，现在自带的自动化用它写时间（例如“我阵亡时看对面装备”）。
   - 阵亡：
   - `lol.death`：两边每有一个英雄阵亡报一件，以 `isDead` 由假变真为准（和“你阵亡时”的卡片、“对面阵亡”同一个判断），同一段时间里这个人的 `ChampionKill` 补上击杀者（隐藏了身份的人按 `summonerName` 对）。字段 `team`、`champion`、`me`、`killer`（塔、小兵、野怪杀的或对不上时是空的）、`respawnSeconds`、`alliesAlive`（含自己）、`enemiesAlive`、`meAlive`。同一份数据里死了几个：按击杀时间排，一人一件，人数是“这一个死了之后”的，所以“最后一个队友倒下”只有那一件 `alliesAlive = 1`。佛耶戈附身时阵亡或击杀，英雄还是佛耶戈（按这局第一次看到他时的英雄）。
   - 每局第一份数据只记样子、之前的不补；中间没读到接口那段死了又复活的不补；看不出自己在哪边（观战）时不报；最多晚约 2 秒。
   - `lol.my_death` / `lol.my_respawn` 由同一处报：`lol.my_death` 紧跟在自己那件 `lol.death`（`me = true`）后面；旧字段不变，ADR 068 第 8a 期给 `lol.my_death` 加了对面装备卡片的数据（`enemies`、`myStats`、`goldKnown`）和 `frame`。
   - 还没在真机上核对：守护天使、基兰大招、赛恩被动、艾尼维亚的蛋、扎克被动时 `isDead` 会不会闪一下（录的那把海斗是每 20 秒一份）。
-- **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，这条推送关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。插件带的自动化“英雄联盟这局打得特别好或特别差时她说几句”（`automations/game-end-cheer.luau`，默认开；事件的字段照实例的规矩进 `args`，没给的当 0 / 没有）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
+- **这局结算了**（`watcher/auto_cards.rs`）：`lol.game_end` 和“这局总结”同一时刻、同一份数据（单局详情）报，“这局总结”那条自动化关着也报；自定义、训练、观战、重开局、60 秒还拿不到结果的不报。字段 `win`、`queue`、`durationSeconds`、`champion`（短名字）、`kills`、`deaths`、`assists`、`damageRank`（1 = 全队第一）、`pentaKill`（详情里有这一项才给）、`todayWinStreak` / `todayLossStreak`（算上这局，今天现在几连胜 / 几连败，另一个是 0；结算时读一次自己的战绩，读不到两个都不给）。插件带的自动化“英雄联盟这局打得特别好或特别差时她说几句”（`automations/game-end-cheer.luau`，默认开；事件的字段照实例的规矩进 `args`，没给的当 0 / 没有）按它触发：赢了而且伤害全队第一、五杀、今天三连败以上才 `ask()` 交给她。
 - **`lol.match` 的结构化数据**（`client/text.rs` 的 `match_data`，程序里 `tool("lol.match")` 拿到的就是它；字段名是约定，写在工具说明里）：`status`、`reason`（不是 `ok` 时：`loading` / `champ_select` / `not_in_game` / `client_closed`，或读不到的原因）、`mode`、`gameTime`（整数秒）、`score {ally, enemy}`、`alive {ally, enemy}`、`players[]`（我方在前）：`champion`、`alias`、`team`、`me`、`bot`、`level`、`kills`、`deaths`、`assists`、`cs`、`dead`、`respawnSeconds`、`position`、`spells[{key, name, readyAt?}]`、`items[{id, name}]`。接口给不出的不放：别人的金币、技能冷却、海克斯。没有页面，宿主不把它放进她的上下文、也不出卡片。
 
 ## 素材（图片）
@@ -147,7 +147,7 @@ args = ["mcp"]
 | `kotone_lol_player` | 任何人的战绩 | `ui://kotone/lol/player` | 读客户端数据 |
 | `kotone_lol_champion` | 英雄的强度、克制、出装、海斗海克斯 | `ui://kotone/lol/champion` | 用网上的统计 |
 | `kotone_lol_client` | 操作客户端：接受对局、选 / 禁英雄 | — | 操作客户端（**默认关**） |
-| `kotone_lol_game`、`kotone_lol_champions`、`kotone_lol_source` | 只给页面用：单局详情、英雄列表、来源标签换来源（记在 `plugins.lol.settings.sourceFor`） | — | 同上 |
+| `kotone_lol_game`、`kotone_lol_champions`、`kotone_lol_source` | 只给页面用：单局详情、英雄列表、来源标签换来源（记在插件数据目录的 `prefs.json`，键 `sourceFor`；第 4 步 8d-2a 起，以前在 `plugins.lol.settings.sourceFor`） | — | 同上 |
 | `kotone_lol_history` | 只给页面用：主页、战绩页翻页（客户端按人只给一段战绩，所有地方都要同一段最近 50 局、插件自己切页，翻到头写清客户端给了几局） | — | 读客户端数据 |
 
 页面一页页从 Kotone 里的 Svelte 换成 App，以 `src/app.rs` 的 `APP_PAGES` 为准：是 App 的，工具带 `_meta.ui.resourceUri`、`resources/list` 里有它；还不是的，外部宿主里这个工具只给文字。宿主不支持 MCP Apps 的（例如终端里的 Codex CLI）照样能用，只拿给模型的那几行字。图片在别的宿主里直接从 CommunityDragon 取（域名写在资源的 CSP 声明里），不经 Kotone。

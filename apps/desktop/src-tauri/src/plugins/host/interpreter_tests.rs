@@ -258,8 +258,9 @@ fn the_old_manifest_parts_carry_over() {
     let heard = &bridge.events[0];
     assert!(heard.untrusted && !heard.external);
     // 她的设置说明里写着同传（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查，第 9b 期改名 `every_plugin_is_in_her_settings_guide`），不再写它的推送
-    let guide = kotone_core::config::foundation::FIELDS
-        .iter()
+    crate::plugins::host::builtin::guide_her_settings();
+    let guide = kotone_core::config::foundation::describe(None)
+        .into_iter()
         .find(|f| f.path == "plugins.*")
         .unwrap()
         .description;

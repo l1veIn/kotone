@@ -88,7 +88,7 @@ version = "0.2.0"             # 插件自己的版本（semver）
 ```toml
 [[tools]]
 name = "farm.harvest_status"  # 全名：<id>.<名字>
-title = "看收成"               # 可选：界面上的短名
+title = "看收成"               # 可选：界面上的短名（聊天里工具那一行、后台的事、「设置 → 权限」里用它）
 description = "看每块地现在长到哪一步、什么时候能收"
 effect = "read"               # read | local | game | external
 visible_to = ["companion", "automation", "page"]
@@ -104,7 +104,7 @@ input_schema = { type = "object", properties = { plot = { type = "integer", desc
 - 页面只能调同一个插件、`visible_to` 里有 `page` 的工具。
 - 可选的 `result_card = "ui://farm/cards/harvest"`（结果卡片，第 4 步 7b 审查加的，对应 MCP Apps 工具的 `_meta.ui.resourceUri`）：伙伴调了这个工具，聊天里那一行下面用这张卡片显示结果（`inline`，卡片拿到的 `tool-result` 就是这一次的 `structuredContent`）。要是本插件 `[[cards]]` 里声明的卡片，`plugin validate` 查。
   - **哪一次带卡片你自己定**：这一次的结果带了 `structuredContent` 才出卡片，不带就只是一行字（例如 CS2 的 `cs2.state` 在打的时候带“这一局”，没在打时只回字）。
-  - **结果的字第一行写一句摘要**（不超过 40 个字，不是 JSON）：悬浮窗和游戏里只显示卡片名和这一句（和推送卡片的 `summary` 一样）；后面几行随你写给伙伴的东西。
+  - **结果的字第一行写一句摘要**（不超过 40 个字，不是 JSON）：悬浮窗和游戏里只显示卡片名和这一句（和自动化里 `card{}` 的 `summary` 一样）；后面几行随你写给伙伴的东西。
   - 只在 Kotone 里显示：外部 Agent 看到的工具和结果都不带这张卡片（插件桥的页面现在不进工具服务的 `resources/list`，外部宿主读不到）。
 
 ### 3.3 `[[events]]` 事件

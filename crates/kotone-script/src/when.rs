@@ -21,7 +21,8 @@
 //!   - 条件只编译一次：字节码按条件原文缓存（[`MAX_COMPILED`] 条，满了清掉重来），每批照字节码加载；
 //!   - 虚拟机跨批复用（纯函数的库表只读，条件改不了留给下一批；出了内存错就扔掉重建）；
 //!   - 快照按顶层字段**懒注入**：条件读到 `me` 才把 `me` 那一块转成只读的表（同一批里只转一次），没读到的字段不转。注入的那一块
-//!     不算进条件自己的内存上限。
+//!     不算进条件自己的内存上限，**转的那段时间也不算进条件的时间上限和这一批的总时限**（第 4 步 9e-2：转多久看快照多大、机器
+//!     忙不忙，不是条件的错；以前算进去，读整个 `players` 的条件在机器忙时被当成死循环中止，满负载下测试挂过）。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -154,6 +155,13 @@ fn depth(value: &serde_json::Value) -> usize {
     }
 }
 
+// 测试用：让这个线程上的每次转快照至少花这么久，不靠机器快慢逼出“转得比时限还久”（9e-2 审查）。
+#[cfg(test)]
+thread_local! {
+    static SLOW_CONVERSION: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
 /// 跨批复用的虚拟机：纯函数的表（只读）、中断回调按条件重置的步数和时限。
 struct Vm {
     lua: Lua,
@@ -220,11 +228,15 @@ impl LuauConditions {
     ) -> Result<Vec<Outcome>, mlua::Error> {
         let started = Instant::now();
         let batch_deadline = started + self.limits.batch_time;
+        // 这一批里转快照（懒注入）一共花的时间：不算进条件的时间上限和这一批的总时限（两个时限都往后推这么多）
+        let injecting = std::cell::Cell::new(std::time::Duration::ZERO);
         let lua = &vm.lua;
         let base = lua.used_memory();
         let _ = lua.set_memory_limit(base + self.limits.memory_bytes);
         let injected = lua.create_table()?;
         let pure = vm.pure.clone();
+        let deadline = vm.deadline.clone();
+        let injecting = &injecting;
         lua.scope(|scope| {
             // 懒注入：读到哪个顶层字段才把它转成只读的表（同一批只转一次）；快照里没有的到纯函数里找
             let cache = injected.clone();
@@ -237,7 +249,10 @@ impl LuauConditions {
                             return Ok(hit);
                         }
                         if let Some(json) = map.get(name).filter(|v| !v.is_null()) {
-                            // 注入的那一块不算进条件自己的内存上限
+                            // 注入的那一块不算进条件自己的内存上限，转的时间也不算进时限
+                            let converting = Instant::now();
+                            #[cfg(test)]
+                            std::thread::sleep(SLOW_CONVERSION.with(std::cell::Cell::get));
                             let before = lua.used_memory();
                             let limit = lua.set_memory_limit(0).unwrap_or(0);
                             let value = crate::lua_value(lua, json, 1, MAX_SNAPSHOT_DEPTH);
@@ -246,6 +261,9 @@ impl LuauConditions {
                                 lua.set_memory_limit(if limit == 0 { 0 } else { limit + grown });
                             let value = value?;
                             cache.raw_set(name, value.clone())?;
+                            let spent = converting.elapsed();
+                            injecting.set(injecting.get() + spent);
+                            *deadline.lock().unwrap_or_else(|p| p.into_inner()) += spent;
                             return Ok(value);
                         }
                     }
@@ -261,6 +279,7 @@ impl LuauConditions {
             let mut out = Vec::with_capacity(conditions.len());
             for condition in conditions {
                 let now = Instant::now();
+                let batch_deadline = batch_deadline + injecting.get();
                 if now >= batch_deadline {
                     out.push(Outcome {
                         result: Err(EvalError::Skipped(format!(
@@ -740,6 +759,40 @@ mod tests {
             Ok(true),
             "下一批照常"
         );
+    }
+
+    /// 第 4 步 9e-2（满负载偶发的根因）：转快照（懒注入）的时间不算进条件的时间上限和一批的总时限。以前读整个 `players` 的条件
+    /// 把转那一大块的时间也算成自己的，机器忙时转得慢就“时间超过上限（可能是死循环）”（`a_batch_on_a_big_snapshot_is_cheap` 满负载
+    /// 下挂过）。9e-2 审查：不靠快照大、机器慢——测试钩子让每次转快照都多花 120 毫秒（远超单条 20 毫秒、一批 40 毫秒），每次都
+    /// 逼出这一段；条件自己的几步（10 个人）离时限远得很，转完照常跑完。
+    #[test]
+    fn converting_the_snapshot_is_not_charged_to_the_condition() {
+        let limits = EvalLimits {
+            max_time: Duration::from_millis(20),
+            batch_time: Duration::from_millis(40),
+            ..EvalLimits::default()
+        };
+        let evaluator = LuauConditions::new(limits);
+        let snapshot = big_snapshot();
+        let condition = "(function() for _, p in ipairs(players) do if p.team == \"chaos\" and p.cs > 150 then return true end end return false end)()";
+        SLOW_CONVERSION.with(|slow| slow.set(Duration::from_millis(120)));
+        let started = Instant::now();
+        let results = evaluator.eval_all(&snapshot, &[condition, "me.alive"]);
+        let took = started.elapsed();
+        assert!(
+            took > limits.batch_time * 2,
+            "转快照要比时限长得多才测得到这一段：{took:?}"
+        );
+        assert_eq!(results, [Ok(true), Ok(true)], "{took:?}");
+        // 时限本身照旧：自己转不出去的死循环还是被中止
+        assert!(matches!(
+            evaluator.eval(
+                &snapshot,
+                "(function() if players then while true do end end return false end)()"
+            ),
+            Err(EvalError::Budget(_))
+        ));
+        SLOW_CONVERSION.with(|slow| slow.set(Duration::ZERO));
     }
 
     /// 一份约 180 KB 的快照（10 个人、每人一大串装备和技能）。

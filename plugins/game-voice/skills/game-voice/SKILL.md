@@ -11,5 +11,18 @@ description: 游戏语音开着：玩家说“跟队友说…”“告诉队友�
   1. `game-voice.install` 自动安装虚拟麦克风 VB-CABLE（VB-Audio 的捐赠软件；Windows 会弹一次要管理员权限的确认窗口，玩家要点“是”；安装的事交给后台）；装完可能要重启电脑。
   2. 提醒玩家在游戏或语音软件里把麦克风选成 CABLE Output；只认 Windows 默认麦克风的游戏（例如绝地求生）用 `game-voice.default_mic {use: "cable"}`，不玩了 `{use: "restore"}` 改回原来的（改的是整个系统的默认麦克风，Discord、会议软件也会听到虚拟麦克风）。
   3. `game-voice.test` 试一下（队友可能听到一声短“嘀”）。
-- **设置**：「插件」→「游戏语音」→「设置」，或者 `config.search` 找 `plugin.game-voice.*`：`include_mic`（混入玩家自己的麦克风）、`mic_device`（哪个麦克风，`default` 跟随 Windows 默认）、`mic_gain`（玩家自己声音的音量，百分比）。插件开着就一直把玩家的麦克风转进虚拟麦克风；关掉插件就停。
+- **设置**：「插件」→「游戏语音」→「设置」，或者 `config.search` 找 `plugin.game-voice.*`：`include_mic`（混入玩家自己的麦克风）、`mic_device`（哪个麦克风，`default` 跟随 Windows 默认）、`mic_gain`（玩家自己声音的音量，百分比）。插件开着就一直把玩家的麦克风转进虚拟麦克风；关掉插件就停。转发在 Kotone 里跑：Kotone 没运行时（退出了、还没开）队友听不到玩家，玩家问“队友怎么听不到我”时先想到这个。
 - **状态**：`state("game-voice")` 里有 `forwarding`（转发在跑）、`installed`、`installing`、`defaultIsCable`、`activeMic`、`error`（转发起不来、或者上一次装 VB-CABLE 没装上的原因）。
+
+## 事件
+
+这个插件报的事件。写自动化时用 `on = { event = "<事件名>" }` 触发：
+
+- 只在某些情况下触发，把条件写进 `on.match`，用字段的**原名**（驼峰写法，下面每个字段最前面那个）。
+- 你用 `automation.save` 存的自动化：程序里要用哪个字段，就在 `params` 里声明一个**同名参数**（下划线写法，下面括号里的“参数”），触发时自动填上；没声明的字段程序里读不到。
+- 插件自带的自动化拿得到全部字段（同样是下划线写法）。
+- 例如 `atMs`：`on.match` 里写 `atMs`，程序里声明参数 `at_ms`、读 `args.at_ms`。
+
+事件和字段：
+
+- `game-voice.said` 她对队友说了一句：`text`、`atMs`（参数 `at_ms`）、`recent`

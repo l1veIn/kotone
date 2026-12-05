@@ -1,9 +1,9 @@
 //! 语音输入插件（ADR 070，走插件桥的内置插件，代码在 `plugins/voice-input/`）在外壳这边的那一点：启动时的升级（ADR 072）。
 //!
 //! 这些升级步骤只属于语音输入，但要在宿主启动、插件桥起来以前改玩家的设置和热键表：是 ADR 072 一次性升级的**长期例外**
-//! （`crates/kotone-core/tests/no_game_ids.rs` 文件头写着），0.3 不再认 rc.17 时删。这里还留着的插件特有的表（“变了什么”的
-//! 那八九条原文：识别记录复制了 / 没复制成、频道切换和文字处理的键、语音输入的方式……）9e-2 挪进
-//! `kotone_plugin_voice_input::upgrade`，和英雄联盟、CS2 那几个一样外壳只引用。
+//! （`crates/kotone-core/tests/no_game_ids.rs` 文件头写着），0.3 不再认 rc.17 时删。只属于语音输入的表（“变了什么”的那九条
+//! 原文：识别记录复制了 / 没复制成、频道切换和文字处理的键、语音输入的方式……，和旧条目上能去掉的字段）第 4 步 9e-2 挪进了
+//! `kotone_plugin_voice_input::upgrade`（`notes`、`STRIPPABLE`），和英雄联盟、CS2 那几个一样外壳只引用。
 //!
 //! 0.1 的文字处理（`postProcessing`）和识别记录（`history`）是本体的设置，读配置时原样挪进插件自己的设置
 //! （`plugins.voice-input.settings`，`kotone_core::settings` 的 `RETIRED_VOICE_INPUT_IN_PLUGIN`）。这里照插件的
@@ -57,9 +57,9 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
                 old.display()
             ));
             if custom.is_some() {
-                notes.push(format!(
-                    "识别记录不再放在自己选的文件夹里：以前的 {count} 条记录（连录音）复制了一份到 Kotone 的数据目录（原来的 {} 没动，不要了可以自己删）",
-                    old.display()
+                notes.push(upgrade::notes::records_copied(
+                    count,
+                    &old.display().to_string(),
                 ));
             }
             true
@@ -83,9 +83,9 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
             kotone_core::log::log(&format!(
                 "升级（ADR 072）：以前的识别记录没复制成（下次启动再试）：{error}"
             ));
-            notes.push(format!(
-                "以前的识别记录（{}）这次没复制成：{error}。下次打开 Kotone 会再试，原来的记录没动",
-                old.display()
+            notes.push(upgrade::notes::records_not_copied(
+                &old.display().to_string(),
+                &error.to_string(),
             ));
             false
         }
@@ -151,13 +151,8 @@ pub(crate) fn move_old_hotkeys(app: &AppHandle, library: &AutomationLibrary) -> 
                 Ok(())
             });
             match granted {
-                Ok(_) => moved.notes.push(
-                    "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入」确认过了（新装的第一次用前要确认一次）"
-                        .into(),
-                ),
-                Err(why) => moved.notes.push(format!(
-                    "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入」确认一次（{why}）"
-                )),
+                Ok(_) => moved.notes.push(upgrade::notes::KEYS_CONFIRMED.into()),
+                Err(why) => moved.notes.push(upgrade::notes::keys_need_confirming(&why)),
             }
         }
     }
@@ -253,9 +248,6 @@ enum Saving {
     Failed(String),
 }
 
-/// 旧条目上带过来、规矩不认时可以去掉的字段（名字太长、id 不合规矩……）。
-const STRIPPABLE: &[&str] = &["label", "id"];
-
 /// [`move_old_hotkeys`] 的本体（不要 `AppHandle`，测试直接调）：照插件的计划改“语音输入”的 `mode` 参数（玩家在新版里改过的不改），
 /// 再在一次设置事务里换热键表、去掉旧字段、记下不绑默认键的实例。新写的键逐条查冲突（`conflict(之前, 之后)`，和设置页保存同一个
 /// 查法），冲突的不绑、记一笔。存不上时：刚被改过的当场再读再试（最多 [`ATTEMPTS`] 次）；过不了热键规矩的去掉带过来的名字、id
@@ -294,16 +286,12 @@ pub(crate) fn move_old_hotkeys_in(
         if strip {
             for at in &plan.added {
                 if let Some(object) = plan.bindings[*at].as_object_mut() {
-                    for field in STRIPPABLE {
+                    for field in upgrade::STRIPPABLE {
                         if let Some(old) = object.remove(*field) {
-                            notes.push(format!(
-                                "以前的键 {} 上的{}（{old}）不合现在的规矩，没带过来",
+                            notes.push(upgrade::notes::field_dropped(
                                 object.get("key").and_then(Value::as_str).unwrap_or(""),
-                                if *field == "label" {
-                                    "名字"
-                                } else {
-                                    "编号"
-                                }
+                                field,
+                                &old,
                             ));
                         }
                     }
@@ -346,7 +334,7 @@ pub(crate) fn move_old_hotkeys_in(
                     migrated,
                 };
             }
-            Saving::Changed => why = "热键表或语音输入的设置刚被别处改过".into(),
+            Saving::Changed => why = upgrade::notes::CHANGED_ELSEWHERE.into(),
             Saving::Invalid(error) if !strip => {
                 strip = true;
                 why = error;
@@ -363,9 +351,7 @@ pub(crate) fn move_old_hotkeys_in(
     Moved {
         // 没搬成：不压新装的 CapsLock（下次搬的时候它算没碰过的，换成旧的说话键）
         no_default: marked(&repo.snapshot()),
-        notes: vec![format!(
-            "以前语音输入的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入」先用新装的 CapsLock"
-        )],
+        notes: vec![upgrade::notes::not_moved(&why)],
         ..Moved::default()
     }
 }
@@ -384,18 +370,13 @@ fn set_talk_mode(library: &AutomationLibrary, mode: Option<&str>, notes: &mut Ve
         return;
     }
     if view.changed.iter().any(|c| c == "mode") {
-        notes.push(format!(
-            "你在新版里把“语音输入”的方式改成了“{}”，没换回以前的“{mode}”",
-            now.unwrap_or("")
-        ));
+        notes.push(upgrade::notes::mode_kept(now.unwrap_or(""), mode));
         return;
     }
     let mut params = Map::new();
     params.insert("mode".into(), json!(mode));
     if let Err(why) = library.set_instance(&id, None, Some(&params)) {
-        notes.push(format!(
-            "以前的语音输入方式“{mode}”没写进“语音输入”（{why}）：去「自动化」页自己选一下"
-        ));
+        notes.push(upgrade::notes::mode_not_written(mode, &why.to_string()));
     }
 }
 
@@ -424,7 +405,8 @@ fn save(
     let mut invalid = None;
     let saved = repo.update(|next| {
         let now_stored = next.plugins.get(ID).map(|e| &e.settings);
-        if next.hotkeys != before.hotkeys || now_stored != before.plugins.get(ID).map(|e| &e.settings)
+        if next.hotkeys != before.hotkeys
+            || now_stored != before.plugins.get(ID).map(|e| &e.settings)
         {
             changed = true;
             return Err("刚被改过".into());
@@ -450,10 +432,10 @@ fn save(
             if let Some(why) = conflict(&previous, &candidate) {
                 accepted[*at] = false;
                 let binding = &plan.bindings[*at];
-                refused.push(format!(
-                    "「语音输入」插件带的自动化“{}”的键 {} 没绑上：{why}。去「设置 → 热键」给它换一个键",
-                    name_of(binding),
-                    binding.get("key").and_then(Value::as_str).unwrap_or("")
+                refused.push(upgrade::notes::key_refused(
+                    &name_of(binding),
+                    binding.get("key").and_then(Value::as_str).unwrap_or(""),
+                    &why,
                 ));
             }
         }
@@ -517,6 +499,35 @@ mod tests {
         settings.plugins.entry(ID.into()).or_default().settings =
             stored.as_object().unwrap().clone();
         settings
+    }
+
+    /// 第 4 步 9e-2：升级时“变了什么”的那九笔和搬键时能去掉的字段从外壳挪进了插件 crate（`upgrade::notes`、
+    /// `upgrade::STRIPPABLE`），原文锁住（照 `plugins/old_data.rs` 的 `upgrade_notes_keep_their_wording`）。期望值是 9e-2 以前
+    /// （12cc5a93）外壳里那几处原文照同样的样本拼起来的 FNV-1a 64；以后改了字这里就挂，改字要先想清楚已经发出去的 rc 认不认。
+    #[test]
+    fn upgrade_notes_keep_their_wording() {
+        use upgrade::notes;
+        let lines = [
+            notes::records_copied(3, "D:\\旧"),
+            notes::records_not_copied("D:\\旧", "拒绝访问"),
+            notes::KEYS_CONFIRMED.to_string(),
+            notes::keys_need_confirming("不是 Kotone 自带的插件"),
+            notes::field_dropped("F2", "label", &json!("太长的名字")),
+            notes::field_dropped("F2", "id", &json!(7)),
+            notes::mode_kept("一直听", "按住说话"),
+            notes::mode_not_written("录音笔", "没有这条"),
+            notes::key_refused("切换频道", "Shift+CapsLock", "和呼叫键冲突"),
+            notes::not_moved(notes::CHANGED_ELSEWHERE),
+            notes::CHANGED_ELSEWHERE.to_string(),
+            upgrade::STRIPPABLE.join(","),
+        ];
+        let fnv = lines
+            .join("\n")
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+        assert_eq!(fnv, 0x6867_4198_2b20_9269, "升级提示的原文变了");
     }
 
     /// ADR 070 第 1 期验收（升级）：0.1 的文字处理改过的恢复默认、记一笔；识别记录记几条照旧；以前的记录复制一份进插件的数据

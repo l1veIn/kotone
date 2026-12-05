@@ -334,6 +334,18 @@ pub fn with_foundation(more: Vec<Entry>) -> Registry {
     static LOGGED: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
     let mut registry = kotone().clone();
+    // `kotone.plugins.*` 的说明带上外壳交来的“现有插件”那一段（第 4 步 9e-2，`foundation::set_plugins`）：地基的目录进程里
+    // 只建一次，可能建在外壳交来以前，所以每次拼的时候照现在的换上
+    let plugins = super::foundation::PLUGINS;
+    if let (Some(field), Some(entry)) = (
+        super::foundation::FIELDS.iter().find(|f| f.path == plugins),
+        registry
+            .entries
+            .iter_mut()
+            .find(|e| e.settings_path() == Some(plugins)),
+    ) {
+        entry.spec.description = field.text().to_string();
+    }
     for entry in more {
         if let Some(line) = register_noting(&mut registry, entry, &LOGGED) {
             crate::log::log(&line);

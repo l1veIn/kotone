@@ -1146,6 +1146,115 @@ async fn the_onedragon_adapter_runs_tools_any_time_and_watches_only_with_the_gam
     task.abort();
 }
 
+/// 第 4 步 9e-2（满负载偶发的根因）：换登记（第一次连上认出清单、换上适配清单，同一个 id 重新登记）拿掉旧登记以后、登记上新的
+/// 以前调工具，以前直接回“「zzz-od」插件现在没连上（没在插件桥里登记上）”——`the_onedragon_adapter_runs_tools_any_time_and_watches_only_with_the_game`
+/// 满负载下在“认出一条龙”之后紧接着调工具时挂过，玩家在那一刻调也会撞上。现在调的等换完再调。这里把换登记停在那一段里，每次都
+/// 逼出这一段。
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_during_reregistration_waits_for_it() {
+    let rig = rig();
+    let farm = Farm::new(None);
+    let calls = farm.calls.clone();
+    let (url, task) = serve_http(farm).await;
+    let spec = ServerSpec::parse(&json!({"url": url})).unwrap();
+    let server = Server::attach(&rig.host, "farm", Ok(spec), no_keys());
+    let first = server.call("farm.farm.status", &json!({})).await.unwrap();
+    assert!(first.structured_content.is_some());
+    let (entered, in_gap) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let switching = {
+        let server = server.clone();
+        tokio::spawn(async move {
+            server
+                .reregister_pausing(async move {
+                    let _ = entered.send(());
+                    let _ = released.await;
+                })
+                .await
+        })
+    };
+    in_gap.await.unwrap();
+    // 旧登记拿掉了、新的还没登记上：这时调
+    let before = calls.load(Ordering::SeqCst);
+    let calling = {
+        let server = server.clone();
+        tokio::spawn(async move { server.call("farm.farm.status", &json!({})).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !calling.is_finished(),
+        "换登记的半路调：等换完，不回“没登记上”"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    release.send(()).unwrap();
+    assert!(switching.await.unwrap(), "换了登记");
+    let again = calling.await.unwrap().unwrap();
+    assert!(again.structured_content.is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    rig.host.shutdown().await;
+    task.abort();
+}
+
+/// 9e-2 审查：开头那次等换登记时还没在换，连插件时换登记开始了（拿掉了旧登记）——连不上，等换完再连一次、调成。这里让调用停在
+/// 开头那次等待之后（[`Server::pause_next_call`]），再把换登记停在拿掉以后、登记以前，每次都走到“连不上 → 等换完 → 再连”。
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_meets_a_reregistration_while_connecting_waits_and_connects_again() {
+    let rig = rig();
+    let farm = Farm::new(None);
+    let calls = farm.calls.clone();
+    let (url, task) = serve_http(farm).await;
+    let spec = ServerSpec::parse(&json!({"url": url})).unwrap();
+    let server = Server::attach(&rig.host, "farm", Ok(spec), no_keys());
+    let first = server.call("farm.farm.status", &json!({})).await.unwrap();
+    assert!(first.structured_content.is_some());
+    // 调用：过了开头那次等待以后停住
+    let (at_gate, reached_gate) = tokio::sync::oneshot::channel::<()>();
+    let (open_gate, gate_opened) = tokio::sync::oneshot::channel::<()>();
+    server.pause_next_call(async move {
+        let _ = at_gate.send(());
+        let _ = gate_opened.await;
+    });
+    let before = calls.load(Ordering::SeqCst);
+    let calling = {
+        let server = server.clone();
+        tokio::spawn(async move { server.call("farm.farm.status", &json!({})).await })
+    };
+    reached_gate.await.unwrap();
+    // 换登记：拿掉旧登记以后停住
+    let (entered, in_gap) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let switching = {
+        let server = server.clone();
+        tokio::spawn(async move {
+            server
+                .reregister_pausing(async move {
+                    let _ = entered.send(());
+                    let _ = released.await;
+                })
+                .await
+        })
+    };
+    in_gap.await.unwrap();
+    assert_ne!(server.status(), Status::Connected, "旧登记拿掉了");
+    // 放开调用：它去连，连不上（没登记），等换完
+    open_gate.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !calling.is_finished(),
+        "连的时候撞上换登记：等换完再连，不回“没连上”"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), before);
+    release.send(()).unwrap();
+    assert!(switching.await.unwrap(), "换了登记");
+    let again = calling.await.unwrap().unwrap();
+    assert!(again.structured_content.is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    rig.host.shutdown().await;
+    task.abort();
+}
+
 /// 观察项的保守做法：连续失败 5 次就停下（卡片上说），点“重试”重新查；同一个工具一轮只调一次；连的不是本机网址时间隔不低于 60 秒。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn watches_stop_after_five_failures_and_share_one_call_per_tool() {

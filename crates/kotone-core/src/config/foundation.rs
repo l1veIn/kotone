@@ -49,6 +49,16 @@ const fn f(
 }
 
 impl Field {
+    /// 这一行现在的说明：`plugins.*` 带上外壳交来的“现有插件”那一段（[`set_plugins`]），别的就是 [`Self::description`]。
+    pub fn text(&self) -> &'static str {
+        if self.path == PLUGINS {
+            if let Some(guide) = *PLUGINS_GUIDE.read().unwrap_or_else(|p| p.into_inner()) {
+                return guide;
+            }
+        }
+        self.description
+    }
+
     /// 这一行在配置目录里的样子（`kotone.*`）。种类按默认设置里这个路径的值推：开关、数、有可选值的文字是选一项、
     /// 文字；映射（`.*`）、数组、对象、缺省是 null 的是结构化的值（由设置自己的校验管）。默认值就是默认设置里的值。
     /// 这张表上的都在设置页上，算常用。
@@ -73,7 +83,7 @@ impl Field {
             .find(|(path, _)| *path == self.path)
             .map_or(&[][..], |(_, fields)| *fields);
         // 不含哪几个成员是给伙伴看的（`ops::describe` 的 `agentNote`），不拼进玩家看得到的说明
-        let description = self.description.to_string();
+        let description = self.text().to_string();
         let range = RANGES
             .iter()
             .find(|(path, _, _)| kind == FieldKind::Number && *path == self.path);
@@ -117,6 +127,125 @@ pub fn entries() -> Vec<super::registry::Entry> {
     let defaults =
         serde_json::to_value(crate::settings::Settings::default()).unwrap_or(Value::Null);
     FIELDS.iter().map(|field| field.entry(&defaults)).collect()
+}
+
+/// 她的设置说明 `plugins.*` 的开头（“现有插件”那一段以前）。第 4 步 9e-2 起“现有插件”那一段照插件清单生成（[`set_plugins`]），
+/// 不再写在这里。
+macro_rules! plugins_intro {
+    () => {
+        "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。插件在游戏里自己放的卡片、一行字、说的话都是它自带的自动化，在「自动化」页开关、调参数（用 automation.list 看有哪些）。"
+    };
+}
+
+/// 她的设置说明 `plugins.*` 的结尾（“现有插件”那一段以后）。
+macro_rules! plugins_outro {
+    () => {
+        "关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。"
+    };
+}
+
+/// 她的设置说明 `plugins.*` 里“现有插件”那一段的一个插件（第 4 步 9e-2，ADR 068 收尾：以前逐个手写内置插件，漏了游戏库和
+/// 语音输入）。外壳启动时照内置插件的清单交过来（[`set_plugins`]），`crates/` 不依赖插件。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PluginGuide {
+    /// 插件 id（设置在 `plugins.<id>`）。
+    pub id: String,
+    /// 给玩家看的名字。
+    pub name: String,
+    /// 玩家没动过开关时开不开。
+    pub enabled_by_default: bool,
+    /// 清单里的一句话：这个插件能做什么。
+    pub description: String,
+    /// 数据开关（清单的 `[[sources]]`）。
+    pub sources: Vec<SourceGuide>,
+    /// 插件自己的设置的短名（清单的 `[settings]`，配置目录里是 `plugin.<id>.<短名>`）。
+    pub settings: Vec<String>,
+}
+
+/// [`PluginGuide`] 里的一个数据开关。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SourceGuide {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled_by_default: bool,
+    /// 有没有风险说明（原文在插件页的“风险和许可”里，不抄进来）。
+    pub risky: bool,
+}
+
+/// 插件那一组设置的路径。
+pub const PLUGINS: &str = "plugins.*";
+
+/// 照插件清单生成的整段说明（[`set_plugins`] 存的；没交过时是 None，用说明表里不带“现有插件”的那一段）。
+static PLUGINS_GUIDE: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+
+/// 外壳交来内置插件（启动时一次）：之后 `plugins.*` 的说明（[`describe`]、配置目录 `kotone.plugins.*`）带上“现有插件”那一段。
+pub fn set_plugins(plugins: &[PluginGuide]) {
+    let text = plugins_description(plugins);
+    let mut guide = PLUGINS_GUIDE.write().unwrap_or_else(|p| p.into_inner());
+    if guide.is_some_and(|now| now == text) {
+        return;
+    }
+    // 进程里只交一次（测试里各自交的也是同一份）：留着给 `&'static` 的说明表用
+    *guide = Some(Box::leak(text.into_boxed_str()));
+}
+
+/// `plugins.*` 的整段说明：开头、“现有插件：”逐个插件、结尾。每个插件写成 `<id>（<名字>，默认开 / 关：<清单的一句话>；数据开关
+/// sources.<id>“<名字>”：<说明>（默认开 / 关，有风险说明的写一句在哪看）；它的设置在 plugin.<id>.*（<短名>…））`——她照
+/// `<id>（<名字>` 认插件、写 `plugins.<id>.enabled`。
+pub fn plugins_description(plugins: &[PluginGuide]) -> String {
+    let on = |yes: bool| if yes { "默认开" } else { "默认关" };
+    let listed: Vec<String> = plugins
+        .iter()
+        .map(|p| {
+            let mut parts = vec![p.description.trim().trim_end_matches('。').to_string()];
+            if !p.sources.is_empty() {
+                let sources: Vec<String> = p
+                    .sources
+                    .iter()
+                    .map(|s| {
+                        let mut text = format!("sources.{}“{}”", s.id, s.name);
+                        let description = s.description.trim().trim_end_matches('。');
+                        if !description.is_empty() {
+                            text.push_str(&format!("：{description}"));
+                        }
+                        text.push_str(&format!("（{}", on(s.enabled_by_default)));
+                        if s.risky {
+                            text.push_str(
+                                "；有风险说明，在插件页的“风险和许可”里，开不开由玩家决定",
+                            );
+                        }
+                        text.push('）');
+                        text
+                    })
+                    .collect();
+                parts.push(format!("数据开关 {}", sources.join("，")));
+            }
+            if !p.settings.is_empty() {
+                parts.push(format!(
+                    "它的设置在 plugin.{}.*（{}）",
+                    p.id,
+                    p.settings.join("、")
+                ));
+            }
+            format!(
+                "{}（{}，{}：{}）",
+                p.id,
+                p.name,
+                on(p.enabled_by_default),
+                parts.join("；")
+            )
+        })
+        .collect();
+    if listed.is_empty() {
+        return concat!(plugins_intro!(), plugins_outro!()).to_string();
+    }
+    format!(
+        "{}现有插件：{}。{}",
+        plugins_intro!(),
+        listed.join("；"),
+        plugins_outro!()
+    )
 }
 
 use Effect::{Immediate as NOW, NextLaunch as NEXT, RestartApp as APP, RestartVoice as VOICE};
@@ -333,7 +462,7 @@ pub const FIELDS: &[Field] = &[
     f("agent.safetyCheck", "DeepSeek 内容审核", "琴音 → 权限", "true（默认）：用 DeepSeek 时请求带 safety_check，审核没通过的回答会撤回并说明；审核不另收费。只对 DeepSeek 生效。", NONE, NOW),
     f("agent.gameEffort", "通话里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。通话里空 = 不思考（ADR 029：开着思考实测一句回答要多等十几秒）；玩家明确选了 low / high / max 才思考。", GAME_EFFORTS, NOW),
     f("agent.chatEffort", "聊天窗口里的思考强度", "琴音 → 权限", "只对 DeepSeek 生效。空 = 服务商默认（high）。", EFFORTS, NOW),
-    f("plugins.*", "插件", "插件", "插件在左侧栏的“插件”里：每个插件一张卡片（一个独立的 App），卡片上有开关，点开是它自己的界面。按插件 id 一份：enabled（插件开关，true / false；没写按插件的默认）、sources.<开关 id>（插件里的数据开关，没写按默认）、settings（插件自己的设置）。插件在游戏里自己放的卡片、一行字、说的话都是它自带的自动化，在「自动化」页开关、调参数。现有插件：lol（英雄联盟，默认开；开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”）；interpreter（同传，默认开：你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能））；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神在「设置 → 权限」里不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好））。关掉插件或它的数据开关，它的页面、给你的工具、它的游戏事件都跟着没了；你的工具清单从下一段对话起变。", NONE, NOW),
+    f("plugins.*", "插件", "插件", concat!(plugins_intro!(), plugins_outro!()), NONE, NOW),
     f("ui.sidebar.order", "左侧栏页面的顺序", "左侧栏 → ⋯", "页面 id 的顺序，各自在自己的分组里排：游戏陪玩组 assistant（琴音）、game（游戏）、automation（自动化）、plugins（插件：每个插件一张卡片）。单个插件不在左侧栏，从“插件”的卡片点开（音乐在放的时候左侧栏底部有小播放条）。空 = 默认；没写到的页面按默认位置。玩家说“把自动化放到最上面”就改这里。", NONE, NOW),
     f("ui.sidebar.hidden", "左侧栏隐藏的页面", "左侧栏 → ⋯", "不在左侧栏显示的页面 id（同上）；隐藏了的还能从“⋯ → 全部页面”打开。advanced（设置）不能隐藏。玩家说“别显示自动化”就把 automation 加进来。", NONE, NOW),
     f("ui.sidebarApp", "左侧栏底部放哪个插件的小页面", "插件", "插件可以在左侧栏底部放一个很小的页面（插件清单里的 [sidebar]），同一时间只给一个插件。这里是插件 id；空 = 给先开的那个。玩家在那个插件的设置里点“放到左侧栏底部”就改这里。内置插件的老样子（例如网易云在放歌时的小播放条）不受影响，照旧在它上面。", NONE, NOW),
@@ -497,8 +626,8 @@ pub(crate) fn internal_for(path: &str) -> Option<&'static (&'static str, &'stati
     INTERNAL.iter().find(|(p, _)| path_matches(p, path))
 }
 
-/// 按关键词查（匹配路径、名称、位置、说明与可选值；空关键词返回全部）。
-pub fn describe(query: Option<&str>) -> Vec<&'static Field> {
+/// 按关键词查（匹配路径、名称、位置、说明与可选值；空关键词返回全部）。说明是现在的（[`Field::text`]）。
+pub fn describe(query: Option<&str>) -> Vec<Field> {
     let terms: Vec<String> = query
         .unwrap_or("")
         .split_whitespace()
@@ -515,7 +644,7 @@ pub fn describe(query: Option<&str>) -> Vec<&'static Field> {
                 f.path,
                 f.label,
                 f.page,
-                f.description,
+                f.text(),
                 f.values
                     .iter()
                     .map(|(v, l)| format!("{v} {l}"))
@@ -524,6 +653,10 @@ pub fn describe(query: Option<&str>) -> Vec<&'static Field> {
             )
             .to_lowercase();
             terms.iter().any(|t| hay.contains(t.as_str()))
+        })
+        .map(|f| Field {
+            description: f.text(),
+            ..*f
         })
         .collect()
 }
@@ -1179,6 +1312,20 @@ mod tests {
         "来卡片时弹出小窗",
         "推送时弹出小窗",
     )];
+    /// 第 4 步 9e-2（ADR 068 收尾）：`plugins.*` 里“现有插件”那一段不再手写，照插件清单生成（[`set_plugins`]，外壳启动时交来；
+    /// 这里没交，说明里没有这一段）。最先换回 9e-2 以前手写的那一段（再照 [`REWORDED_IN_068_9E`] 等换回更早的），快照不重新生成。
+    /// 第 4 步 9e-2 审查：开头那段“自带的自动化”后面加半句“用 automation.list 看有哪些”（插件列表照清单生成以后，各插件
+    /// 自带哪几条自动化不再逐条写在这里）。先于 [`LISTED_IN_068_9E2`] 还原。
+    const POINTED_IN_068_9E2: &[(&str, &str, &str)] = &[(
+        "plugins.*",
+        "调参数（用 automation.list 看有哪些）。",
+        "调参数。",
+    )];
+    const LISTED_IN_068_9E2: &[(&str, &str, &str)] = &[(
+        "plugins.*",
+        "调参数。关掉插件或它的数据开关",
+        "调参数。现有插件：lol（英雄联盟，默认开；开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”）；interpreter（同传，默认开：你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能））；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神在「设置 → 权限」里不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好））。关掉插件或它的数据开关",
+    )];
     /// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）改了说明的设置（路径，现在的一段，以前的一段）：说明里举的英雄联盟的 id
     /// 换成通用的说法。最先换回（再照 [`REWORDED_IN_068_9B`]、[`REWORDED_AFTER_073`] 换回更早的），快照不重新生成。
     const REWORDED_IN_068_9E: &[(&str, &str, &str)] = &[(
@@ -1320,8 +1467,10 @@ mod tests {
                     new_rest["label"] = Value::String(before.to_string());
                 }
             }
-            for (path, now, before) in REWORDED_IN_068_9E
+            for (path, now, before) in POINTED_IN_068_9E2
                 .iter()
+                .chain(LISTED_IN_068_9E2)
+                .chain(REWORDED_IN_068_9E)
                 .chain(REWORDED_IN_068_9B)
                 .chain(REWORDED_AFTER_073)
             {
@@ -1369,5 +1518,69 @@ mod tests {
         assert!(describe(Some("合并"))
             .iter()
             .all(|f| !f.path.starts_with("output.speech")));
+    }
+
+    /// 第 4 步 9e-2：“现有插件”那一段照交来的清单生成，每个插件写成 `<id>（<名字>`（她照它认、写 `plugins.<id>.enabled`），带默认开关、
+    /// 清单的一句话、数据开关（有风险说明的只写在哪看，不抄原文）、设置的短名；没交时没有这一段，和说明表里的一样。
+    #[test]
+    fn the_plugin_list_follows_the_manifests() {
+        let empty = plugins_description(&[]);
+        assert_eq!(
+            empty,
+            FIELDS
+                .iter()
+                .find(|f| f.path == PLUGINS)
+                .unwrap()
+                .description
+        );
+        assert!(!empty.contains("现有插件"));
+        let plugins = [
+            PluginGuide {
+                id: "alpha".into(),
+                name: "甲".into(),
+                enabled_by_default: true,
+                description: "做甲的事。".into(),
+                sources: vec![
+                    SourceGuide {
+                        id: "net".into(),
+                        name: "联网".into(),
+                        description: "查网上的数据".into(),
+                        enabled_by_default: false,
+                        risky: true,
+                    },
+                    SourceGuide {
+                        id: "local".into(),
+                        name: "读本机".into(),
+                        description: String::new(),
+                        enabled_by_default: true,
+                        risky: false,
+                    },
+                ],
+                settings: vec!["path".into(), "volume".into()],
+            },
+            PluginGuide {
+                id: "beta".into(),
+                name: "乙".into(),
+                enabled_by_default: false,
+                description: "做乙的事".into(),
+                ..PluginGuide::default()
+            },
+        ];
+        let text = plugins_description(&plugins);
+        assert_eq!(
+            text,
+            format!(
+                "{}现有插件：alpha（甲，默认开：做甲的事；数据开关 sources.net“联网”：查网上的数据（默认关；有风险说明，在插件页的“风险和许可”里，开不开由玩家决定），sources.local“读本机”（默认开）；它的设置在 plugin.alpha.*（path、volume））；beta（乙，默认关：做乙的事）。{}",
+                plugins_intro!(),
+                plugins_outro!()
+            )
+        );
+        // 去掉“现有插件”那一段就是说明表里的（快照测试 `describe_is_the_same_as_before_the_registry` 照说明表比）
+        let start = text.find("现有插件：").unwrap();
+        let end = text.find("。关掉插件").unwrap();
+        assert_eq!(
+            format!("{}{}", &text[..start], &text[end + "。".len()..]),
+            empty
+        );
     }
 }

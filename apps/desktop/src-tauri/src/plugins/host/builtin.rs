@@ -593,6 +593,45 @@ fn parse(builtin: &Builtin) -> kotone_plugin::Manifest {
     kotone_plugin::Manifest::from_toml(builtin.manifest).expect("内置插件的清单写对了（测试锁着）")
 }
 
+/// 她的设置说明 `plugins.*` 里“现有插件”那一段（第 4 步 9e-2）：照每个内置插件的清单（名字、一句话、数据开关、设置的短名）和
+/// 默认开不开（[`Builtin::enabled_by_default`]）。启动时交给地基（`kotone_core::config::foundation::set_plugins`，[`guide_her_settings`]），
+/// `crates/` 不依赖插件。
+pub fn her_settings_guide() -> Vec<kotone_core::config::foundation::PluginGuide> {
+    use kotone_core::config::foundation::{PluginGuide, SourceGuide};
+    BUILTINS
+        .iter()
+        .map(|builtin| {
+            let manifest = parse(builtin);
+            PluginGuide {
+                id: manifest.id,
+                name: manifest.name,
+                enabled_by_default: builtin.enabled_by_default,
+                description: manifest.description,
+                sources: manifest
+                    .sources
+                    .into_iter()
+                    .map(|s| SourceGuide {
+                        id: s.id,
+                        name: s.name,
+                        description: s.description,
+                        enabled_by_default: s.enabled_by_default,
+                        risky: !s.risk.trim().is_empty(),
+                    })
+                    .collect(),
+                settings: manifest
+                    .settings
+                    .map(|s| s.fields.into_iter().map(|f| f.id).collect())
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// 把 [`her_settings_guide`] 交给地基（启动时一次；测试里看她的设置说明以前也调）。
+pub fn guide_her_settings() {
+    kotone_core::config::foundation::set_plugins(&her_settings_guide());
+}
+
 /// 这个插件是不是走插件桥的内置插件；是的话玩家没动过开关时开不开（[`Builtin::enabled_by_default`]）。
 pub fn enabled_by_default(plugin: &str) -> Option<bool> {
     BUILTINS
@@ -1063,6 +1102,69 @@ mod tests {
     use super::*;
     use kotone_core::catalog::Effect as Tier;
     use kotone_plugin::manifest::Effect;
+
+    /// 第 4 步 9e-2（9e-1 审查）：`on.event` 的说明不再举哪个游戏的事件（游戏的东西不进本体），她写自动化时靠插件技能
+    /// （`skills/<id>/SKILL.md`）的“事件”一节查事件名和字段。每个内置插件清单里的每个事件都要写在它的技能里（加了事件忘了写，
+    /// 她就不知道能接）。9e-2 审查：事件那一行还要写出 schema 里每个字段的原名（`on.match` 用原名；她存的自动化按原名
+    /// 对应的下划线参数填值）。
+    #[test]
+    fn every_event_is_in_the_plugin_skill() {
+        for builtin in BUILTINS {
+            let manifest = parse(builtin);
+            if manifest.events.is_empty() {
+                continue;
+            }
+            let sections: Vec<String> = builtin
+                .skills
+                .iter()
+                .filter_map(|(_, text)| events_section(text))
+                .collect();
+            assert!(!sections.is_empty(), "{} 的技能要有“事件”一节", manifest.id);
+            for event in &manifest.events {
+                let head = format!("- `{}`", event.name);
+                let line = sections
+                    .iter()
+                    .flat_map(|section| section.lines())
+                    .find(|line| line.starts_with(&head))
+                    .unwrap_or_else(|| {
+                        panic!("{} 的技能“事件”一节里没有 {}", manifest.id, event.name)
+                    });
+                let fields = event
+                    .schema
+                    .get("properties")
+                    .and_then(|p| p.as_object())
+                    .map(|p| p.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default();
+                for field in fields {
+                    assert!(
+                        line.contains(&format!("`{field}`")),
+                        "{} 的技能里 {} 那一行没写字段原名 {field}",
+                        manifest.id,
+                        event.name
+                    );
+                }
+            }
+        }
+    }
+
+    /// 技能里“事件”那一节：先去掉 `\r`（CRLF 签出的仓库），只取到下一个二级标题为止。
+    fn events_section(text: &str) -> Option<String> {
+        let text = text.replace('\r', "");
+        let rest = text.split_once("\n## 事件\n")?.1;
+        Some(rest.split("\n## ").next().unwrap_or(rest).to_string())
+    }
+
+    /// 切法本身：CRLF 也认，后面一节（例如英雄联盟的“页面”）里的东西不算进“事件”。
+    #[test]
+    fn the_events_section_stops_at_the_next_heading_and_reads_crlf() {
+        let text =
+            "# x\r\n\r\n## 事件\r\n\r\n- `a.one` 一：`f`\r\n\r\n## 页面\r\n\r\n- `a.two`\r\n";
+        let section = events_section(text).unwrap();
+        assert!(section.contains("- `a.one` 一：`f`"));
+        assert!(!section.contains("a.two"));
+        assert!(!section.contains('\r'));
+        assert_eq!(events_section("# 没有事件\n## 页面\n"), None);
+    }
 
     /// 插件经桥发到游戏聊天只在副作用标了 `input` 的工具调用里（ADR 070 第 2 期审查后）：语音输入只有重发是；处理一句、记下
     /// 发没发出去、看识别记录都不是。

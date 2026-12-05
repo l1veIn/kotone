@@ -327,9 +327,9 @@ impl Cs2 {
             (inner.port, inner.token.clone())
         };
         let _ = std::fs::create_dir_all(data);
-        let _ = std::fs::write(
-            data.join(GSI_FILE),
-            json!({"port": port, "token": token}).to_string(),
+        let _ = write_replacing(
+            &data.join(GSI_FILE),
+            &json!({"port": port, "token": token}).to_string(),
         );
     }
 
@@ -826,9 +826,46 @@ pub fn merge_patch(before: &Value, now: &Value) -> Option<Value> {
     }
 }
 
+/// 写一个文件：先写同目录的临时文件再改名（照英雄联盟插件的 `prefs.json`），别人（玩家的工具、测试）读的时候不会读到写了一半的。
+/// 第 4 步 9e-2 审查：`gsi.json` 开端口换了端口时改写，以前直接 `fs::write`。
+fn write_replacing(path: &Path, text: &str) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(
+        "{name}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let written = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gsi.json` 改写是整份换掉：旧内容被新内容盖掉，目录里不留临时文件。
+    #[test]
+    fn the_address_file_is_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("kotone-cs2-gsi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(GSI_FILE);
+        std::fs::write(&file, r#"{"port": 1, "token": "old-old-old-old-old"}"#).unwrap();
+        write_replacing(&file, r#"{"port":3001}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"port":3001}"#);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec![GSI_FILE.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 合并补丁：只写变了的；嵌套对象里去掉的写 null（下一颗包没有 endedAtMs，不能留着上一颗的）；整个去掉的写 null。
     #[test]

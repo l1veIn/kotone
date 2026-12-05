@@ -999,13 +999,14 @@ fn version_gate(value: Option<&Value>) -> Result<(), ReadError> {
 }
 
 impl Manifest {
-    /// 读 `plugin.toml`。
+    /// 读 `plugin.toml`。换行先统一成 `\n`（第 4 步 9e-2，老契约读清单时也这样）：仓库没有 `.gitattributes`、Windows 上
+    /// `core.autocrlf=true` 签出来的是 `\r\n`，多行字符串里的换行要和 `\n` 的那份读出来一样。
     pub fn from_toml(text: &str) -> Result<Self, ReadError> {
-        let text = text.trim_start_matches('\u{FEFF}');
-        let value: Value = toml::from_str(text).map_err(|e| ReadError::Format(e.to_string()))?;
+        let text = text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n");
+        let value: Value = toml::from_str(&text).map_err(|e| ReadError::Format(e.to_string()))?;
         version_gate(value.get("manifest_version"))?;
         // 直接按类型再读一遍：错误里带行号和字段路径
-        toml::from_str(text).map_err(|e| ReadError::Format(e.to_string()))
+        toml::from_str(&text).map_err(|e| ReadError::Format(e.to_string()))
     }
 
     /// 读 `kotone://manifest` 资源（JSON）。

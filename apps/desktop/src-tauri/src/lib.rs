@@ -133,6 +133,8 @@ pub fn run() {
             // 她的声音（ADR 048）：模型配置里的明文 Key（火山 Access Token、讯飞 APISecret）挪进凭据库，
             // 自定义语音接口以前的隐含默认值写明；改了就存盘。凭据库装给 kotone-core，引擎查“配好没有”时用。
             kotone_core::model_secrets::install(Arc::new(kotone_ai::secrets::KeyringSecretStore));
+            // 她的设置说明 `plugins.*` 里“现有插件”那一段照内置插件的清单生成（第 4 步 9e-2，地基不认插件）
+            plugins::host::builtin::guide_her_settings();
             // 启动时的设置升级只存一次（`upgrade_on_start` 先读配置文件原文：对局复盘的旧开关 `agent.matchRecap`，ADR 069
             // 第 3 期删掉，复盘成了游戏库自带的自动化，开关就是那一条的开关——读进来时已经丢掉、照默认（开），玩家关过的给
             // “变了什么”记一笔，ADR 072；旧的“自动卡片”总开关 `agent.autoCards.enabled` 同样，ADR 068 收尾；前面哪样迁移先存了盘，

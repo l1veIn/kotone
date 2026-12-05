@@ -15,6 +15,40 @@ description: 英雄联盟插件开着：英雄联盟里查这局玩家的战绩�
 - **状态表**：插件每秒写一份 `state("lol")`（写自动化时用，`state.schema` 查得到每个字段）——`phase`（menu / queue / pre_match / loading / in_match / post_match）、`game_id`；对局中再有 `game_time`（秒）、`mode`、`score`、`alive`（双方活着几个）、`me`（`alive`、`champion`、`gold`、`level`、`health` / `max_health`、`kills` / `deaths` / `assists`、`cs`、`respawn_seconds`）、`players`（每个人的英雄、队伍、分路、等级、战绩、装备、召唤师技能，不带玩家名）。召唤师技能的 `spells[].ready_at`（冷却好的游戏时间）只有玩家报过交技能（`lol.spell` 记下的）才有——局内接口没有冷却，别拿它当对面技能真实的冷却。“攒够 3000 金币提醒我”这类写 `on = { state = "lol", when = "me.gold >= 3000" }`，不用每次调 lol.match。
 - **设置**：「插件」→「英雄联盟」→「设置」，或者 `config.search` 找 `plugin.lol.*`：`watch_augments`（海斗三选一时截屏识别三张海克斯，给“海斗三选一”用；关了不截屏也不再问下载识别模型）。自带的自动化的参数在 `automation.lol.<自动化>.*`（例如“出装提醒”报哪些、报给谁、怎么提醒）。玩家嫌卡片、提醒太吵，想少报一点：优先用 `config.set` 调自带的那条的参数，不要另抄一份自动化；整条都不要了，请玩家在「自动化」页关掉那条，或者交给后台用 `automation.delete` 关（插件带的只会关掉、不会删；`config.set` 关不了）。玩家明确要复制一份、改源码的就照做，先提醒一句复制以后不再跟着插件更新、原来那条会关掉。查战绩用哪家的数据在插件页上改，自动接受对局和自动选 / 禁英雄的偏好在插件的「操作客户端」页（`ui://lol/control`，设置里也有入口）上改（玩家自己点；数据开关“操作客户端”默认关，关着时自动接受、自动选 / 禁都不起作用）。
 
+## 事件
+
+这个插件报的事件。写自动化时用 `on = { event = "<事件名>" }` 触发：
+
+- 只在某些情况下触发，把条件写进 `on.match`，用字段的**原名**（驼峰写法，下面每个字段最前面那个）。
+- 你用 `automation.save` 存的自动化：程序里要用哪个字段，就在 `params` 里声明一个**同名参数**（下划线写法，下面括号里的“参数”），触发时自动填上；没声明的字段程序里读不到。
+- 插件自带的自动化拿得到全部字段（同样是下划线写法）。
+- 例如 `dragonName`：`on.match` 里写 `dragonName`，程序里声明参数 `dragon_name`、读 `args.dragon_name`。
+
+事件和字段：
+
+- `lol.first_blood` 一血：`team`、`killer`
+- `lol.dragon_kill` 拿了小龙：`team`、`dragon`、`dragonName`（参数 `dragon_name`）、`stolen`
+- `lol.herald_kill` 拿了峡谷先锋：`team`、`stolen`
+- `lol.baron_kill` 拿了大龙：`team`、`stolen`
+- `lol.turret_killed` 推掉一座塔：`team`
+- `lol.inhib_killed` 推掉一个水晶：`team`
+- `lol.ace` 团灭：`team`
+- `lol.multikill` 三杀以上：`team`、`killer`、`count`
+- `lol.death` 有英雄阵亡：`team`、`champion`、`me`、`killer`、`respawnSeconds`（参数 `respawn_seconds`）、`alliesAlive`（参数 `allies_alive`）、`enemiesAlive`（参数 `enemies_alive`）、`meAlive`（参数 `me_alive`）
+- `lol.my_death` 我阵亡了：`respawnSeconds`（参数 `respawn_seconds`）、`enemies`、`myStats`（参数 `my_stats`）、`goldKnown`（参数 `gold_known`）、`gameId`（参数 `game_id`）、`deathCount`（参数 `death_count`）、`frame`
+- `lol.my_respawn` 我复活了（没有字段）
+- `lol.level` 有人升级了：`team`、`champion`、`level`、`me`、`spike`、`laneOpponent`（参数 `lane_opponent`）、`longUlt`（参数 `long_ult`）、`levelMark`（参数 `level_mark`）、`alias`、`championNickname`（参数 `champion_nickname`）、`position`、`frame`、`seq`
+- `lol.item` 有人出了关键装备 / 成装：`team`、`champion`、`itemId`（参数 `item_id`）、`item`、`me`、`kind`、`completed`、`itemShort`（参数 `item_short`）、`alias`、`championNickname`（参数 `champion_nickname`）、`frame`、`seq`
+- `lol.spell_ready` 记下的召唤师技能转好了：`team`、`champion`、`alias`、`position`、`me`、`spell`、`usedAt`（参数 `used_at`）、`readyAt`（参数 `ready_at`）、`frame`、`seq`
+- `lol.objective_soon` 峡谷资源快刷了：`objective`、`spawnAt`（参数 `spawn_at`）、`secondsLeft`（参数 `seconds_left`）、`gameId`（参数 `game_id`）、`frame`、`seq`
+- `lol.enemies_down` 对面又倒了人：`count`、`previousCount`（参数 `previous_count`）、`longCount`（参数 `long_count`）、`previousLongCount`（参数 `previous_long_count`）、`recentMaxLongCount`（参数 `recent_max_long_count`）、`soonestRespawnSeconds`（参数 `soonest_respawn_seconds`）、`soonestLongRespawnSeconds`（参数 `soonest_long_respawn_seconds`）、`frame`、`seq`
+- `lol.loading` 进加载界面了：`gameId`（参数 `game_id`）
+- `lol.scouted` 这局的战绩查完了：`gameId`（参数 `game_id`）、`queueId`（参数 `queue_id`）、`pending`、`hidden`、`mode`、`randomPick`（参数 `random_pick`）、`players`
+- `lol.game_end` 这局结算了：`win`、`queue`、`durationSeconds`（参数 `duration_seconds`）、`champion`、`kills`、`deaths`、`assists`、`damageRank`（参数 `damage_rank`）、`pentaKill`（参数 `penta_kill`）、`todayWinStreak`（参数 `today_win_streak`）、`todayLossStreak`（参数 `today_loss_streak`）、`gameId`（参数 `game_id`）、`lastCheer`（参数 `last_cheer`）
+- `lol.lobby` 进房间了：`date`、`games`、`wins`、`losses`、`streak`、`capped`
+- `lol.champ_select` 选英雄：`key`、`state`、`mode`、`queueId`（参数 `queue_id`）、`team`、`bench`、`intoGame`（参数 `into_game`）、`hasCard`（参数 `has_card`）、`seq`
+- `lol.augment_offer` 海克斯三选一：`key`、`gameId`（参数 `game_id`）、`state`、`championId`（参数 `champion_id`）、`champion`、`count`、`slots`、`best`、`weak`、`source`、`patch`、`previousBest`（参数 `previous_best`）、`previousWeak`（参数 `previous_weak`）、`seq`、`model`、`sizeMb`（参数 `size_mb`）、`reason`
+
 ## 页面
 
 玩家说“打开 / 给我看看”英雄联盟的某一页时，用 `ui.open` 打开（`page` 写地址，要参数的写在 `params` 里；参数就是那一页对应工具的参数，不写的页面显示默认的那一份）：

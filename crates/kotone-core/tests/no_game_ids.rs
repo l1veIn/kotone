@@ -11,7 +11,7 @@
 //!   `move_shout_hotkeys_in`、`moved_but_stopped`、`rename_chat_method`、`carry_data_once`……，语音输入的搬键和文字处理）。它们只属于
 //!   某一个插件，但要在宿主启动、插件桥起来以前改玩家的设置和热键表，插件自己做不了。插件特有的数据（提示原文、旧 id、要搬的
 //!   文件名）第 4 步 9e-1 起由插件 crate 导出（`kotone_plugin_<插件>::upgrade`），外壳的这几个文件只引用，所以这里扫不出游戏 id；
-//!   语音输入那张表 9e-2 挪。0.3 不再认 rc.17（0.2.0 以前的数据）时连同这些步骤一起删。
+//!   语音输入的那几笔 9e-2 挪进了 `kotone_plugin_voice_input::upgrade::notes`。0.3 不再认 rc.17（0.2.0 以前的数据）时连同这些步骤一起删。
 //! - 游戏中心和游戏配置的名字（`GameProfile`、`activeProfileId`、`games::Hub`）grep 不到；升级时丢掉旧设置要认得
 //!   `activeProfileId` 的那几处列在 [`OLD_NAMES_ALLOWED`]。
 
@@ -27,8 +27,8 @@ fn repo() -> PathBuf {
 
 /// 留着的：（文件，几处，为什么）。第 4 步 9e-1（ADR 068 收尾）删完了 ADR 068 收尾要删的项：她的工具分组、聊天页的开箱清单和喊话
 /// 卡片、浏览器预览的示例数据、工具说明和热键说明里举的例子都挪进了插件或换成了通用的。剩下的：长期留着的（插件 id 的保留名、
-/// 测试用的服务器、升级认得旧数据、快照还原表里已经发出去的旧原文）；第三方插件预设挪出 `crates/` 那一期一起删的；她的设置说明
-/// `plugins.*` 逐个写内置插件的 id（改成照插件清单生成那一期删）。
+/// 测试用的服务器、升级认得旧数据、快照还原表里已经发出去的旧原文）；第三方插件预设挪出 `crates/` 那一期一起删的。她的设置说明
+/// `plugins.*` 以前逐个写内置插件的 id，第 4 步 9e-2 改成照插件清单生成（外壳启动时交来），那一项删了。
 const ALLOWED: &[(&str, usize, &str)] = &[
     // ---- 第三方插件的预设（绝区零一条龙，ADR 047）：预设挪进插件目录那一期删（不是 068 收尾）----
     (
@@ -56,14 +56,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "crates/kotone-plugin/examples/remote_test_server.rs",
         1,
         "测试用的第三方插件服务器（examples/，只给测试和手工试）；不删",
-    ),
-    // ---- 她的设置说明（plugins.*）：逐个写内置插件的 id，她照它替玩家开关插件 ----
-    (
-        "crates/kotone-core/src/config/foundation.rs",
-        1,
-        "她的设置说明 plugins.* 逐个写内置插件的 id 和名字（lol（英雄联盟、cs2（CS2、genshin（原神……：她照它写 \
-         plugins.<id>.enabled，外壳的 every_plugin_is_in_her_settings_guide 查每个内置插件都写着）；改成照插件清单生成那一期删\
-         （9e-2 和游戏库、语音输入两个缺口一起由玩家定）",
     ),
     // ---- 长期：升级（ADR 072）认得旧数据才搬得走 ----
     (

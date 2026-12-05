@@ -239,6 +239,9 @@ pub struct Server {
     manifest_changed: tokio::sync::watch::Sender<u64>,
     /// 换登记时拿着：同一时间只换一次。
     switching: tokio::sync::Mutex<()>,
+    /// 测试用：下一次 [`Server::call`] 过了开头那次等换登记以后先等它（[`Server::pause_next_call`]）。
+    #[cfg(feature = "testing")]
+    call_gate: Mutex<Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>>,
 }
 
 /// `ui://` 地址 → 回环代理路径里的一段（`r` + 16 位十六进制，FNV-1a 64）：别人的 `ui://` 地址什么字都可能有，
@@ -322,6 +325,8 @@ impl Server {
             spec,
             manifest_changed: tokio::sync::watch::channel(0).0,
             switching: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "testing")]
+            call_gate: Mutex::new(None),
         });
         let plan = server.plan();
         server.lock().plan = plan.clone();
@@ -689,6 +694,17 @@ impl Server {
         {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+        self.reregister(plan, std::future::ready(())).await
+    }
+
+    /// 换登记（调的人拿着 `switching`）：拿掉自己那一份、照 `plan` 再登记，原来在跑的接着起。拿掉以后、登记上以前这一段里
+    /// `registered` 是 false：[`Server::call`] 碰上了等换完再调（第 4 步 9e-2）。`between`：拿掉以后、登记以前等它完（正式的
+    /// 马上完；测试用它逼出这一段，[`Server::reregister_pausing`]）。
+    async fn reregister(
+        self: &Arc<Self>,
+        plan: Plan,
+        between: impl std::future::Future<Output = ()>,
+    ) -> bool {
         let was_running = self.host.status(&self.id).map(|s| s.status) == Some(HostStatus::Running);
         // 只拿掉自己那一份登记（等的时候别人可能已经换上了新的）
         let serial = self.lock().serial;
@@ -704,11 +720,31 @@ impl Server {
             state.registered = false;
             state.serial = None;
         }
+        between.await;
         self.register(&plan);
         if was_running {
             let _ = self.host.ensure_started(&self.id).await;
         }
         true
+    }
+
+    /// 测试用：照现在的接法重新登记一次（和认出清单时换登记走同一段），拿掉旧的以后、登记新的以前等 `between` 完——逼出换登记的
+    /// 那一段空窗（第 4 步 9e-2）。
+    #[cfg(feature = "testing")]
+    pub async fn reregister_pausing(
+        self: &Arc<Self>,
+        between: impl std::future::Future<Output = ()>,
+    ) -> bool {
+        let _switching = self.switching.lock().await;
+        let plan = self.lock().plan.clone();
+        self.reregister(plan, between).await
+    }
+
+    /// 测试用：下一次 [`Server::call`] 过了开头那次等换登记以后、连插件以前先等 `gate` 完——逼出“开头没在换，连的时候
+    /// 换上了”那一段（第 4 步 9e-2 审查）。
+    #[cfg(feature = "testing")]
+    pub fn pause_next_call(&self, gate: impl std::future::Future<Output = ()> + Send + 'static) {
+        *self.call_gate.lock().unwrap_or_else(|p| p.into_inner()) = Some(Box::pin(gate));
     }
 
     fn remember(&self, known: Known) {
@@ -923,6 +959,23 @@ impl Server {
     /// 调一个工具（`tool` 是 Kotone 里的全名），结果原样交回（外壳变成伙伴看的样子）。连不上、掉线、服务器报错都变成一句
     /// 给人看的话（Key 换成 `***`）。
     pub async fn call(&self, tool: &str, arguments: &Value) -> Result<ToolCallResult, String> {
+        // 正在换登记（第一次连上才认出清单、同一个 id 重新登记）：等换完再调。第 4 步 9e-2：以前在拿掉旧登记、还没登记上新的
+        // 那一段里调，直接回“没在插件桥里登记上”（玩家在认出一条龙的那一刻调工具也会撞上）。
+        // 最长等多久：一次换登记 = 等正在起的那一次起完（最多起插件的时限 `limits.startup`，默认 10 秒）+ 拿掉旧登记（停进程，
+        // 最多关闭宽限 `limits.shutdown_grace`，默认 3 秒，到时强杀）+ 原来在跑的重新起（最多 `limits.startup`）——默认合计
+        // 约 23 秒；下面“连不上再等一次”最多再等一次换登记。换登记卡住（起插件超时）时照这些时限放开，调用跟着回“没连上”。
+        self.wait_switch().await;
+        #[cfg(feature = "testing")]
+        {
+            let gate = self
+                .call_gate
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(gate) = gate {
+                gate.await;
+            }
+        }
         if !self.tool_list().iter().any(|t| t.name == tool) {
             let mine = tools::server_name(&self.id, tool).is_some();
             if !mine || !self.lock().plan.tools_only {
@@ -935,7 +988,18 @@ impl Server {
         };
         // 停了的（换了 Key、开关关过又开）先起；按需的宿主自己会起
         if self.status() != Status::Connected {
-            self.connect(false).await.map_err(|e| self.offline(&e))?;
+            if let Err(error) = self.connect(false).await {
+                // 等完以后才开始换的登记（这一段里 `registered` 是 false，只在拿着 `switching` 时改）：换完再连一次
+                let switching = {
+                    let state = self.lock();
+                    !state.registered && !state.detached && state.config_error.is_none()
+                };
+                if !switching {
+                    return Err(self.offline(&error));
+                }
+                self.wait_switch().await;
+                self.connect(false).await.map_err(|e| self.offline(&e))?;
+            }
         }
         let serial = self.lock().serial;
         let mut result = self.host.call_tool(tool, arguments.clone()).await;

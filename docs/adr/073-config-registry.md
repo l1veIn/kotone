@@ -64,7 +64,7 @@ ADR 066 的 `[settings.fields]`、ADR 067 的 `[[params]]` 与地基自身的配
 
 1. 伙伴先调 `output.recent{minutes: 5}`，看到最近 5 分钟 `lol.enemy-item` 发了 4 条、`lol.level` 发了 2 条；
 2. 再调 `config.search{query: "合并 推送 装备"}`，拿到 `kotone.output.speech.merge_window_ms`、`kotone.output.speech.merge_max_items` 和 `automation.lol.enemy-item.scope` 的说明与当前值；
-3. 调 `config.set` 修改，宿主写审计日志并在当前会话落一张带「撤销」按钮的回执卡片（`把英雄联盟「成装提醒」范围从「每件」改为「仅关键」，低紧急度语音合并窗口 300ms → 800ms [撤销]`）。
+3. 调 `config.set` 修改，宿主写审计日志并在当前会话落一张带「撤销」按钮的回执卡片（`把英雄联盟「成装提醒」范围从「每件」改为「仅关键」，低紧急度语音合并窗口 300ms → 800ms [撤销]`）。（第 4 步实际：那条自动化叫“出装提醒”（ADR 068 表格和代码都这么叫）；回执写明是哪条自动化、选项写的是 id，例如“把「出装提醒」的范围 「every」 → 「key」”——选项显示名字要给 `[[params]]` 的 options 加可选显示名，待玩家定。第 8f 期审查，9e-2 补注。）
 
 ### 地基硬编码参数借此开放为配置
 

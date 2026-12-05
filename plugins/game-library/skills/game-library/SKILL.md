@@ -17,3 +17,19 @@ description: 用游戏库的工具找本机的游戏、启动、切到前台、�
 - **导出 / 导入游戏**：`game-library.export {game}` 给这个游戏的一小段 JSON（怎么认它、怎么启动），玩家存成文件带到别的电脑；`game-library.import {path}` 导入这种文件，或者旧版 Kotone 的游戏配置包（`.kprofile`），能认的（名字、进程名、启动路径、图标，聊天键、频道、热词、聊天区）读进来；按键不对（等待太长、键名不认得）的整个不导入，照它说的告诉玩家。导出的 JSON 也带着聊天键和热词。游戏库里已经有这个游戏（同一个 id，自带的也算）就是改它，不会多出一个；新游戏的进程名已经是别的游戏的会被拒，跟玩家说清是哪个游戏。
 - **切聊天频道**（没有专门插件的游戏）：`game-library.channel.next {game?}` 切到这个游戏的下一个频道，回 `{game, switched, channel, label}`；只有一个频道的游戏不切（`switched` 是 false）。切到的频道记在状态表 `game-library` 的 `channel.<游戏 id>`，自动化发聊天时把它当频道带上（`chat(text, {channel = state("game-library.channel.dota2")})` 这样）；游戏库的默认频道不变。不给 `game` 是前台的游戏。
 - **发聊天的按键**：没有专门插件的游戏怎么发聊天（开框键、等待、频道）是游戏库的数据，Kotone 照着按。要是说“没有发这个游戏聊天的方法”，告诉玩家在插件页看看游戏库是不是开着、有没有出错。
+
+## 事件
+
+这个插件报的事件。写自动化时用 `on = { event = "<事件名>" }` 触发：
+
+- 只在某些情况下触发，把条件写进 `on.match`，用字段的**原名**（驼峰写法，下面每个字段最前面那个）。
+- 你用 `automation.save` 存的自动化：程序里要用哪个字段，就在 `params` 里声明一个**同名参数**（下划线写法，下面括号里的“参数”），触发时自动填上；没声明的字段程序里读不到。
+- 插件自带的自动化拿得到全部字段（同样是下划线写法）。
+- 例如 `playedSeconds`：`on.match` 里写 `playedSeconds`，程序里声明参数 `played_seconds`、读 `args.played_seconds`。
+
+事件和字段：
+
+- `game-library.started` 游戏开了：`game`、`name`
+- `game-library.stopped` 游戏关了：`game`、`name`、`playedSeconds`（参数 `played_seconds`）、`elapsedSeconds`（参数 `elapsed_seconds`）、`startedAt`（参数 `started_at`）
+- `game-library.focused` 游戏切到了前台：`game`
+- `game-library.unfocused` 游戏切到了后台：`game`

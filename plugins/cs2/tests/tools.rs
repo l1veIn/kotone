@@ -66,6 +66,7 @@ struct Rig {
     _tmp: tempfile::TempDir,
     cfg_dir: PathBuf,
     data: PathBuf,
+    /// 起来以前记进数据目录的端口（插件照它开；真绑上的看 [`Rig::bound`]）。
     port: u16,
     system: Arc<FakeSystem>,
     /// 数据开关“收 CS2 的数据”（外壳交进来的那个，测试拨）。
@@ -89,6 +90,30 @@ impl Default for Setup {
             settings: Map::new(),
             foreign: None,
         }
+    }
+}
+
+impl Rig {
+    /// 插件真绑上的端口：插件自己记在数据目录里的（`gsi.json`，开端口时换了端口就改写它，cfg 照它写）。第 4 步 9e-2：满负载下
+    /// 测试取的空闲端口（[`Rig::port`]）在放掉以后、或者数据开关关着端口空出来的时候会被别的测试占走，插件照规矩往后换一个，
+    /// 测试还连原来那个就连不上（`the_data_switch_is_honoured_all_the_way` 挂过“一直没有：端口开回来”）——照原神 8d-x，连端口都读这里。
+    /// 9e-2 审查：文件还没有、读到的解析不了（插件现在是写临时文件再改名，这里照样不假设）就是 `None`，在 [`eventually`]
+    /// 里当“还没好”。
+    fn bound(&self) -> Option<u16> {
+        let text = std::fs::read_to_string(self.data.join(cs2::upgrade::GSI_FILE)).ok()?;
+        let saved: Value = serde_json::from_str(&text).ok()?;
+        u16::try_from(saved.get("port")?.as_u64()?).ok()
+    }
+
+    /// 等到读得出插件真绑上的端口（[`Rig::bound`]）。
+    async fn bound_port(&self) -> u16 {
+        let mut port = None;
+        eventually("读得出插件绑的端口", || {
+            port = self.bound();
+            port.is_some()
+        })
+        .await;
+        port.unwrap()
     }
 }
 
@@ -194,12 +219,13 @@ fn fixture(name: &str) -> Value {
 /// 像 CS2 那样往插件的端口 POST 一份，回状态行。
 async fn post(rig: &Rig, body: &Value) -> String {
     let body = body.to_string();
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", rig.port))
+    let port = rig.bound_port().await;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .unwrap();
     let request = format!(
         "POST / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        rig.port,
+        port,
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -622,7 +648,7 @@ async fn posts_become_events_state_and_tool_answers() {
     let written = std::fs::read_to_string(rig.cfg_dir.join(cfg::FILE)).unwrap();
     assert_eq!(
         cfg::read_back(&written),
-        Some((rig.port, TOKEN.to_string()))
+        Some((rig.bound_port().await, TOKEN.to_string()))
     );
     eventually("状态表", || rig.host.state().is_some()).await;
     assert_eq!(rig.host.state().unwrap(), json!({"connected": false}));
@@ -743,7 +769,7 @@ async fn posts_become_events_state_and_tool_answers() {
     assert_eq!(her.structured.unwrap()["over"], true);
     let status = call(&rig, cs2::TOOL_STATUS, json!({})).await;
     assert_eq!(status["connected"], true);
-    assert_eq!(status["listening"], rig.port);
+    assert_eq!(status["listening"], rig.bound_port().await);
     assert_eq!(status["rejected"], 1);
     assert_eq!(status["cfg"]["state"], "written");
     assert_eq!(status["cfg"]["writeCfg"], true);
@@ -1026,6 +1052,7 @@ async fn the_data_switch_is_honoured_all_the_way() {
         rig.host.state().is_some_and(|s| s["connected"] == false)
     })
     .await;
+    let port = rig.bound_port().await;
     rig.switch.store(false, Ordering::SeqCst);
     for tool in [cs2::TOOL_STATE, cs2::TOOL_ROUNDS] {
         let out = call(&rig, tool, json!({})).await;
@@ -1040,7 +1067,7 @@ async fn the_data_switch_is_honoured_all_the_way() {
         .unwrap();
     assert_eq!(her.structured, None);
     // 端口还没关的这一会儿收到的：丢掉，不发事件
-    if let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", rig.port)).await {
+    if let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
         let body = fixture("warmup").to_string();
         let request = format!(
             "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
@@ -1051,7 +1078,7 @@ async fn the_data_switch_is_honoured_all_the_way() {
         let _ = stream.read_to_string(&mut out).await;
     }
     eventually("端口关掉", || {
-        std::net::TcpStream::connect(("127.0.0.1", rig.port)).is_err()
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
     })
     .await;
     eventually("状态表清空", || rig.host.state() == Some(json!({}))).await;
@@ -1062,8 +1089,10 @@ async fn the_data_switch_is_honoured_all_the_way() {
     assert!(file.exists(), "cfg 照“写入游戏的配置文件”");
 
     rig.switch.store(true, Ordering::SeqCst);
+    // 关着的这一会儿端口空着，可能被别的程序占了：插件往后换一个（记进数据目录、cfg 跟着改），连插件真绑上的那个
     eventually("端口开回来", || {
-        std::net::TcpStream::connect(("127.0.0.1", rig.port)).is_ok()
+        rig.bound()
+            .is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok())
     })
     .await;
     eventually("状态表整份重写", || {
@@ -1074,6 +1103,51 @@ async fn the_data_switch_is_honoured_all_the_way() {
     eventually("照常发事件", || !rig.host.events().is_empty()).await;
     let out = call(&rig, cs2::TOOL_STATE, json!({})).await;
     assert_ne!(out["status"], "disabled");
+}
+
+/// 第 4 步 9e-2（满负载偶发的根因）：数据开关关着时端口空出来，被别的程序占了；再打开时插件往后换一个端口，记进数据目录、cfg
+/// 跟着改成新端口，照常收数据。测试自己占住原来的端口，每次都逼出这一段（以前 `the_data_switch_is_honoured_all_the_way` 连原来的
+/// 端口，碰上了就“一直没有：端口开回来”）。
+#[tokio::test]
+async fn a_port_taken_while_switched_off_moves_on() {
+    let rig = rig().await;
+    let file = rig.cfg_dir.join(cfg::FILE);
+    eventually("cfg 写上", || file.exists()).await;
+    eventually("状态表", || {
+        rig.host.state().is_some_and(|s| s["connected"] == false)
+    })
+    .await;
+    let before = rig.bound_port().await;
+    rig.switch.store(false, Ordering::SeqCst);
+    // 关着：后台下一轮才关端口，连一下让它马上往下走
+    let _ = std::net::TcpStream::connect(("127.0.0.1", before));
+    eventually("状态表清空", || rig.host.state() == Some(json!({}))).await;
+    // 别的程序占住原来的端口（插件关端口和清空状态表是一起的，清空了端口就放掉了）
+    let mut held = None;
+    eventually("占住原来的端口", || {
+        held = std::net::TcpListener::bind(("127.0.0.1", before)).ok();
+        held.is_some()
+    })
+    .await;
+    rig.switch.store(true, Ordering::SeqCst);
+    eventually("换了端口", || {
+        rig.bound().is_some_and(|port| port != before)
+    })
+    .await;
+    let after = rig.bound_port().await;
+    let status = call(&rig, cs2::TOOL_STATUS, json!({})).await;
+    assert_eq!(status["listening"], after);
+    assert_eq!(status["cfg"]["port"], after);
+    eventually("cfg 改成新端口", || {
+        std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|text| cfg::read_back(&text))
+            == Some((after, TOKEN.to_string()))
+    })
+    .await;
+    assert!(post(&rig, &fixture("warmup")).await.contains("200"));
+    eventually("照常发事件", || !rig.host.events().is_empty()).await;
+    drop(held);
 }
 
 /// 7a 审查：没连上时被问 `cs2.state` / `cs2.rounds`，现拍一次进程快照（以前用最后一次对 cfg 时记的：CS2 后来开了还说“CS2 没开”）。

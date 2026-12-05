@@ -605,6 +605,76 @@ fn overlay_note(overlay: &Value) -> Option<String> {
     )
 }
 
+// ---------------------------------------------------------------- 外壳搬的时候记的几笔（第 4 步 9e-2）
+
+/// 旧条目上带过来、规矩不认时可以去掉的字段（名字太长、id 不合规矩……）：外壳搬键存不上时去掉再试一次。
+pub const STRIPPABLE: &[&str] = &["label", "id"];
+
+/// 外壳搬识别记录、搬键时给“0.2.0 变了什么”记的几笔（第 4 步 9e-2 从外壳挪进来，外壳只引用；原文和挪以前逐字节一样，外壳
+/// `plugins/voice_input.rs` 的测试用哈希锁住）。
+pub mod notes {
+    use serde_json::Value;
+
+    /// 搬键存不上的原因之一：读完以后热键表或这个插件的设置被别处改过（几次都这样就写进 [`not_moved`]）。
+    pub const CHANGED_ELSEWHERE: &str = "热键表或语音输入的设置刚被别处改过";
+
+    /// 以前自己选的记录文件夹（`old`）里的 `count` 条记录复制了一份到插件的数据目录。
+    pub fn records_copied(count: usize, old: &str) -> String {
+        format!(
+            "识别记录不再放在自己选的文件夹里：以前的 {count} 条记录（连录音）复制了一份到 Kotone 的数据目录（原来的 {old} 没动，不要了可以自己删）"
+        )
+    }
+
+    /// 以前的记录（`old`）这次没复制成（`error`），下次启动再试。
+    pub fn records_not_copied(old: &str, error: &str) -> String {
+        format!(
+            "以前的识别记录（{old}）这次没复制成：{error}。下次打开 Kotone 会再试，原来的记录没动"
+        )
+    }
+
+    /// 搬过来键的附带自动化替玩家确认过了。
+    pub const KEYS_CONFIRMED: &str = "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入」确认过了（新装的第一次用前要确认一次）";
+
+    /// 搬过来键的附带自动化没确认成（`why`），玩家第一次按以前要自己确认。
+    pub fn keys_need_confirming(why: &str) -> String {
+        format!(
+            "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入」确认一次（{why}）"
+        )
+    }
+
+    /// 旧键 `key` 上带过来的字段 `field`（[`super::STRIPPABLE`] 之一）不合现在的规矩、去掉了；`old` 是原来的值。
+    pub fn field_dropped(key: &str, field: &str, old: &Value) -> String {
+        format!(
+            "以前的键 {key} 上的{}（{old}）不合现在的规矩，没带过来",
+            if field == "label" { "名字" } else { "编号" }
+        )
+    }
+
+    /// 玩家在新版里把“语音输入”的方式改成了 `now`，没换回以前的 `old`。
+    pub fn mode_kept(now: &str, old: &str) -> String {
+        format!("你在新版里把“语音输入”的方式改成了“{now}”，没换回以前的“{old}”")
+    }
+
+    /// 以前的方式 `mode` 没写进“语音输入”（`why`）。
+    pub fn mode_not_written(mode: &str, why: &str) -> String {
+        format!("以前的语音输入方式“{mode}”没写进“语音输入”（{why}）：去「自动化」页自己选一下")
+    }
+
+    /// 自带的自动化 `name` 的键 `key` 和别的键冲突（`why`），没绑上。
+    pub fn key_refused(name: &str, key: &str, why: &str) -> String {
+        format!(
+            "「语音输入」插件带的自动化“{name}”的键 {key} 没绑上：{why}。去「设置 → 热键」给它换一个键"
+        )
+    }
+
+    /// 这次没搬成（`why`），下次启动再搬。
+    pub fn not_moved(why: &str) -> String {
+        format!(
+            "以前语音输入的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入」先用新装的 CapsLock"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

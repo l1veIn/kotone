@@ -140,6 +140,25 @@ fn toml_and_json_read_into_the_same_type() {
     ));
 }
 
+/// 第 4 步 9e-2：Windows 上 `core.autocrlf=true` 签出来的 `plugin.toml` 是 `\r\n`（仓库没有 `.gitattributes`）。读之前换行统一成
+/// `\n`（老契约也这样）：多行字符串里的换行和 `\n` 的那份读出来一样，整份清单也一样。
+#[test]
+fn crlf_manifests_read_the_same_as_lf() {
+    let lf = format!(
+        "{BASE}description = \"\"\"\n第一行\n第二行\n\"\"\"\n{TOOL}\n[[tools]]\nname = \"farm.note\"\ndescription = '''\n照原样\n两行'''\neffect = \"read\"\nvisible_to = [\"companion\"]\n"
+    );
+    let crlf = lf.replace('\n', "\r\n");
+    assert!(crlf.contains("\r\n") && !lf.contains('\r'));
+    let from_lf = parse(&lf);
+    let from_crlf = parse(&crlf);
+    assert_eq!(from_crlf.description, "第一行\n第二行\n");
+    assert_eq!(from_crlf.tools[1].description, "照原样\n两行");
+    assert_eq!(from_crlf, from_lf);
+    // 整份样例清单也一样
+    let full = full_text().replace("\r\n", "\n");
+    assert_eq!(parse(&full.replace('\n', "\r\n")), parse(&full));
+}
+
 #[test]
 fn old_manifests_are_told_to_upgrade() {
     // Kotone 0.1 内置插件的 plugin.toml（没有 manifest_version）
