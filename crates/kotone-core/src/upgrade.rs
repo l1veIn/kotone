@@ -1,7 +1,11 @@
 //! 升级到 0.2.0（ADR 072）：0.2.0 是一次性断点，改了名的不留旧名，升级时按对照表把玩家存下的东西改写成新名字。
 //!
-//! 这一版只有对照表（ADR 058 第 2 期：能力合并、改名；ADR 061 第 2 期：自动化程序里的输出函数改名），和用到它的几处改写；
-//! ADR 072 实现整个升级入口时（`upgrade::to_0_2`、`configVersion`、备份、“变了什么”那一页）接着往这里加。
+//! - **入口**（ADR 072“什么时候跑、跑之前做什么”，第 4 步 10b）：读配置以前 [`backup_before_reading`]——0.2 以前的配置
+//!   （`configVersion` 小于 [`CONFIG_VERSION`]）先整份备份（[`backup`]；读配置这一步就会写盘：读不懂的配置改名 `.bad`、旧的“当前
+//!   游戏配置”记进 `last-game.json`），读完 [`to_0_2`] 跑设置那几样迁移、写 `configVersion: 2`；读配置时的旧写法迁移
+//!   一个入口 [`read_file_json`] / [`read_settings`]（以前在 `settings.rs` 里的那些挪进了 [`old_config`]）；给“0.2.0 变了什么”
+//!   那一页记的几笔怎么存在 [`notes`]。
+//! - 对照表（ADR 058 第 2 期：能力合并、改名；ADR 061 第 2 期：自动化程序里的输出函数改名），和用到它的几处改写。
 //!
 //! - **她的工具名**（[`RENAMED_TOOLS`]）：伙伴的 `speak` 改名 `say`；`companion.read_chat` 改名 `game_chat.read`（ADR 061 第 4 期：
 //!   读游戏聊天成了地基输出的入口，外部 Agent 也用新名字）；游戏语音的 `voice_chat.*` 改名 `game-voice.*`、`voice_chat.say` 成了
@@ -27,6 +31,134 @@
 //! **又一条给 ADR 072 的备忘**：玩家存的自动化 / 热键里 `tool("settings.update", {patch={assistant={…}}})` 写了旧输出路径
 //! （[`MOVED_SETTINGS`]）或不再用的路径（[`DROPPED_SETTINGS`]）的，现在运行时被拒（报错里有新路径，[`stale_setting_in_patch`]）；
 //! 072 改写玩家源码时要不要顺手把这些路径改成新的，到时候定。
+
+#[path = "upgrade_backup.rs"]
+pub mod backup;
+#[path = "upgrade_notes.rs"]
+pub mod notes;
+#[path = "upgrade_old_config.rs"]
+pub mod old_config;
+
+// ---------- 入口（ADR 072“什么时候跑、跑之前做什么”） ----------
+
+/// 0.2.0 起配置的版本（`Settings::config_version`、`config.json` 的 `configVersion`）。没有这一项（读进来是 0）、或者比它小的
+/// 是 0.2 以前的配置。
+pub const CONFIG_VERSION: u32 = 2;
+
+/// `Settings::config_version` 的默认（新装、设置里没写这一项时）：[`CONFIG_VERSION`]。
+pub fn current_config_version() -> u32 {
+    CONFIG_VERSION
+}
+
+/// 是 0.2 以前的配置（`configVersion` 小于 [`CONFIG_VERSION`]）：存盘时不写这一项（升级以前存一次照样认得出）。
+pub fn is_before_0_2(version: &u32) -> bool {
+    *version < CONFIG_VERSION
+}
+
+/// 读配置文件里的 JSON（合并默认值以前）：没写 `configVersion` 的记成 0（0.2 以前的配置），再跑读旧写新的那几样迁移
+/// （[`old_config`]，为什么每次读都跑见那里）和挪了位置的输出设置（[`move_output_settings`]）。顺序就是以前 `settings.rs` 里的顺序。
+pub fn read_file_json(user: &mut serde_json::Value) {
+    if let Some(object) = user.as_object_mut() {
+        object
+            .entry(CONFIG_VERSION_KEY)
+            .or_insert_with(|| serde_json::Value::from(0));
+    }
+    old_config::park_retired_voice_input_json(user);
+    old_config::migrate_legacy_upgrade_json(user);
+    old_config::migrate_call_hotkey_json(user);
+    old_config::migrate_call_idle_json(user);
+    old_config::migrate_call_mode_json(user);
+    old_config::migrate_plugins_json(user);
+    // 热键表的迁移留在 `hotkey_bindings`（要用它自己那几个镜像字段的规矩，测试也在那边），从这里调
+    crate::hotkey_bindings::migrate_hotkeys_json(user);
+    // 输出设置从 `assistant.*` 挪到 `output.*`（ADR 061 第 5 期）：旧位置的值迁过来
+    move_output_settings(user);
+}
+
+/// 读进设置以后（合并了默认值）：旧的引擎 id 换成现在的（[`old_config::migrate_legacy_engine_ids`]），改了名的工具跟到新名字上
+/// （[`settings`]）。
+pub fn read_settings(settings: &mut crate::settings::Settings) {
+    old_config::migrate_legacy_engine_ids(settings);
+    self::settings(settings);
+}
+
+/// 启动时设置这一步的结果（[`to_0_2`]）。
+#[derive(Debug)]
+pub struct Upgraded {
+    /// 升级以前的备份（[`backup_before_reading`] 做的，原样带回来）；不是 0.2 升级（新装、已经升过）时是 None。
+    pub backup: Option<backup::Backup>,
+    /// 改设置的那几样给“变了什么”的几笔（存上了才有）。
+    pub notes: Vec<notes::Said>,
+    /// 迁移本身出错了（`migrate` 返回 Err，例如崩了被接住）：设置一点没动、没写版本号、没存，下次启动再跑。
+    pub migrate_error: Option<String>,
+    /// 存不上：为什么（这次不记，下次启动再试）。
+    pub save_error: Option<String>,
+}
+
+/// 启动时、**读配置以前**（ADR 072“跑之前先备份”）：`config`（`<KOTONE_HOME>/config.json`）是 0.2 以前写的（文件里的 `configVersion`
+/// 没写或小于 [`CONFIG_VERSION`]）就把 `KOTONE_HOME` 整份备份进 `backup-before-0.2/`（模型和缓存除外，已经有了就不覆盖，复制不成
+/// 记着、照样往下走；盘上地方不够就不备份，[`backup::before_0_2`]，`free` 是盘上还剩多少）。没有配置（新装）、已经是 0.2 的：
+/// 不备份，None。在读配置以前做，是因为读配置这一步就会写盘（读不懂的改名 `.corrupt`、写默认配置，旧的“当前游戏配置”记进
+/// `last-game.json`）。上一次复制完了没改成名的，不管哪一版都只重试改名（[`backup::retry_rename`]）。
+pub fn backup_before_reading(
+    config: &std::path::Path,
+    free: backup::Space<'_>,
+) -> Option<backup::Backup> {
+    let home = config.parent()?;
+    // 上一次复制完了、只是没改成名的：不管配置是哪一版，只重试改名
+    if let Some(renamed) = backup::retry_rename(home) {
+        return Some(renamed);
+    }
+    let text = std::fs::read_to_string(config).ok()?;
+    let version = match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(raw) => raw
+            .get(CONFIG_VERSION_KEY)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        // JSON 读不懂（读配置时会改名 `.corrupt`、照默认、写上 2，以后再也不会备份）：原文里写着 `configVersion` 的当是 0.2 写的，
+        // 没写的当 0.2 以前的（备份里有这份坏的配置和别的数据）
+        Err(_) if text.contains(&format!("\"{CONFIG_VERSION_KEY}\"")) => u64::from(CONFIG_VERSION),
+        Err(_) => 0,
+    };
+    (version < u64::from(CONFIG_VERSION)).then(|| backup::before_0_2(home, free))
+}
+
+/// 配置文件里写版本的那一项。
+pub const CONFIG_VERSION_KEY: &str = "configVersion";
+
+/// 启动时的升级入口（ADR 072）：`config` 是 `<KOTONE_HOME>/config.json`，`settings` 是刚读进来的设置，`backup` 是读配置以前
+/// [`backup_before_reading`] 做的备份。每次启动都跑（各步自己记着搬过没有，插件这次没读进来的下次启动再搬，版本号不挡它们）。
+///
+/// - 跑 [`upgrade_on_start`]：设置那几样迁移（`migrate`），写上 `configVersion: 2`，有改动只存一次；
+/// - **迁移在一份拷贝上做**（第 4 步 10b 审查）：`migrate` 返回 Err（崩了被接住）时 `settings` 一点不动、不写版本号、不存，下次
+///   启动整个再跑；成功了才换回来。存不上时内存里的已经是迁移以后的（这次不记，下次启动再试）。
+pub fn to_0_2(
+    config: &std::path::Path,
+    settings: &mut crate::settings::Settings,
+    backup: Option<backup::Backup>,
+    migrate: impl FnOnce(&mut crate::settings::Settings) -> Result<(bool, Vec<notes::Said>), String>,
+) -> Upgraded {
+    let mut next = settings.clone();
+    let mut migrate_error = None;
+    let result = upgrade_on_start_checked(config, &mut next, |s| {
+        migrate(s).inspect_err(|error| migrate_error = Some(error.clone()))
+    });
+    let (notes, save_error) = match result {
+        Ok(notes) => (notes, None),
+        // 迁移出错：拷贝丢掉
+        Err(_) if migrate_error.is_some() => (Vec::new(), None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    if migrate_error.is_none() {
+        *settings = next;
+    }
+    Upgraded {
+        backup,
+        notes,
+        migrate_error,
+        save_error,
+    }
+}
 
 /// 挪了位置的设置（ADR 061 第 5 期）：（旧路径，新路径），点分、camelCase（和 `config::foundation` 的说明表一样）。
 pub const MOVED_SETTINGS: &[(&str, &str)] = &[
@@ -67,39 +199,50 @@ pub const MATCH_RECAP: &str = "agent.matchRecap";
 /// 升级（ADR 072，ADR 069 第 3 期）：配置文件原文（读进来的设置里已经丢掉了这一项）里存过对局复盘的开关 `agent.matchRecap`
 /// 就返回 `Some`（存盘以后就没了，所以只记一次）：里面是给“0.2.0 变了什么”那一页的一笔（玩家关过它才有，开着的恢复默认
 /// 看不出变化），没关过是 `Some(None)`。没存过是 None。
-pub fn match_recap_note(raw_config: &serde_json::Value) -> Option<Option<String>> {
+pub fn match_recap_note(raw_config: &serde_json::Value) -> Option<Option<notes::Said>> {
     let value = get_path(raw_config, MATCH_RECAP)?;
     Some((value == &serde_json::Value::Bool(false)).then(|| {
-        "对局复盘的开关恢复了默认（开）：复盘现在是游戏库自带的自动化“游戏关了就整理这一局”，不想要在游戏库的插件页或「自动化」页关掉它"
-            .to_string()
+        notes::Said::reset("对局复盘的开关恢复了默认（开）：复盘现在是游戏库自带的自动化“游戏关了就整理这一局”，不想要在游戏库的插件页或「自动化」页关掉它")
     }))
 }
 
 /// 升级（ADR 072，ADR 068 收尾）：配置文件原文里存过旧的“自动卡片”总开关 `agent.autoCards.enabled` 就返回 `Some`（存盘以后
 /// 就没了，所以只记一次）：玩家关过（false）时里面是给“0.2.0 变了什么”那一页的一笔——以前它关着时内置插件只有卡片的那些推送
 /// 都算关着，现在它们是插件自带的自动化、默认开；开着的恢复默认看不出变化，是 `Some(None)`。没存过是 None。
-pub fn auto_cards_note(raw_config: &serde_json::Value) -> Option<Option<String>> {
+pub fn auto_cards_note(raw_config: &serde_json::Value) -> Option<Option<notes::Said>> {
     let value = get_path(raw_config, AUTO_CARDS_ENABLED)?;
     Some((value == &serde_json::Value::Bool(false)).then(|| {
-        "你以前关过“自动卡片”：插件的卡片现在是它自带的自动化，默认开，不想要可以在「自动化」页关掉".to_string()
+        notes::Said::reset("你以前关过“自动卡片”：插件的卡片现在是它自带的自动化，默认开，不想要可以在「自动化」页关掉")
     }))
 }
 
-/// 启动时的设置升级（ADR 072）：读进设置以后、任何一次存盘以前调。先读配置文件原文（对局复盘的旧开关只在原文里，读进来的
-/// 设置已经丢掉了它、存一次就没了，[`match_recap_note`]），再跑 `migrate`（别的几样迁移：改了设置返回 true，带上给“变了什么”
-/// 那一页的几笔），有改动就只存一次。存好了返回那几笔（调用方记进“变了什么”）；存不上返回 Err（这次不记，下次启动再试）。
+/// 启动时的设置升级（ADR 072）：读进设置以后、任何一次存盘以前调（[`to_0_2`] 在它前面先备份）。先读配置文件原文（对局复盘的旧开关
+/// 只在原文里，读进来的设置已经丢掉了它、存一次就没了，[`match_recap_note`]），再跑 `migrate`（别的几样迁移：改了设置返回 true，
+/// 带上给“变了什么”那一页的几笔），0.2 以前的配置写上 `configVersion: 2`（[`CONFIG_VERSION`]），有改动就只存一次。存好了返回那几笔
+/// （调用方记进“变了什么”）；存不上返回 Err（这次不记，下次启动再试）。
 pub fn upgrade_on_start(
     config: &std::path::Path,
     settings: &mut crate::settings::Settings,
-    migrate: impl FnOnce(&mut crate::settings::Settings) -> (bool, Vec<String>),
-) -> Result<Vec<String>, String> {
+    migrate: impl FnOnce(&mut crate::settings::Settings) -> (bool, Vec<notes::Said>),
+) -> Result<Vec<notes::Said>, String> {
+    upgrade_on_start_checked(config, settings, |s| Ok(migrate(s)))
+}
+
+/// [`upgrade_on_start`]，`migrate` 可能出错：出错时到此为止（不写版本号、不存），返回那个错。
+fn upgrade_on_start_checked(
+    config: &std::path::Path,
+    settings: &mut crate::settings::Settings,
+    migrate: impl FnOnce(&mut crate::settings::Settings) -> Result<(bool, Vec<notes::Said>), String>,
+) -> Result<Vec<notes::Said>, String> {
     let raw = std::fs::read(config)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let recap = raw.as_ref().and_then(match_recap_note);
     let auto_cards = raw.as_ref().and_then(auto_cards_note);
-    let (changed, mut notes) = migrate(settings);
-    if !changed && recap.is_none() && auto_cards.is_none() {
+    let (changed, mut notes) = migrate(settings)?;
+    let versioned = is_before_0_2(&settings.config_version);
+    settings.config_version = CONFIG_VERSION;
+    if !changed && !versioned && recap.is_none() && auto_cards.is_none() {
         return Ok(notes);
     }
     crate::settings::save_to(config, settings)?;
@@ -297,7 +440,7 @@ pub fn removed_tool_note(name: &str) -> Option<String> {
 
 /// 热键表里绑了删掉的工具（[`REMOVED_TOOLS`]）的那几条，升级时各记一笔（宿主在改写自动化触发的那一次记，只记一次）。热键不删，
 /// 留在表里、不登记，热键页写原因“这个工具没了”。
-pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -> Vec<String> {
+pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -> Vec<notes::Said> {
     hotkey_notes(bindings, &|_| true)
 }
 
@@ -306,14 +449,14 @@ pub fn removed_tool_hotkey_notes(bindings: &[crate::hotkey_bindings::Binding]) -
 pub fn removed_tool_hotkey_notes_in(
     bindings: &[crate::hotkey_bindings::Binding],
     migration: &str,
-) -> Vec<String> {
+) -> Vec<notes::Said> {
     hotkey_notes(bindings, &|tool| removed_in(tool) == Some(migration))
 }
 
 fn hotkey_notes(
     bindings: &[crate::hotkey_bindings::Binding],
     wanted: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
+) -> Vec<notes::Said> {
     bindings
         .iter()
         .filter_map(|binding| {
@@ -330,9 +473,10 @@ fn hotkey_notes(
                 "" => "没设键".to_string(),
                 key => key.to_string(),
             };
-            Some(format!(
+            // 工具没了：这条热键按不了（恢复默认那一类：去掉了的）
+            Some(notes::Said::reset(format!(
                 "热键「{key}」调的 {note}：这条热键还在，但按不了（不登记）；去「设置 → 热键」换一个或删掉"
-            ))
+            )))
         })
         .collect()
 }
@@ -582,6 +726,185 @@ pub fn lua_round_trips(args: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 072 入口（第 4 步 10b）：新装（`KOTONE_HOME` 里还没有配置）读配置时直接写出 `configVersion: 2`——不备份、不记、不存第二次。
+    #[test]
+    fn a_fresh_install_is_version_2_without_a_backup() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        let backup = backup_before_reading(&config, &|_| None);
+        assert_eq!(backup, None, "没有配置：不备份");
+        let mut settings = crate::settings::load_from(&config);
+        assert_eq!(settings.config_version, CONFIG_VERSION);
+        let written = std::fs::read(&config).unwrap();
+        let mut migrated = 0;
+        let up = to_0_2(&config, &mut settings, backup, |_| {
+            migrated += 1;
+            Ok((false, Vec::new()))
+        });
+        assert_eq!(migrated, 1, "各步照跑（自己记着搬过没有）");
+        assert_eq!(up.backup, None);
+        assert!(up.notes.is_empty() && up.save_error.is_none());
+        assert!(!home.path().join(backup::DIR).exists());
+        assert_eq!(std::fs::read(&config).unwrap(), written, "不再存");
+        let raw: serde_json::Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(raw["configVersion"], CONFIG_VERSION);
+    }
+
+    /// 0.2 以前的配置（文件里没有 `configVersion`）：读进来是 0；第一次启动先备份（备份里的配置和升级前逐字节一样）、再跑、写上 2、
+    /// 只存一次；升级以前哪里存了一次也照样认得出（是 0 时不写）。再启动一次：是 2，不备份、不存。
+    #[test]
+    fn an_old_config_is_backed_up_once_then_marked_version_2() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        let old = br#"{"hotkey": {"key": "CapsLock"}, "assistant": {"hotkey": "F9"}}"#;
+        std::fs::write(&config, old).unwrap();
+        let settings = crate::settings::load_from(&config);
+        assert_eq!(settings.config_version, 0, "没写的是 0.2 以前的");
+        // 升级以前存一次（例如命令行改了一项）：照样是以前的配置
+        crate::settings::save_to(&config, &settings).unwrap();
+        let saved_before: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert!(
+            saved_before.get("configVersion").is_none(),
+            "{saved_before}"
+        );
+        assert_eq!(crate::settings::load_from(&config).config_version, 0);
+        let pristine = std::fs::read(&config).unwrap();
+        // 启动：读配置以前先备份
+        let backup = backup_before_reading(&config, &|_| None);
+        let mut settings = crate::settings::load_from(&config);
+        let up = to_0_2(&config, &mut settings, backup, |_| Ok((false, Vec::new())));
+        let path = home.path().join(backup::DIR);
+        assert_eq!(
+            up.backup,
+            Some(backup::Backup::Made {
+                path: path.clone(),
+                files: 1
+            })
+        );
+        assert_eq!(std::fs::read(path.join("config.json")).unwrap(), pristine);
+        assert_eq!(settings.config_version, CONFIG_VERSION);
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(raw["configVersion"], CONFIG_VERSION);
+        // 再启动
+        let after = std::fs::read(&config).unwrap();
+        assert_eq!(
+            backup_before_reading(&config, &|_| None),
+            None,
+            "已经是 2：不备份"
+        );
+        let mut again = crate::settings::load_from(&config);
+        assert_eq!(again.config_version, CONFIG_VERSION);
+        let up = to_0_2(&config, &mut again, None, |_| Ok((false, Vec::new())));
+        assert!(up.backup.is_none() && up.notes.is_empty());
+        assert_eq!(std::fs::read(&config).unwrap(), after);
+        assert_eq!(std::fs::read(path.join("config.json")).unwrap(), pristine);
+    }
+
+    /// 装回 rc.17 又升回来（rc.17 存盘时丢掉了 `configVersion`）：又是一次 0.2 升级，但备份文件夹已经在，不覆盖。
+    #[test]
+    fn an_upgrade_after_going_back_keeps_the_first_backup() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        std::fs::write(&config, br#"{"language": "en"}"#).unwrap();
+        std::fs::create_dir_all(home.path().join(backup::DIR)).unwrap();
+        std::fs::write(
+            home.path().join(backup::DIR).join("config.json"),
+            "第一次的",
+        )
+        .unwrap();
+        let backup = backup_before_reading(&config, &|_| None);
+        let mut settings = crate::settings::load_from(&config);
+        let up = to_0_2(&config, &mut settings, backup, |_| Ok((false, Vec::new())));
+        assert_eq!(
+            up.backup,
+            Some(backup::Backup::AlreadyThere {
+                path: home.path().join(backup::DIR)
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(backup::DIR).join("config.json")).unwrap(),
+            "第一次的"
+        );
+        assert_eq!(
+            crate::settings::load_from(&config).config_version,
+            CONFIG_VERSION
+        );
+    }
+
+    /// 读不懂的配置（读的时候改名 `.corrupt` 留着、照默认、写上 2，以后再也不会备份）：原文里没写 `configVersion` 的当 0.2 以前的，
+    /// 备份（坏的那份配置也在里面）；写着的当 0.2 写的，不备份。
+    #[test]
+    fn an_unreadable_config_is_backed_up_unless_it_says_it_is_0_2() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        std::fs::write(&config, r#"{"configVersion": 2, 坏的"#).unwrap();
+        assert_eq!(backup_before_reading(&config, &|_| None), None);
+        assert!(!home.path().join(backup::DIR).exists());
+        std::fs::write(&config, "{坏的").unwrap();
+        let made = backup_before_reading(&config, &|_| None);
+        assert!(
+            matches!(made, Some(backup::Backup::Made { files: 1, .. })),
+            "{made:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(backup::DIR).join("config.json")).unwrap(),
+            "{坏的"
+        );
+    }
+
+    /// 存不上（配置文件那里是个文件夹，写不进去）：不让启动失败——返回原因，这次不记，内存里的设置已经是升级后的。
+    #[test]
+    fn a_save_error_is_returned_not_raised() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        std::fs::write(&config, br#"{"language": "en"}"#).unwrap();
+        let mut settings = crate::settings::load_from(&config);
+        // 存盘先写 config.json.tmp 再改名：那里占着一个文件夹，写不进去
+        std::fs::create_dir_all(home.path().join("config.json.tmp")).unwrap();
+        let up = to_0_2(&config, &mut settings, None, |_| {
+            Ok((true, vec![notes::Said::carried("一笔")]))
+        });
+        assert!(up.save_error.is_some(), "{up:?}");
+        assert!(up.notes.is_empty());
+        assert_eq!(settings.config_version, CONFIG_VERSION);
+    }
+
+    /// 迁移出错（崩了被 `startup::upgrade::guarded` 接住，返回 Err）：迁移改了一半的那份丢掉——内存里的设置一点没动、不写版本号、
+    /// 不存（配置文件原样），下次启动整个再跑（第 4 步 10b 审查）。
+    #[test]
+    fn a_failed_migration_leaves_settings_and_the_file_untouched() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.json");
+        std::fs::write(&config, br#"{"language": "en"}"#).unwrap();
+        let original = std::fs::read(&config).unwrap();
+        let mut settings = crate::settings::load_from(&config);
+        let before = serde_json::to_value(&settings).unwrap();
+        let up = to_0_2(&config, &mut settings, None, |s| {
+            s.language = "ja".into();
+            s.config_version = CONFIG_VERSION;
+            Err("迁移崩了".into())
+        });
+        assert_eq!(up.migrate_error.as_deref(), Some("迁移崩了"));
+        assert!(up.save_error.is_none() && up.notes.is_empty());
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap(),
+            before,
+            "改了一半的丢掉"
+        );
+        assert_eq!(settings.config_version, 0);
+        assert_eq!(std::fs::read(&config).unwrap(), original, "没存");
+        // 下次启动再跑：这回成功了
+        let mut again = crate::settings::load_from(&config);
+        let up = to_0_2(&config, &mut again, None, |_| Ok((false, Vec::new())));
+        assert!(up.migrate_error.is_none());
+        assert_eq!(
+            crate::settings::load_from(&config).config_version,
+            CONFIG_VERSION
+        );
+    }
 
     /// ADR 061 第 5 期：输出设置从 `assistant.*` 挪到 `output.*`，旧位置的值迁过来（玩家看到的不变），旧位置去掉；
     /// 新位置已经有的照新位置；只为旧版本留着的弹幕显示时间丢掉；别的设置不动。
@@ -843,7 +1166,7 @@ mod tests {
             migrations += 1;
             // 前面一样迁移改了设置（以前它先存一次，把旧开关从文件里抹掉了）
             s.agent.safety_check = true;
-            (true, vec!["换掉了旧的发聊天方法".to_string()])
+            (true, vec![notes::Said::changed("换掉了旧的发聊天方法")])
         })
         .unwrap();
         assert_eq!(migrations, 1);

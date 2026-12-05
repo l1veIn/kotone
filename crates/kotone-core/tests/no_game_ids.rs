@@ -59,9 +59,9 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     // ---- 长期：升级（ADR 072）认得旧数据才搬得走 ----
     (
-        "crates/kotone-core/src/settings.rs",
+        "crates/kotone-core/src/upgrade_old_config.rs",
         2,
-        "读旧设置时把老的英雄联盟设置搬到 plugins.lol；0.3 不再认 0.1 的配置时删",
+        "读旧设置时把老的英雄联盟设置搬到 plugins.lol（第 4 步 10b 从 settings.rs 原样挪来）；0.3 不再认 0.1 的配置时删",
     ),
     (
         "crates/kotone-script/src/upgrade.rs",

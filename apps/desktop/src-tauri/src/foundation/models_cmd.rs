@@ -94,7 +94,7 @@ fn model_dir_now(state: &tauri::State<'_, SharedState>) -> std::path::PathBuf {
 }
 
 /// 路径所在卷的可用空间（sysinfo Disks；取最长挂载前缀匹配；失败返回 None 不阻断下载）
-fn disk_available_space(path: &std::path::Path) -> Option<u64> {
+pub(crate) fn disk_available_space(path: &std::path::Path) -> Option<u64> {
     use sysinfo::Disks;
     let disks = Disks::new_with_refreshed_list();
     let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());

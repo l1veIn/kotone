@@ -2,7 +2,7 @@
 //! （`foundation::computer::tests` 锁着），只调这里露出的函数，和 [`super::saved_get`]、[`super::run_running`] 一样。
 //!
 //! - 运行一条自动化的热键现在能不能按（[`saved_hotkey_state`]）：照它的程序里调的工具算。
-//! - 启动时以前的“调一个工具”“打开一个页面”热键变成自动化（[`hotkeys_to_automations`]）：改写、先存自动化、没收的热键换回原来的；
+//! - 启动时以前的“调一个工具”“打开一个页面”热键变成自动化（[`hotkeys_to_automations_in`]）：改写、先存自动化、没收的热键换回原来的；
 //!   热键表由地基存。
 //!
 //! ADR 067 第 1 期审查后从 `foundation/hotkey_bind.rs` 挪来（自动化库搬进 `kotone-script` 以后，地基不能再直接用它）。
@@ -16,7 +16,6 @@ use kotone_core::settings::Settings;
 use kotone_core::upgrade::ToolInProgram;
 use kotone_script::library::{tools_called, Automation};
 use kotone_script::upgrade::two_kinds_of_hotkeys;
-use tauri::AppHandle;
 
 use super::{ToolRules, ToolState};
 
@@ -112,28 +111,27 @@ pub(super) fn automation_state_in(rules: &ToolRules, automation: &Automation) ->
     CustomState::Ready
 }
 
-/// 启动时（ADR 063 第 2 期，ADR 072 搬迁表的第一版）热键只剩两种：以前的“调一个工具”“打开一个页面”热键各生成一条玩家写的
-/// 自动化、键指向它（`kotone_script::upgrade::two_kinds_of_hotkeys`），先存进自动化库；库没收的那几条（过不了存的规矩）热键换回
-/// 原来的、记一笔，下次启动再搬。`program`：一个工具在保存的自动化的程序里调得了调不了（地基的 `hotkey_bind::program_kind`）。
-/// 返回升级以后的热键表和给 ADR 072“0.2.0 变了什么”那一页记的几笔，由地基存热键表、记下来；没什么要改的、或者自动化没存上
-/// （写日志，下次启动再搬）为 None。
-pub(crate) fn hotkeys_to_automations(
-    app: &AppHandle,
+/// 改好的热键表和记的几笔（[`hotkeys_to_automations_in`]）。
+pub(crate) type Upgraded = (Vec<Binding>, Vec<kotone_core::upgrade::notes::Said>);
+
+/// 启动时以前的“调一个工具”“打开一个页面”热键变成自动化（ADR 063 第 2 期，规矩在 `kotone_script::upgrade::two_kinds_of_hotkeys`）：
+/// 改写、先存自动化（存进 `library`），自动化库没收的那几条热键换回原来的、记一笔（下次启动再搬）。返回改好的热键表和记的几笔；没什么
+/// 要改的是 `Ok(None)`；生成的自动化整个没存上是 `Err`（热键表不动，下次启动再搬）。热键表由调的那一层存
+/// （`startup::upgrade::hotkeys`，启动时和升级链测试同一份）。
+pub(crate) fn hotkeys_to_automations_in(
+    library: &kotone_script::library::AutomationLibrary,
     hotkeys: &HotkeysConfig,
     program: &dyn Fn(&str) -> ToolInProgram,
-) -> Option<(Vec<Binding>, Vec<String>)> {
-    let exists = |id: &str| super::saved_exists(app, id);
-    let mut upgrade =
-        two_kinds_of_hotkeys(hotkeys, program, &exists, kotone_core::clock::now_ms())?;
-    let skipped = match super::adopt_upgraded(app, upgrade.automations.clone()) {
-        Ok((_, skipped)) => skipped,
-        Err(error) => {
-            kotone_core::log::log(&format!(
-                "热键升级：生成的自动化没存上，下次启动再搬：{error}"
-            ));
-            return None;
-        }
+) -> Result<Option<Upgraded>, String> {
+    let exists = |id: &str| library.get(id).is_some();
+    let Some(mut upgrade) =
+        two_kinds_of_hotkeys(hotkeys, program, &exists, kotone_core::clock::now_ms())
+    else {
+        return Ok(None);
     };
+    let (_, skipped) = library
+        .adopt_upgraded(upgrade.automations.clone())
+        .map_err(|error| format!("生成的自动化没存上：{error}"))?;
     for (id, why) in &skipped {
         // 这一条没收进去：热键换回原来的样子，下次启动再搬
         if let Some((_, original)) = upgrade.originals.iter().find(|(a, _)| a == id) {
@@ -148,11 +146,13 @@ pub(crate) fn hotkeys_to_automations(
                 }
             }
         }
-        upgrade.notes.push(format!(
-            "自动化 {id} 没建成（{why}）：那个热键照旧留着，下次启动再搬"
-        ));
+        upgrade
+            .notes
+            .push(kotone_core::upgrade::notes::Said::error(format!(
+                "自动化 {id} 没建成（{why}）：那个热键照旧留着，下次启动再搬"
+            )));
     }
-    Some((upgrade.bindings, upgrade.notes))
+    Ok(Some((upgrade.bindings, upgrade.notes)))
 }
 
 #[cfg(test)]

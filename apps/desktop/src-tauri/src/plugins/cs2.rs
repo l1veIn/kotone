@@ -22,7 +22,10 @@ pub(crate) fn data_dir(home: &Path) -> PathBuf {
 }
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
-pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
+pub(crate) fn upgrade(
+    settings: &mut Settings,
+    home: &Path,
+) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     super::old_data::carry_files(home, ID, upgrade::CARRIED);
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
@@ -31,7 +34,7 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
     if let Some(gsi) = &plan.gsi {
         write_gsi(home, gsi);
     }
-    let mut notes = plan.notes;
+    let mut notes = crate::startup::upgrade::from_plugin_all(plan.notes);
     let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
     notes.extend(pushes.notes);
     (plan.changed || pushes.changed, notes)

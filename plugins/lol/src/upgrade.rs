@@ -18,6 +18,7 @@
 //! - 先写数据目录里的文件，写成了才改设置和版本（[`upgrade`]）：写不成的照旧，下次启动再迁（8d-2a 审查后）。
 //! - 旧数据目录里的缓存（卡片快照、统计、技能、图片）复制到插件桥的数据目录（[`carry_data`]，外壳 8d-2b 启动时调）。
 
+use kotone_plugin::upgrade_note::{Kind, Said};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,7 +45,18 @@ pub const PREFS_FILE: &str = "prefs.json";
 /// 插件数据目录里操作客户端的偏好。
 pub const CONTROL_FILE: &str = "control.json";
 
+/// 以前 Kotone 自带的英雄联盟陪玩说明（（游戏 id，原文））：0.1.14 前后到 rc.17 自带的游戏配置 `crates/kotone-core/resources/profiles/lol.json`
+/// 的 `companionNotes`（git 历史里只有这一版：d0409a26 加上，到 rc.17 1eb54bf3 没改过；0.1.13 还没有）。rc.17 启动时把自带的游戏配置
+/// 连同它写到了 `<KOTONE_HOME>/profiles/lol.json`，升级时和它一样的不算玩家写的，不搬进她的记忆（ADR 072，第 4 步 10b，外壳的
+/// `plugins::host::builtin::shipped_companion_notes` 用）。原样，一字不改。
+pub const SHIPPED_COMPANION_NOTES: &[(&str, &str)] = &[(
+    crate::ID,
+    "聊天框在左下角。[队伍] / [Team] / 韩服 [팀] 前缀是队友，[全部] / [All] / 韩服 [전체] 是所有人（包括敌方）；名字后的英雄名在括号里。系统消息（击杀、龙、男爵）没有玩家名前缀。帮忙打字时默认发到队伍频道。",
+)];
+
 /// 存过操作客户端的偏好时记的一笔（偏好原样搬进 [`CONTROL_FILE`]，数据开关不动）。
+/// [`CONTROL_KEPT_NOTE`] 算哪一类：照搬。
+pub const CONTROL_KEPT_KIND: Kind = Kind::Carried;
 pub const CONTROL_KEPT_NOTE: &str = "英雄联盟的自动接受对局、自动选 / 禁英雄的设置照旧，数据开关“操作客户端”照旧：现在都在「插件」→「英雄联盟」→「设置」";
 
 // ---------------------------------------------------------------- 外壳照通用的搬法用的纯数据（第 4 步 9e-1 从外壳 `plugins/lol.rs` 挪来）
@@ -121,42 +133,52 @@ pub const OLD_CHAT_METHOD: &str = "client";
 pub const CHAT_METHOD: &str = "chat_client";
 
 /// 搬一键喊话的键时“变了什么”里记的几笔（外壳 `plugins/lol.rs` 照这些写；从外壳挪来，一字没改）。
+///
+/// 每一句在这里就说它算哪一类（[`Said`]，第 4 步 10b 审查）。
 pub mod shout_notes {
-    /// 一个键搬过来了：`name` 是那条自带的自动化的名字，`key` 是键。
-    pub fn moved(name: &str, key: &str) -> String {
-        format!(
+    use kotone_plugin::upgrade_note::{Kind, Said};
+
+    /// 一个键搬过来了：`name` 是那条自带的自动化的名字，`key` 是键。照搬。
+    pub fn moved(name: &str, key: &str) -> Said {
+        Said::carried(format!(
             "英雄联盟的一键喊话“{name}”现在是英雄联盟自带的自动化，键 {key} 照旧能按：「设置 → 热键」里那一行是“运行自动化「{name}」”，不想要就在「自动化」页把它关掉"
-        )
+        ))
     }
+
+    /// [`NO_AUTOMATION_INPUT`] 算哪一类：变化（要玩家去权限里打开才照旧）。
+    pub const NO_AUTOMATION_INPUT_KIND: Kind = Kind::Changed;
 
     /// 搬过来的键以前能按、现在按不了：英雄联盟“允许自动化输入”关着（`chat()` 要往游戏里按键，按了会被拒）。
     pub const NO_AUTOMATION_INPUT: &str = "英雄联盟在「设置 → 权限」里设成了不允许自动化输入：搬过来的喊话键现在是运行英雄联盟自带的自动化，发队伍聊天要往游戏里按键，按了会被拒（以前的一键喊话不看这个开关）。要用就去「设置 → 权限」把英雄联盟的“允许自动化输入”打开";
 
     /// 搬过来的键以前能按、现在按不了：她那一行里运行自动化的工具 `tool` 设成了 `rule`（每次问 / 禁止），热键上没法问。
-    pub fn run_refused(tool: &str, rule: &str) -> String {
-        format!(
+    /// 变化（要玩家去权限里改才照旧）。
+    pub fn run_refused(tool: &str, rule: &str) -> Said {
+        Said::changed(format!(
             "你在「设置 → 权限」里把 {tool}（运行自动化）设成了{rule}：搬过来的喊话键现在是运行自动化，热键上没法问，按了不会发（以前的一键喊话不看这条）。要用就去「设置 → 权限」把它改成允许"
-        )
+        ))
     }
 
     /// 以前把调一键喊话的工具 `old_tool` 设成每次问 / 禁止的：四条实例先关着（`names` 是关掉的那几条，“「…」、「…」”）；`keys_moved`：
     /// 这次搬过来了键。
-    pub fn turned_off(old_tool: &str, keys_moved: bool, names: &str) -> String {
+    /// 变化（先关着，要用自己打开）。
+    pub fn turned_off(old_tool: &str, keys_moved: bool, names: &str) -> Said {
         let keys = if keys_moved {
             "绑的喊话键按了不发，"
         } else {
             ""
         };
-        format!(
+        Said::changed(format!(
             "你以前在权限里把 {old_tool} 设成了每次问或禁止，{keys}她也喊不了。一键喊话现在是英雄联盟自带的自动化，开着的话按键和她都能直接发、不再经过这条权限，所以英雄联盟的{names}先关着；要用就在「自动化」页打开"
-        )
+        ))
     }
 
     /// 这次没搬成（`why`），下次启动再搬。
-    pub fn not_moved(why: &str) -> String {
-        format!(
+    /// 出错。
+    pub fn not_moved(why: &str) -> Said {
+        Said::error(format!(
             "以前英雄联盟一键喊话的键这次没搬成（{why}）：下次打开 Kotone 再搬，在那之前按了没反应"
-        )
+        ))
     }
 }
 
@@ -169,7 +191,7 @@ pub struct Plan {
     /// 要改：存下的设置或版本变了，要存盘。false 时别的都不用看（版本已经不是 0）。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔：存过操作客户端的偏好时 [`CONTROL_KEPT_NOTE`]（看画面关过的 8b-2 已经记过，不再记）。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
     /// 迁好以后的版本。
     pub version: u32,
     /// 迁好以后存的设置。
@@ -214,7 +236,7 @@ pub fn plan(version: u32, stored: &Map<String, Value>) -> Plan {
     let notes = if control.is_empty() {
         Vec::new()
     } else {
-        vec![CONTROL_KEPT_NOTE.to_string()]
+        vec![Said::new(CONTROL_KEPT_KIND, CONTROL_KEPT_NOTE)]
     };
     // 没存过任何设置也写上版本：以后照清单迁
     Plan {
@@ -608,5 +630,18 @@ mod tests {
         assert_eq!(carry_data(&old, &new).unwrap(), 0, "再来一次什么都不复制");
         assert_eq!(carry_data(&root.join("missing"), &new).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 以前自带的陪玩说明（第 4 步 10b）：和 rc.17 写在磁盘上的自带游戏配置（游戏库测试夹具里原样拷来的那份）一字不差。
+    #[test]
+    fn shipped_companion_notes_are_the_rc_17_original() {
+        let disk: Value = serde_json::from_str(include_str!(
+            "../../game-library/tests/fixtures/old-profiles/lol.json"
+        ))
+        .unwrap();
+        assert_eq!(disk["id"], crate::ID);
+        assert_eq!(SHIPPED_COMPANION_NOTES.len(), 1);
+        assert_eq!(SHIPPED_COMPANION_NOTES[0].0, crate::ID);
+        assert_eq!(disk["companionNotes"], SHIPPED_COMPANION_NOTES[0].1);
     }
 }

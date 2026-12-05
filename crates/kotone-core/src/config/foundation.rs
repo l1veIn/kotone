@@ -533,6 +533,10 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "browser.pendingUninstall",
         "浏览器没开时删掉的扩展，下次打开浏览器时卸掉（内部记录）",
     ),
+    (
+        "configVersion",
+        "配置是哪一版写的（ADR 072 升级用，0.2.0 起是 2）：Kotone 自己写，谁都不改",
+    ),
 ];
 
 /// 只有玩家自己能改的设置路径（ADR 059：权限表本身、插件的信任、外部 Agent 的完全信任，除了玩家谁都改不了）。伙伴、
@@ -1304,6 +1308,9 @@ mod tests {
     /// 第 4 步 9b（ADR 068 收尾，删推送）：旧的“自动卡片”总开关 `agent.autoCards.enabled` 只有推送的开关在读，跟着删了。
     const INTERNAL_REMOVED_AFTER_073: &[&str] =
         &["history", "postProcessing", "agent.autoCards.enabled"];
+    /// 迁进配置目录以后往那张表（`INTERNAL`）里加的：配置的版本 `configVersion`（ADR 072，第 4 步 10b）。比的时候先拿掉，
+    /// 快照不重新生成。
+    const INTERNAL_ADDED_AFTER_073: &[&str] = &["configVersion"];
 
     /// 第 4 步 9b（ADR 068 收尾：删推送这个概念，说明里的“推送”换成卡片 / 一行字 / 自带的自动化）改了名字的设置（路径，现在的，
     /// 以前的）：比的时候换回以前的，快照不重新生成。
@@ -1498,8 +1505,14 @@ mod tests {
         assert_eq!(filled.len(), 10, "{filled:?}");
         let dedicated: Vec<Value> = INTERNAL
             .iter()
+            .filter(|(path, _)| !INTERNAL_ADDED_AFTER_073.contains(path))
             .map(|(path, how)| serde_json::json!({"path": path, "how": how}))
             .collect();
+        assert_eq!(
+            INTERNAL.len() - dedicated.len(),
+            INTERNAL_ADDED_AFTER_073.len(),
+            "加的都在表里"
+        );
         let before_dedicated: Vec<Value> = before["dedicated"]
             .as_array()
             .unwrap()

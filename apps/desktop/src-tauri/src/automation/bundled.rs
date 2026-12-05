@@ -86,6 +86,7 @@ pub(crate) fn blocked_by(
 }
 
 /// 宿主里每个插件带的自动化（读得进来、触发对得上事件目录的；读不进来的那一条跳过、写日志）。不带自动化的插件不在里面。
+#[cfg(test)]
 pub fn bundles_in(
     host: &PluginHost,
     settings: &Settings,
@@ -100,11 +101,32 @@ pub fn bundles_in(
 }
 
 /// [`bundles_in`]，能不能跑照给的这张权限表（测试）。
+#[cfg(test)]
 pub(crate) fn bundles_with(
     host: &PluginHost,
     settings: &Settings,
     events: &EventCatalog,
     table: &kotone_core::permissions::Table,
+) -> Vec<PluginBundle> {
+    bundles_noted(
+        host,
+        settings,
+        events,
+        table,
+        &kotone_core::permissions::store::note_plugin,
+    )
+}
+
+/// 权限表“插件带的自动化”那一行记下名字、是不是 Kotone 自己带的、清单里声明的工具（`permissions::store::note_plugin` 那几个参数）。
+type NotePlugin<'a> = &'a dyn Fn(&str, &str, bool, Vec<String>);
+
+/// [`bundles_with`]，权限表那一行记在哪由 `note` 定（启动时、升级链测试里是这个 `KOTONE_HOME` 的表，[`refresh_keyed_at`]）。
+fn bundles_noted(
+    host: &PluginHost,
+    settings: &Settings,
+    events: &EventCatalog,
+    table: &kotone_core::permissions::Table,
+    note: NotePlugin<'_>,
 ) -> Vec<PluginBundle> {
     let mut out = Vec::new();
     for id in host.ids() {
@@ -113,7 +135,7 @@ pub(crate) fn bundles_with(
         };
         // 权限表“插件带的自动化”那一行记下名字、是不是 Kotone 自己带的、清单里声明的工具（ADR 067 第 3 期；玩家改的不动）。
         // 不带自动化的第三方插件也有一行（只有第一档：点了“好”它才能问玩家）
-        kotone_core::permissions::store::note_plugin(
+        note(
             &id,
             &manifest.name,
             host.transport(&id) == Some("in_process"),
@@ -273,7 +295,34 @@ pub(crate) fn refresh_in(
 pub(crate) type DefaultKey = (String, String, &'static str);
 
 /// [`refresh_in`]，另外交回这一次新建的实例里要绑默认键的（[`DefaultKey`]）：只认 Kotone 自己带的插件（进程内的）写的 `hotkey.default_key`（ADR 070 第 2 期：语音输入的“语音输入”新装绑 CapsLock；第三方插件写了也不绑）。
+/// 权限表是进程里那一份（`KOTONE_HOME`，[`refresh_keyed_at`]）。
+#[cfg(test)]
 pub(crate) fn refresh_keyed(
+    host: Option<&PluginHost>,
+    library: &kotone_script::library::AutomationLibrary,
+    settings: &dyn Fn() -> Settings,
+    events: &dyn Fn(&Settings) -> EventCatalog,
+    between: &dyn Fn(),
+) -> Result<(bool, Vec<DefaultKey>), String> {
+    refresh_keyed_at(
+        &kotone_core::settings::kotone_dir(),
+        &kotone_core::known_games::games_or_library(),
+        &|| kotone_core::permissions::store::table().into_table(),
+        host,
+        library,
+        settings,
+        events,
+        between,
+    )
+}
+
+/// [`refresh_keyed`]，权限表是 `home` 这个目录的（读 `table`、插件那一行记进 `home` 的表；`games` 是认得的游戏）：启动时、升级链测试
+/// 调的是同一份（`startup::upgrade::instances`）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn refresh_keyed_at(
+    home: &std::path::Path,
+    games: &[kotone_core::known_games::KnownGame],
+    table: &dyn Fn() -> kotone_core::permissions::Table,
     host: Option<&PluginHost>,
     library: &kotone_script::library::AutomationLibrary,
     settings: &dyn Fn() -> Settings,
@@ -283,8 +332,11 @@ pub(crate) fn refresh_keyed(
     let _only_one = refreshing().lock().unwrap_or_else(|p| p.into_inner());
     let settings = settings();
     let events = events(&settings);
+    let note = |id: &str, name: &str, builtin: bool, tools: Vec<String>| {
+        kotone_core::permissions::store::note_plugin_in(home, id, name, builtin, tools, games)
+    };
     let bundles = match host {
-        Some(host) => bundles_in(host, &settings, &events),
+        Some(host) => bundles_noted(host, &settings, &events, &table(), &note),
         // 宿主这会儿不在：宿主里那些插件照上一次交的留着（整份换掉会让它们的实例暂时从列表里消失）
         None => library.bundles(),
     };
@@ -316,35 +368,28 @@ pub(crate) fn refresh_keyed(
     Ok((changed, keys))
 }
 
-/// 要绑的默认键去掉 `skip` 里的实例（内置插件的钩子说不绑的，`plugins::host::builtin::after_instances`）。
+/// 要绑的默认键去掉 `skip` 里的实例（内置插件的钩子说不绑的，`plugins::host::builtin::after_instances_in`）。
 pub(crate) fn except(keys: Vec<DefaultKey>, skip: &[String]) -> Vec<DefaultKey> {
     keys.into_iter()
         .filter(|(id, _, _)| !skip.contains(id))
         .collect()
 }
 
-/// 给新建的实例绑默认键（[`refresh_keyed`]）：热键表里加一条 `{key, automation, press}`（照说明的 `press`）。已经有绑这条自动化的不加；和别的热键冲突时设置那一头拒（ADR 063 的热键表统一查），记一行日志、不绑。
+/// 给新建的实例绑默认键（[`refresh_keyed`]）：热键表里加一条 `{key, automation, press}`（照说明的 `press`，
+/// `startup::upgrade::default_key_binding`）。已经有绑这条自动化的不加；和别的热键冲突时设置那一头拒（ADR 063 的热键表统一查），
+/// 记一行日志、不绑。
 pub(crate) fn bind_default_keys(app: &AppHandle, keys: &[DefaultKey]) {
-    for (automation, key, press) in keys {
+    for key in keys {
         let settings = app
             .state::<crate::SharedState>()
             .settings
             .read()
             .unwrap()
             .clone();
-        let already = settings.hotkeys.bindings.iter().any(|b| {
-            b.0.get("automation").and_then(serde_json::Value::as_str) == Some(automation.as_str())
-        });
-        if already {
+        let Some(bindings) = crate::startup::upgrade::default_key_binding(&settings, key) else {
             continue;
-        }
-        let mut bindings = settings.hotkeys.bindings.clone();
-        bindings.push(kotone_core::hotkey_bindings::Binding(serde_json::json!({
-            "key": key,
-            "automation": automation,
-            "press": press,
-            "id": kotone_core::hotkey_custom::new_id(&settings.hotkeys),
-        })));
+        };
+        let (automation, key, _) = key;
         match crate::foundation::settings_cmd::update_settings_from_backend(
             app,
             serde_json::json!({"hotkeys": {"bindings": bindings}}),
@@ -357,28 +402,50 @@ pub(crate) fn bind_default_keys(app: &AppHandle, keys: &[DefaultKey]) {
     }
 }
 
-/// 重新交一遍（同步：读文件、查触发、存实例）。界面收到 `kotone://automations-updated` 刷新。
+/// 重新交一遍（同步：读文件、查触发、存实例，跑内置插件的钩子，绑默认键；`startup::upgrade::instances`，启动时 setup 里同步调一次，
+/// 之后插件状态变了在另一个线程里调，[`refresh_soon`]）。界面收到 `kotone://automations-updated` 刷新。
 pub fn refresh(app: &AppHandle) {
     let host = crate::plugins::host::host();
     let Ok(library) = super::library(app) else {
         return;
     };
-    let settings = || {
-        app.try_state::<crate::SharedState>()
-            .map(|state| state.settings.read().unwrap().clone())
-            .unwrap_or_default()
+    let Some(state) = app.try_state::<crate::SharedState>() else {
+        return;
     };
-    match refresh_keyed(
-        host,
-        &library,
-        &settings,
-        &crate::foundation::bus::event_catalog,
-        &|| {},
-    ) {
-        Ok((_, keys)) => {
-            // 内置插件在实例记好以后要做的（升级搬旧热键这类，插件块登记的钩子）：它们说不绑新装默认键的不绑
-            let no_default = crate::plugins::host::builtin::after_instances(app, &library);
-            bind_default_keys(app, &except(keys, &no_default))
+    let home = kotone_core::settings::kotone_dir();
+    let games = kotone_core::known_games::games_or_library();
+    let game_keys = crate::foundation::hotkey_table_cmd::game_chat_keys();
+    let table = || kotone_core::permissions::store::table().into_table();
+    let in_process = |plugin: &str| host.and_then(|h| h.transport(plugin)) == Some("in_process");
+    let context = crate::startup::upgrade::HookContext {
+        home: &home,
+        repo: &state.settings_repository,
+        library: &library,
+        table: &table,
+        game_keys: &game_keys,
+        games: &games,
+        in_process: &in_process,
+    };
+    let settings = || state.settings.read().unwrap().clone();
+    // 这一步崩了只记一笔（`startup::upgrade::guarded`），Kotone 照样起来
+    let done =
+        crate::startup::upgrade::guarded(&home, crate::startup::upgrade::STEP_INSTANCES, || {
+            crate::startup::upgrade::instances(
+                &context,
+                host,
+                &settings,
+                &crate::foundation::bus::event_catalog,
+            )
+        });
+    match done.unwrap_or_else(|| Err("这一步崩了（见 upgrade-notes.json）".into())) {
+        Ok(done) => {
+            for hook in &done.hooks {
+                if let Some(saved) = &hook.saved {
+                    let _ = app.emit("kotone://settings-changed", saved);
+                    crate::plugins::voice_input::register_again(app, &state, hook.plugin);
+                }
+            }
+            bind_default_keys(app, &done.default_keys)
         }
         Err(why) => kotone_core::log::log(&format!("插件带的自动化没存上：{why}")),
     }

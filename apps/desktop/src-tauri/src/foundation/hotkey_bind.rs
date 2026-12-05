@@ -159,85 +159,43 @@ pub(crate) fn program_kind(settings: &Settings, catalog: &Catalog, tool: &str) -
     }
 }
 
-/// 启动时（ADR 063 第 2 期，ADR 072 搬迁表的第一版）：热键只剩两种——以前的“调一个工具”“打开一个页面”热键各生成一条玩家写的
-/// 自动化、键指向它，“启动 / 停止本地语音识别”的热键丢掉。改写、先存自动化在外壳的自动化这一块（`crate::automation::hotkeys_to_automations`：
-/// 自动化库没收的那几条（过不了存的规矩）热键换回原来的、记一笔，下次启动再搬），这里再存热键表。给 ADR 072“0.2.0 变了什么”那一页记的
-/// 几笔写进日志和 `<KOTONE_HOME>/upgrade-notes.json`。没什么要改的什么都不做。
+/// 启动时（ADR 063 第 2 期，ADR 072 搬迁表的第一版，启动链第 7 步）：热键只剩两种——以前的“调一个工具”“打开一个页面”热键各生成一条
+/// 玩家写的自动化、键指向它，“启动 / 停止本地语音识别”的热键丢掉。改写、先存自动化、再存热键表都在 `startup::upgrade::hotkeys`
+/// （和升级链测试同一份；自动化库没收的那几条热键换回原来的、记一笔，下次启动再搬；热键表读完又被改过就当场再读再算）。给 ADR 072
+/// “0.2.0 变了什么”那一页记的几笔写进日志和 `<KOTONE_HOME>/upgrade-notes.json`。没什么要改的什么都不做。
 pub(crate) fn upgrade_on_start(app: &AppHandle) {
-    let settings = current(app);
-    let catalog = catalog(&settings);
-    let program = |tool: &str| program_kind(&settings, &catalog, tool);
-    let Some((bindings, notes)) =
-        crate::automation::hotkeys_to_automations(app, &settings.hotkeys, &program)
-    else {
+    let Ok(library) = crate::automation::library(app) else {
         return;
     };
-    let before = settings.hotkeys.clone();
-    let updated = app
-        .state::<crate::SharedState>()
-        .settings_repository
-        .update(|next| {
-            // 读的那一刻以后热键表又被改过：这次不搬，下次启动再看
-            if next.hotkeys != before {
-                return Err("热键表刚被改过".into());
-            }
-            next.hotkeys.bindings = bindings;
-            next.sync_hotkey_mirrors();
-            Ok(())
+    let state = app.state::<crate::SharedState>();
+    let home = kotone_core::settings::kotone_dir();
+    let done =
+        crate::startup::upgrade::guarded(&home, crate::startup::upgrade::STEP_HOTKEYS, || {
+            crate::startup::upgrade::hotkeys(&home, &state.settings_repository, &library)
         });
-    if let Err(error) = updated {
-        kotone_core::log::log(&format!("热键升级：热键表没存上，下次启动再搬：{error}"));
-        return;
-    }
-    for note in &notes {
-        kotone_core::log::log(&format!("热键升级（ADR 063）：{note}"));
-    }
-    remember_upgrade_notes(&notes);
+    // 这时窗口还没建（setup 里），不用通知界面；热键随后照存好的设置登记
+    let _ = done;
 }
 
-/// 给 ADR 072“0.2.0 变了什么”那一页记下来（`<KOTONE_HOME>/upgrade-notes.json`：`[{atMs, what}]`，接着往后加）。热键升级、以前
-/// 内置的自动化（`crate::automation::retire_builtins`，ADR 067 第 5 期）都记在这一个文件里。
-pub(crate) fn remember_upgrade_notes(notes: &[String]) {
-    if notes.is_empty() {
-        return;
-    }
-    let path = kotone_core::settings::kotone_dir().join("upgrade-notes.json");
-    let mut all: Vec<Value> = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let at = kotone_core::clock::now_ms();
-    all.extend(notes.iter().map(|what| json!({"atMs": at, "what": what})));
-    if let Err(error) = serde_json::to_vec_pretty(&all)
-        .map_err(|e| e.to_string())
-        .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
-    {
-        kotone_core::log::log(&format!("升级：没记下“变了什么”：{error}"));
-    }
-}
-
-/// [`remember_upgrade_notes`]，已经记过的同一句不再记（每次启动都会再试的那几笔，例如没搬成的原因）。
-pub(crate) fn remember_upgrade_notes_once(notes: &[String]) {
-    let path = kotone_core::settings::kotone_dir().join("upgrade-notes.json");
-    remember_upgrade_notes(&new_upgrade_notes(&path, notes));
-}
-
-/// `notes` 里 `path`（`upgrade-notes.json`）还没记过的几句（同一次里重复的也只留一句）。
+/// `notes` 里 `path`（`upgrade-notes.json`）还没记过的几句（同一次里重复的也只留一句；`kotone_core::upgrade::notes::unseen`）。
+#[cfg(test)]
 pub(crate) fn new_upgrade_notes(path: &std::path::Path, notes: &[String]) -> Vec<String> {
-    let known: Vec<Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default();
-    let mut fresh: Vec<String> = Vec::new();
-    for note in notes {
-        let seen = known
-            .iter()
-            .any(|n| n.get("what").and_then(Value::as_str) == Some(note.as_str()));
-        if !seen && !fresh.contains(note) {
-            fresh.push(note.clone());
-        }
-    }
-    fresh
+    let home = path.parent().unwrap_or(path);
+    let notes: Vec<kotone_core::upgrade::notes::Note> = notes
+        .iter()
+        .map(|n| kotone_core::upgrade::notes::Note {
+            at_ms: 0,
+            what: n.clone(),
+            kind: None,
+            step: None,
+            path: None,
+            error: None,
+        })
+        .collect();
+    kotone_core::upgrade::notes::unseen(home, &notes)
+        .into_iter()
+        .map(|n| n.what)
+        .collect()
 }
 
 fn current(app: &AppHandle) -> Settings {

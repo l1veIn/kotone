@@ -406,3 +406,34 @@ fn the_library_adopts_upgraded_automations_one_by_one() {
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].1.contains("最多保存"), "{:?}", skipped[0]);
 }
+
+/// 第 4 步 10b 审查：每一笔在写它的地方就带着哪一类，不再照说法猜。热键升级的几种：变成自动化的照搬；要先点“允许”的、留着但
+/// 热键上的确认去掉了的（“照旧能按；确认去掉了”：权限里设成每次问的要玩家去改一下才照旧，算变化）是变化；“启动 / 停止本地语音
+/// 识别”去掉了是恢复默认。
+#[test]
+fn hotkey_upgrade_notes_carry_their_kind() {
+    use kotone_core::upgrade::notes::Kind;
+    let old = table(json!([
+        {"key": "F1", "tool": "settings.update", "args": {"patch": {"language": "en"}}, "id": "t1"},
+        {"key": "F3", "tool": "game_chat.send", "args": {"text": "gg"}, "id": "t3", "confirmed": []},
+        {"key": "F9", "page": "ui://kotone/settings/permissions", "id": "p1"},
+        {"key": "F10", "command": "kotone.speech-toggle"}
+    ]));
+    let up = two_kinds_of_hotkeys(&old, &callable, &|_| false, 1).unwrap();
+    let kind_of = |part: &str| {
+        let found: Vec<_> = up.notes.iter().filter(|n| n.contains(part)).collect();
+        assert_eq!(found.len(), 1, "“{part}”：{:?}", up.notes);
+        found[0].kind
+    };
+    assert_eq!(
+        kind_of("照旧能按；以前在「设置 → 热键」的确认去掉了"),
+        Kind::Changed
+    );
+    assert_eq!(kind_of("要先在「自动化」页点“允许”"), Kind::Changed);
+    assert_eq!(
+        kind_of("（打开页面 ui://kotone/settings/permissions）变成了一条自动化"),
+        Kind::Carried
+    );
+    assert_eq!(kind_of("“启动 / 停止本地语音识别”的热键"), Kind::Reset);
+    assert_eq!(up.notes.len(), 5, "{:?}", up.notes);
+}

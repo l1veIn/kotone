@@ -161,6 +161,12 @@ impl TalkHost {
         }
     }
 
+    /// 照这份工具规矩（设置、权限表）跑（升级链测试：升级后的设置和权限表）。
+    pub(super) fn with_rules(mut self, rules: ToolRules) -> Self {
+        self.rules = rules;
+        self
+    }
+
     pub(super) fn run(
         self: &Arc<Self>,
         automation: &Automation,

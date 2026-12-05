@@ -32,7 +32,7 @@ mod program;
 
 pub use live::{LaunchesClosed, Programs};
 // 热键碰到自动化的那两处（地基只调这两个函数，不碰自动化的 crate）
-pub(crate) use hotkeys::{hotkeys_to_automations, saved_hotkey_state};
+pub(crate) use hotkeys::{hotkeys_to_automations_in, saved_hotkey_state};
 #[cfg(test)]
 pub(crate) use program::program_chat_for_test;
 
@@ -40,6 +40,7 @@ pub use on_event::start as start_triggers;
 pub use on_when::start as start_state_triggers;
 
 use kotone_core::input_lock::{InputLock, ProgramPresence};
+use kotone_core::upgrade::notes::Said;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -117,7 +118,7 @@ pub(crate) fn saved_get(id: &str) -> Option<Automation> {
 /// 热键表里有没有键指向这条自动化（升级时算“在用的”，[`retire_builtins`]）。三种写法都认：运行一条自动化（`automation: id`，
 /// ADR 063）；以前调工具的 `saved.<id>`；以前调 `automation.run` 带 `args.id`（这两种自定义热键的表单认不出来，热键原样留着，
 /// 按下照样跑这一条）。
-fn bound_to_a_hotkey(settings: &Settings, id: &str) -> bool {
+pub(crate) fn bound_to_a_hotkey(settings: &Settings, id: &str) -> bool {
     settings.hotkeys.bindings.iter().any(|binding| {
         let direct = binding
             .0
@@ -139,12 +140,21 @@ fn bound_to_a_hotkey(settings: &Settings, id: &str) -> bool {
     })
 }
 
-/// 启动时（ADR 067 第 5 期、ADR 072 搬迁表“本体自带的 9 条”那一行）：本体不再内置任何自动化，以前装进玩家库里的那几条处理一次
-/// ——改过参数、开着、绑了热键的变成玩家写的自动化，没碰过的去掉，现在由内置插件带的（英雄联盟的两条）把玩家的开关、改过的参数
-/// 带到插件实例上（规矩在 `kotone_script::upgrade::retire_builtin`）。只做一次（库里记着的 `builtin` 那一列处理完就清掉）；
-/// 记的几笔和热键升级一样写进日志和 `upgrade-notes.json`。存盘失败只记日志，下次启动再来。
-pub fn retire_builtins(app: &AppHandle) {
-    use kotone_script::upgrade::{retire_builtin, retire_notes, RetireContext};
+/// 启动时（ADR 067 第 5 期、ADR 072 搬迁表“本体自带的 9 条”那一行；ADR 069 第 4 期、071 第 3 期）：自动化库的升级（和升级链测试同一份，
+/// `startup::upgrade::automations`）。
+///
+/// - 本体不再内置任何自动化，以前装进玩家库里的那几条处理一次——改过参数、开着、绑了热键的变成玩家写的自动化，没碰过的去掉，现在由
+///   内置插件带的（英雄联盟的两条）把玩家的开关、改过的参数带到插件实例上（规矩在 `kotone_script::upgrade::retire_builtin`）。只做一次
+///   （库里记着的 `builtin` 那一列处理完就清掉）；存盘失败记一笔出错，下次启动再来。
+/// - 游戏中心删了，它发的 `game.*` 不会再发生。玩家写的自动化里拿它们当触发的，和游戏库的事件一一对应的（游戏开了、关了、切到前台、
+///   切到后台）照游戏库给的对照表改写（`kotone_plugin_game_library::upgrade::RENAMED_EVENTS`，本体不写插件的事件名），标“已按新名字
+///   改写”；没有对应的（阶段变了、一局开始 / 结束，ADR 069：游戏库不再合成阶段和局）**不改**，记一笔“这条触发不会再发生”（ADR 072 没写，
+///   按保守做，待玩家定）。第 4 步 6c（ADR 071 第 3 期）是另一次搬迁（[`upgrade_library`]）：同传删掉的“同传翻好一句”
+///   （`kotone_plugin_interpreter::upgrade::RETIRED_EVENTS`：和新的“听到一句”数据对不上）同样不改、记一笔，说现在用什么。每一次搬迁
+///   各做一次（跑过 069 那一次的库照样补 071 这一次）。
+///
+/// 记的几笔写进日志和 `upgrade-notes.json`。
+pub fn upgrade_on_start(app: &AppHandle) {
     let Ok(library) = library(app) else {
         return;
     };
@@ -154,62 +164,18 @@ pub fn retire_builtins(app: &AppHandle) {
         .read()
         .unwrap()
         .clone();
-    // 第 4 步 8d-2b：英雄联盟搬上了插件桥，这时插件桥的宿主还没起来——从内置插件表编进来的清单和文件读（和宿主交的同一份）
-    let bundles = bundled::builtin_bridge_bundles(&settings);
-    let on_a_hotkey = |id: &str| bound_to_a_hotkey(&settings, id);
-    let plugins: Vec<&str> = bundles.iter().map(|b| b.plugin.as_str()).collect();
-    let context = RetireContext {
-        bundles: &bundles,
-        plugins: &plugins,
-        on_a_hotkey: &on_a_hotkey,
-    };
-    match library.retire_builtins(&|id, before| retire_builtin(id, before, &context)) {
-        Ok(Some(done)) => {
-            let notes = retire_notes(&done, &bundles);
-            for note in &notes {
-                kotone_core::log::log(&format!("自动化升级（ADR 067）：{note}"));
-            }
-            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
-        }
-        Ok(None) => {}
-        Err(e) => kotone_core::log::log(&format!(
-            "自动化升级（ADR 067）：以前内置的自动化没处理完，下次启动再来：{e}"
-        )),
-    }
+    let home = kotone_core::settings::kotone_dir();
+    crate::startup::upgrade::guarded(&home, crate::startup::upgrade::STEP_AUTOMATIONS, || {
+        crate::startup::upgrade::automations(&home, &library, &settings)
+    });
 }
 
-/// 启动时（ADR 069 第 4 期、ADR 072）：游戏中心删了，它发的 `game.*` 不会再发生。玩家写的自动化里拿它们当触发的，和游戏库的事件
-/// 一一对应的（游戏开了、关了、切到前台、切到后台）照游戏库给的对照表改写（`kotone_plugin_game_library::upgrade::RENAMED_EVENTS`，
-/// 本体不写插件的事件名），标“已按新名字改写”；没有对应的（阶段变了、一局开始 / 结束，ADR 069：游戏库不再合成阶段和局）**不改**，
-/// 记一笔“这条触发不会再发生”（ADR 072 没写，按保守做，待玩家定）。第 4 步 6c（ADR 071 第 3 期）是另一次搬迁
-/// （[`upgrade_library`]）：同传删掉的“同传翻好一句”（`kotone_plugin_interpreter::upgrade::RETIRED_EVENTS`：和新的“听到一句”数据
-/// 对不上）同样不改、记一笔，说现在用什么。每一次搬迁各做一次（跑过 069 那一次的库照样补 071 这一次）；记的几笔写进日志和
-/// `upgrade-notes.json`。
-pub fn rename_retired_events(app: &AppHandle) {
-    let Ok(library) = library(app) else {
-        return;
-    };
-    let bindings = app
-        .state::<crate::SharedState>()
-        .settings
-        .read()
-        .unwrap()
-        .hotkeys
-        .bindings
-        .clone();
-    let notes = upgrade_library(&library, &bindings);
-    for note in &notes {
-        kotone_core::log::log(&format!("自动化升级（ADR 069 / 071 / 072）：{note}"));
-    }
-    crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
-}
-
-/// [`rename_retired_events`] 的两次搬迁（ADR 069 第 4 期、ADR 071 第 3 期，`kotone_core::upgrade::MIGRATION_*`）：各做一次，
+/// [`upgrade_on_start`] 的几次搬迁（ADR 069 第 4 期、ADR 071 第 3 期，`kotone_core::upgrade::MIGRATION_*`）：各做一次，
 /// 返回这一回要记的几笔（做过的不再记）。存盘失败的那一次只记日志，下次启动再来。
 pub(crate) fn upgrade_library(
     library: &AutomationLibrary,
     bindings: &[kotone_core::hotkey_bindings::Binding],
-) -> Vec<String> {
+) -> Vec<Said> {
     use kotone_core::upgrade::{
         removed_tool_hotkey_notes_in, MIGRATION_068_8B, MIGRATION_069_4, MIGRATION_071_3,
     };
@@ -328,36 +294,40 @@ fn lol_widened_note(name: &str, patterns: &[String]) -> String {
 fn migration_notes(
     done: &kotone_script::library::EventRenames,
     widened_note: &dyn Fn(&str, &[String]) -> String,
-) -> Vec<String> {
+) -> Vec<Said> {
     let mut notes = Vec::new();
     for (name, renamed) in &done.renamed {
         let pairs: Vec<String> = renamed
             .iter()
             .map(|(old, new)| format!("{old} → {new}"))
             .collect();
-        notes.push(format!(
+        // 变化：触发改了写法
+        notes.push(Said::changed(format!(
             "自动化「{name}」的触发已按新名字改写（游戏中心删了，游戏开了、关了这些事改由游戏库发）：{}",
             pairs.join("、")
-        ));
+        )));
     }
     notes.extend(gone_event_notes(&done.gone));
     for (name, patterns) in &done.widened {
-        notes.push(widened_note(name, patterns));
+        // 变化：跑得比以前多，要的话自己改
+        notes.push(Said::changed(widened_note(name, patterns)));
     }
     for (name, tools) in &done.tools_gone {
         let gone: Vec<String> = tools
             .iter()
             .filter_map(|t| kotone_core::upgrade::removed_tool_note(t))
             .collect();
-        notes.push(format!(
+        // 去掉了的：工具没了
+        notes.push(Said::reset(format!(
             "自动化「{name}」的程序里调的 {}，程序没改，跑到那一句会出错：去「自动化」页改",
             gone.join("；")
-        ));
+        )));
     }
     for name in &done.reads_elapsed {
-        notes.push(format!(
+        // 变化：数换了名字（旧名照旧带着）
+        notes.push(Said::changed(format!(
             "自动化「{name}」的程序读了 elapsedSeconds：游戏库的“游戏关了”里这个数现在叫 playedSeconds（elapsedSeconds 照旧带着、同一个数，以后可能去掉）；一局结束的那个不会再有。程序没改"
-        ));
+        )));
     }
     notes
 }
@@ -386,7 +356,7 @@ pub(crate) fn retired_events() -> impl Fn(&str) -> bool {
 }
 
 /// 触发里有不会再发生的事件的自动化各记一笔（[`rename_retired_events`]）：游戏中心的、同传的分开说为什么、现在用什么。
-pub(crate) fn gone_event_notes(gone: &[(String, Vec<String>)]) -> Vec<String> {
+pub(crate) fn gone_event_notes(gone: &[(String, Vec<String>)]) -> Vec<Said> {
     let mut notes = Vec::new();
     for (name, events) in gone {
         let (interpreter, game): (Vec<&str>, Vec<&str>) = events
@@ -394,16 +364,23 @@ pub(crate) fn gone_event_notes(gone: &[(String, Vec<String>)]) -> Vec<String> {
             .map(String::as_str)
             .partition(|e| kotone_plugin_interpreter::upgrade::RETIRED_EVENTS.contains(e));
         if !game.is_empty() {
-            notes.push(format!(
+            // 去掉了的：这件事不会再有
+            notes.push(Said::reset(format!(
                 "自动化「{name}」的触发里的 {} 不会再发生（游戏中心删了，游戏库不再报阶段和一局；各游戏插件有自己的事件），触发没改",
                 game.join("、")
-            ));
+            )));
         }
         if !interpreter.is_empty() {
-            notes.push(format!(
-                "自动化「{name}」的触发里的 {} 不会再发生（{}），触发没改",
-                interpreter.join("、"),
-                kotone_plugin_interpreter::upgrade::RETIRED_EVENT_NOTE
+            // 同传插件说的那一类（重做了、现在用什么）
+            notes.push(Said::new(
+                crate::startup::upgrade::kind_from_plugin(
+                    kotone_plugin_interpreter::upgrade::RETIRED_EVENT_KIND,
+                ),
+                format!(
+                    "自动化「{name}」的触发里的 {} 不会再发生（{}），触发没改",
+                    interpreter.join("、"),
+                    kotone_plugin_interpreter::upgrade::RETIRED_EVENT_NOTE
+                ),
             ));
         }
     }
@@ -1109,23 +1086,6 @@ fn window_target(
     let (target, window) = foreground()?;
     input_allowed(window.process_name.as_deref())?;
     Ok(Some(target))
-}
-
-/// 升级时由热键生成的玩家写的自动化收进自动化库（ADR 063 第 2 期，[`AutomationLibrary::adopt_upgraded`]）。返回收了几条。
-pub(crate) fn adopt_upgraded(
-    app: &AppHandle,
-    automations: Vec<Automation>,
-) -> Result<library::Adopted, String> {
-    let adopted = library(app)?.adopt_upgraded(automations)?;
-    if !adopted.0.is_empty() {
-        let _ = app.emit("kotone://automations-updated", ());
-    }
-    Ok(adopted)
-}
-
-/// 自动化库里有没有这个 id。
-pub(crate) fn saved_exists(app: &AppHandle, id: &str) -> bool {
-    library(app).is_ok_and(|library| library.get(id).is_some())
 }
 
 /// 运行一个已保存的自动化：校验入参 → 算延迟（声明了 `delay_seconds` 的晚这么多秒开始，和 `due_at_ms` 相加，

@@ -36,10 +36,9 @@ use kotone_plugin_lol::upgrade::{self, shout_notes};
 use kotone_plugin_lol::ID;
 use kotone_script::library::AutomationLibrary;
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
-pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
+pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
@@ -68,7 +67,10 @@ pub(crate) fn data_dir(home: &Path) -> PathBuf {
 
 /// 搬上插件桥的那一段升级（见模块说明，第 4 步 8d-2b）：设置改了没有、给玩家的“变了什么”（存过操作客户端的偏好时记一笔“照旧”，
 /// `kotone_plugin_lol::upgrade::CONTROL_KEPT_NOTE`；关过三选一的 8b-2 已经记过）。版本已经不是 0 的、没有英雄联盟那一项的不动设置。
-pub(crate) fn upgrade_to_bridge(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
+pub(crate) fn upgrade_to_bridge(
+    settings: &mut Settings,
+    home: &Path,
+) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     carry_data_once(home);
     let renamed = rename_chat_method(&mut settings.game_methods);
     let Some(entry) = settings.plugins.get_mut(ID) else {
@@ -79,7 +81,10 @@ pub(crate) fn upgrade_to_bridge(settings: &mut Settings, home: &Path) -> (bool, 
         &mut entry.settings_version,
         &mut entry.settings,
     ) {
-        Ok(plan) => (plan.changed || renamed, plan.notes),
+        Ok(plan) => (
+            plan.changed || renamed,
+            crate::startup::upgrade::from_plugin_all(plan.notes),
+        ),
         Err(error) => {
             kotone_core::log::log(&format!(
                 "升级（ADR 072）：英雄联盟的设置这次没迁成，下次启动再迁：{error}"
@@ -150,12 +155,14 @@ const RUN_AUTOMATION: &str = "automation.run";
 #[derive(Debug, Default)]
 pub(crate) struct MovedShouts {
     /// 给“0.2.0 变了什么”的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<kotone_plugin::upgrade_note::Said>,
     /// 存上了：存好的设置（界面、热键登记跟着它）。
     pub saved: Option<Settings>,
-    /// 搬过来的键：（实例 id，键）。
+    /// 搬过来的键：（实例 id，键）（测试看）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub moved: Vec<(String, String)>,
-    /// 这一次关掉的实例（以前 `lol.shout` 设成每次问 / 禁止的，四条都关）。
+    /// 这一次关掉的实例（以前 `lol.shout` 设成每次问 / 禁止的，四条都关；测试看）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub turned_off: Vec<String>,
 }
 
@@ -200,7 +207,10 @@ fn shouts_checked(settings: &Settings) -> bool {
 }
 
 /// 搬过来的键以前能按、现在按不了的两种（以前的预设走 `lol.shout`，不看这两样）：给“变了什么”各记一笔，写去哪改。
-fn moved_but_stopped(settings: &Settings, table: &kotone_core::permissions::Table) -> Vec<String> {
+fn moved_but_stopped(
+    settings: &Settings,
+    table: &kotone_core::permissions::Table,
+) -> Vec<kotone_plugin::upgrade_note::Said> {
     let mut notes = Vec::new();
     // 英雄联盟“允许自动化输入”关着：`chat()` 要往游戏里按键，按了会被拒（游戏 id 和插件 id 一样）
     if table
@@ -208,7 +218,10 @@ fn moved_but_stopped(settings: &Settings, table: &kotone_core::permissions::Tabl
         .get(ID)
         .is_some_and(|game| !game.automation_input)
     {
-        notes.push(shout_notes::NO_AUTOMATION_INPUT.to_string());
+        notes.push(kotone_plugin::upgrade_note::Said::new(
+            shout_notes::NO_AUTOMATION_INPUT_KIND,
+            shout_notes::NO_AUTOMATION_INPUT,
+        ));
     }
     // 她那一行里“运行自动化”设成每次问 / 禁止：绑在自动化上的键按不了
     let run = match settings.agent.permissions.rules.get(RUN_AUTOMATION) {
@@ -285,9 +298,14 @@ pub(crate) fn move_shout_hotkeys_in(
             return Err(error);
         }
         if check {
+            // 第一次建英雄联盟这一项（0.1.13 的配置里没有）时写上插件现在的设置版本：不然下次启动“搬上插件桥”那一步当它是旧插件表存的
+            // 第 0 版，再迁一次、补写版本（第 4 步 10b 修的，链测试锁着）
             next.plugins
                 .entry(ID.into())
-                .or_default()
+                .or_insert_with(|| kotone_core::settings::PluginConfig {
+                    settings_version: upgrade::SETTINGS_VERSION,
+                    ..Default::default()
+                })
                 .settings
                 .insert(SHOUTS_CHECKED.into(), json!(true));
         }
@@ -301,7 +319,7 @@ pub(crate) fn move_shout_hotkeys_in(
     };
     match saved {
         Ok(saved) => {
-            let mut notes: Vec<String> = moved
+            let mut notes: Vec<kotone_plugin::upgrade_note::Said> = moved
                 .iter()
                 .map(|(id, key)| shout_notes::moved(&name(id), key))
                 .collect();
@@ -352,29 +370,24 @@ pub(crate) fn move_shout_hotkeys_in(
 }
 
 /// 搬一键喊话的键（ADR 072 搬迁表“英雄联盟一键喊话的键”那一行，规矩在 [`move_shout_hotkeys_in`]）。插件块登记的“附带自动化
-/// 记成实例以后”的钩子（`plugins::host::builtin::after_instances`）：英雄联盟的四条没有新装默认键，返回空。记的几笔写进日志和
-/// `upgrade-notes.json`（同一句不重复记）。
-pub(crate) fn move_shout_hotkeys(app: &AppHandle, library: &AutomationLibrary) -> Vec<String> {
-    let Some(state) = app.try_state::<crate::SharedState>() else {
-        return Vec::new();
-    };
-    let moved = move_shout_hotkeys_in(
-        &state.settings_repository,
-        library,
-        &kotone_core::permissions::store::table(),
+/// 记成实例以后”的钩子（`plugins::host::builtin::after_instances_in`；启动时和升级链测试是同一份，权限表是 `context.table` 这一刻的）：
+/// 英雄联盟的四条没有新装默认键。记的几笔写进日志和 `upgrade-notes.json`（同一句不重复记）。
+pub(crate) fn move_shout_hotkeys(
+    context: &crate::startup::upgrade::HookContext<'_>,
+) -> crate::startup::upgrade::HookOutcome {
+    let moved = move_shout_hotkeys_in(context.repo, context.library, &(context.table)());
+    let notes = crate::startup::upgrade::from_plugin_all(moved.notes);
+    kotone_core::upgrade::notes::remember_once(
+        context.home,
+        crate::startup::upgrade::STEP_INSTANCES,
+        &notes,
     );
-    for note in &moved.notes {
-        kotone_core::log::log(&format!("升级（ADR 072）：{note}"));
+    crate::startup::upgrade::HookOutcome {
+        plugin: "英雄联盟一键喊话",
+        no_default: Vec::new(),
+        notes,
+        saved: moved.saved,
     }
-    crate::foundation::hotkey_bind::remember_upgrade_notes_once(&moved.notes);
-    if let Some(saved) = &moved.saved {
-        let _ = app.emit("kotone://settings-changed", saved);
-        crate::plugins::voice_input::register_again(app, &state, "英雄联盟一键喊话");
-        if !moved.moved.is_empty() || !moved.turned_off.is_empty() {
-            let _ = app.emit("kotone://automations-updated", ());
-        }
-    }
-    Vec::new()
 }
 
 #[cfg(test)]

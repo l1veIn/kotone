@@ -20,6 +20,7 @@
 
 use std::path::PathBuf;
 
+use kotone_plugin::upgrade_note::Said;
 use serde_json::{json, Map, Value};
 
 use crate::settings::{RECORDS_ALL, RECORDS_CAPPED, RECORDS_OFF};
@@ -35,7 +36,7 @@ pub struct Plan {
     /// 插件设置改了（旧键去掉、记录设置换了名字）：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
     /// 玩家在 0.1 设置里自定义过的识别记录目录（复制旧记录从这里复制；None = 默认的 `~/.kotone/history/`）。
     pub old_records: Option<PathBuf>,
 }
@@ -46,10 +47,9 @@ pub fn plan(stored: &mut Map<String, Value>) -> Plan {
     if let Some(old) = stored.remove(OLD_PROCESSING) {
         plan.changed = true;
         if !is_default_processing(&old) {
-            plan.notes.push(
-                "文字处理的设置恢复了默认（只开屏蔽词，用自带的词表）：0.2.0 的文字处理在「插件」→「语音输入」，固定是 屏蔽词 → 润色 → 翻译 三个开关，润色、翻译用她的模型（同一个 Key）；以前的多条流程、自己的词表、每一步选的连接要重新设"
-                    .into(),
-            );
+            plan.notes.push(Said::reset(
+                "文字处理的设置恢复了默认（只开屏蔽词，用自带的词表）：0.2.0 的文字处理在「插件」→「语音输入」，固定是 屏蔽词 → 润色 → 翻译 三个开关，润色、翻译用她的模型（同一个 Key）；以前的多条流程、自己的词表、每一步选的连接要重新设",
+            ));
         }
     }
     if let Some(old) = stored.remove(OLD_RECORDS) {
@@ -235,7 +235,7 @@ pub struct HotkeyPlan {
     /// 这一次不要给它绑新装默认键的自动化（实例全名 `voice-input.<id>`）：以前说话键没绑的，升级以后照旧没绑。
     pub no_default: Vec<String>,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
     /// 这一次还没有实例（插件带的自动化没读进来）、下次启动再搬的自动化 id。它们的旧条目、旧字段原样留着。
     pub later: Vec<&'static str>,
 }
@@ -280,16 +280,16 @@ fn looks_like_the_default(binding: &Value) -> bool {
 /// 全局的方式（rc 热键表那一条上没写 `mode` 时用）：`interactionMode`；没写（0.1.5 起缺这个键按对讲机）是按住说话；`null`
 /// 是 0.1 的自定义组合，照 `hotkey.mode` + `autoSend` 推（0.1 `InteractionPolicy::from_settings` 的旧路），对不上五种的换最近的
 /// 那种、记一笔。
-fn global_mode(stored: &Map<String, Value>) -> (&'static str, Option<String>) {
+fn global_mode(stored: &Map<String, Value>) -> (&'static str, Option<Said>) {
     match stored.get("interactionMode") {
         None => (DEFAULT_MODE, None),
         Some(Value::String(old)) => match mode_from_old(old) {
             Some(mode) => (mode, None),
             None => (
                 DEFAULT_MODE,
-                Some(format!(
+                Some(Said::reset(format!(
                     "以前的语音输入方式“{old}”认不出来，换成了“{DEFAULT_MODE}”"
-                )),
+                ))),
             ),
         },
         Some(_) => {
@@ -305,17 +305,15 @@ fn global_mode(stored: &Map<String, Value>) -> (&'static str, Option<String>) {
                 // 保守：留着发前确认（录音笔），不悄悄变成松开就发
                 (true, false) => (
                     "录音笔",
-                    Some(
-                        "以前语音输入是自定义的“按住说、松开先给你看一眼再发”：现在没有这一种，换成了“录音笔”（按一下开始、再按一下结束，先给你看一眼，点“发”才发）；想松开就发，把方式换成“按住说话”"
-                            .into(),
-                    ),
+                    Some(Said::changed(
+                        "以前语音输入是自定义的“按住说、松开先给你看一眼再发”：现在没有这一种，换成了“录音笔”（按一下开始、再按一下结束，先给你看一眼，点“发”才发）；想松开就发，把方式换成“按住说话”",
+                    )),
                 ),
                 (false, true) => (
                     "录音笔",
-                    Some(
-                        "以前语音输入是自定义的“按一下开始、再按一下直接发”：现在没有这一种，换成了“录音笔”（再按一下先给你看一眼，点“发”才发）；不想看，把方式换成“说一句就走”"
-                            .into(),
-                    ),
+                    Some(Said::changed(
+                        "以前语音输入是自定义的“按一下开始、再按一下直接发”：现在没有这一种，换成了“录音笔”（再按一下先给你看一眼，点“发”才发）；不想看，把方式换成“说一句就走”",
+                    )),
                 ),
             }
         }
@@ -464,11 +462,12 @@ pub fn hotkeys(
         if !mine.is_empty() {
             // 玩家在新版里已经给它绑了键：不覆盖
             if !olds.is_empty() {
-                plan.notes.push(format!(
+                // 变化：新版里绑的照留，以前的键没搬
+                plan.notes.push(Said::changed(format!(
                     "「{old_name}」以前的键 {} 没搬：你在新版里已经给「语音输入」插件带的自动化“{new_name}”绑了 {}",
                     old_keys.join("、"),
                     mine.join("、")
-                ));
+                )));
             }
             continue;
         }
@@ -477,9 +476,9 @@ pub fn hotkeys(
         if olds.is_empty() {
             if *target == TALK {
                 plan.no_default.push(format!("{}.{TALK}", crate::ID));
-                plan.notes.push(format!(
+                plan.notes.push(Said::carried(format!(
                     "以前没设说话键：「语音输入」插件带的自动化“{new_name}”照旧没绑键，要用的话在「设置 → 热键」或「自动化」页给它绑一个"
-                ));
+                )));
             }
             continue;
         }
@@ -509,24 +508,24 @@ pub fn hotkeys(
                 .iter()
                 .map(|o| format!("{}（{}）", o.key, o.mode.unwrap_or(global)))
                 .collect();
-            plan.notes.push(format!(
+            plan.notes.push(Said::carried(format!(
                 "说话键 {}照旧，现在是「语音输入」插件带的自动化“{new_name}”：方式在「自动化」页或「插件」→「语音输入」里改；不填 Key 也能用（只做屏蔽词）",
                 modes.join("、")
-            ));
+            )));
             if olds.iter().any(|o| o.mode.unwrap_or(global) == "一直听") {
-                plan.notes.push(
-                    "“一直听”（以前叫“独奏”）照旧是说一句发一句、再按一下键停；现在一直不开口也会自己停（和呼叫键的不说话超时一样长）"
-                        .into(),
-                );
+                // 变化：多了一直不开口自己停
+                plan.notes.push(Said::changed(
+                    "“一直听”（以前叫“独奏”）照旧是说一句发一句、再按一下键停；现在一直不开口也会自己停（和呼叫键的不说话超时一样长）",
+                ));
             }
             if let Some(note) = &global_note {
                 plan.notes.push(note.clone());
             }
             if !unknown_modes.is_empty() {
-                plan.notes.push(format!(
+                plan.notes.push(Said::reset(format!(
                     "说话键 {} 写的方式认不出来，照“{global}”",
                     unknown_modes.join("、")
-                ));
+                )));
             }
         } else {
             let mut note = format!(
@@ -538,7 +537,7 @@ pub fn hotkeys(
                     "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入」确认一次",
                 );
             }
-            plan.notes.push(note);
+            plan.notes.push(Said::carried(note));
         }
     }
     if !done.iter().any(|d| *d) {
@@ -589,7 +588,7 @@ pub fn hotkeys(
 }
 
 /// 以前的输入条设过不是缺省的样子（不显示 / 一直显示、卡片样式、换过位置）：输入条没了，记一笔。
-fn overlay_note(overlay: &Value) -> Option<String> {
+fn overlay_note(overlay: &Value) -> Option<Said> {
     let is = |field: &str, default: &str| {
         overlay
             .get(field)
@@ -599,10 +598,10 @@ fn overlay_note(overlay: &Value) -> Option<String> {
     if is("visibility", "on_demand") && is("style", "capsule") && is("position", "auto") {
         return None;
     }
-    Some(
-        "以前语音输入那条输入条的设置（显示方式、样子、位置）不再用：输入条没了，说话时的“在听 → 发出去了”显示在她的悬浮窗里"
-            .into(),
-    )
+    // 去掉了的
+    Some(Said::reset(
+        "以前语音输入那条输入条的设置（显示方式、样子、位置）不再用：输入条没了，说话时的“在听 → 发出去了”显示在她的悬浮窗里",
+    ))
 }
 
 // ---------------------------------------------------------------- 外壳搬的时候记的几笔（第 4 步 9e-2）
@@ -612,66 +611,83 @@ pub const STRIPPABLE: &[&str] = &["label", "id"];
 
 /// 外壳搬识别记录、搬键时给“0.2.0 变了什么”记的几笔（第 4 步 9e-2 从外壳挪进来，外壳只引用；原文和挪以前逐字节一样，外壳
 /// `plugins/voice_input.rs` 的测试用哈希锁住）。
+///
+/// 每一句在这里就说它算哪一类（[`Said`]，第 4 步 10b 审查）；[`CHANGED_ELSEWHERE`] 只是原因的半句。
 pub mod notes {
+    use kotone_plugin::upgrade_note::{Kind, Said};
     use serde_json::Value;
 
     /// 搬键存不上的原因之一：读完以后热键表或这个插件的设置被别处改过（几次都这样就写进 [`not_moved`]）。
     pub const CHANGED_ELSEWHERE: &str = "热键表或语音输入的设置刚被别处改过";
 
     /// 以前自己选的记录文件夹（`old`）里的 `count` 条记录复制了一份到插件的数据目录。
-    pub fn records_copied(count: usize, old: &str) -> String {
-        format!(
+    /// 照搬。
+    pub fn records_copied(count: usize, old: &str) -> Said {
+        Said::carried(format!(
             "识别记录不再放在自己选的文件夹里：以前的 {count} 条记录（连录音）复制了一份到 Kotone 的数据目录（原来的 {old} 没动，不要了可以自己删）"
-        )
+        ))
     }
 
     /// 以前的记录（`old`）这次没复制成（`error`），下次启动再试。
-    pub fn records_not_copied(old: &str, error: &str) -> String {
-        format!(
+    /// 出错。
+    pub fn records_not_copied(old: &str, error: &str) -> Said {
+        Said::error(format!(
             "以前的识别记录（{old}）这次没复制成：{error}。下次打开 Kotone 会再试，原来的记录没动"
-        )
+        ))
     }
 
     /// 搬过来键的附带自动化替玩家确认过了。
+    /// [`KEYS_CONFIRMED`] 算哪一类：照搬。
+    pub const KEYS_CONFIRMED_KIND: Kind = Kind::Carried;
     pub const KEYS_CONFIRMED: &str = "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入」确认过了（新装的第一次用前要确认一次）";
 
     /// 搬过来键的附带自动化没确认成（`why`），玩家第一次按以前要自己确认。
-    pub fn keys_need_confirming(why: &str) -> String {
-        format!(
+    /// 变化（要玩家确认一次才照旧）。
+    pub fn keys_need_confirming(why: &str) -> Said {
+        Said::changed(format!(
             "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入」确认一次（{why}）"
-        )
+        ))
     }
 
     /// 旧键 `key` 上带过来的字段 `field`（[`super::STRIPPABLE`] 之一）不合现在的规矩、去掉了；`old` 是原来的值。
-    pub fn field_dropped(key: &str, field: &str, old: &Value) -> String {
-        format!(
+    /// 去掉了的（恢复默认那一类）。
+    pub fn field_dropped(key: &str, field: &str, old: &Value) -> Said {
+        Said::reset(format!(
             "以前的键 {key} 上的{}（{old}）不合现在的规矩，没带过来",
             if field == "label" { "名字" } else { "编号" }
-        )
+        ))
     }
 
     /// 玩家在新版里把“语音输入”的方式改成了 `now`，没换回以前的 `old`。
-    pub fn mode_kept(now: &str, old: &str) -> String {
-        format!("你在新版里把“语音输入”的方式改成了“{now}”，没换回以前的“{old}”")
+    /// 变化（新版里选的照留，以前的没换回来）。
+    pub fn mode_kept(now: &str, old: &str) -> Said {
+        Said::changed(format!(
+            "你在新版里把“语音输入”的方式改成了“{now}”，没换回以前的“{old}”"
+        ))
     }
 
     /// 以前的方式 `mode` 没写进“语音输入”（`why`）。
-    pub fn mode_not_written(mode: &str, why: &str) -> String {
-        format!("以前的语音输入方式“{mode}”没写进“语音输入”（{why}）：去「自动化」页自己选一下")
+    /// 出错。
+    pub fn mode_not_written(mode: &str, why: &str) -> Said {
+        Said::error(format!(
+            "以前的语音输入方式“{mode}”没写进“语音输入”（{why}）：去「自动化」页自己选一下"
+        ))
     }
 
     /// 自带的自动化 `name` 的键 `key` 和别的键冲突（`why`），没绑上。
-    pub fn key_refused(name: &str, key: &str, why: &str) -> String {
-        format!(
+    /// 出错。
+    pub fn key_refused(name: &str, key: &str, why: &str) -> Said {
+        Said::error(format!(
             "「语音输入」插件带的自动化“{name}”的键 {key} 没绑上：{why}。去「设置 → 热键」给它换一个键"
-        )
+        ))
     }
 
     /// 这次没搬成（`why`），下次启动再搬。
-    pub fn not_moved(why: &str) -> String {
-        format!(
+    /// 出错。
+    pub fn not_moved(why: &str) -> Said {
+        Said::error(format!(
             "以前语音输入的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入」先用新装的 CapsLock"
-        )
+        ))
     }
 }
 

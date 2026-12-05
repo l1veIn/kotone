@@ -6,6 +6,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+/// 读旧配置时的迁移挪到了 `upgrade.rs`（ADR 072）：别处按原来的名字引用的这几个从这里照旧拿得到。
+pub use crate::upgrade::old_config::{
+    migrate_plugins_json, park_retired_game_voice_json, park_retired_voice_input_json,
+    RETIRED_GAME_VOICE, RETIRED_VOICE_INPUT_AT_TOP, RETIRED_VOICE_INPUT_IN_PLUGIN,
+};
+
 /// 热键后端选择（docs/development.md §3.6）。
 /// Windows 上 RegisterHotKey 在部分游戏前台不投递事件且不支持鼠标侧键，
 /// LL 键鼠钩子（WH_KEYBOARD_LL + WH_MOUSE_LL）是主路径。
@@ -25,6 +31,14 @@ pub enum HotkeyBackend {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    /// 配置是哪一版写的（ADR 072）：[`crate::upgrade::CONFIG_VERSION`]（2）= 0.2.0 起。文件里没有这一项的是 0.2 以前的配置，读进来是
+    /// 0：第一次启动先备份、再升级，跑完写 2（[`crate::upgrade::to_0_2`]）。是 0 时不写进文件（升级以前哪里存了一次，照样认得出是
+    /// 以前的配置）。程序自己写，玩家、她、外部 Agent 都不改（配置目录里是内部项）。
+    #[serde(
+        default = "crate::upgrade::current_config_version",
+        skip_serializing_if = "crate::upgrade::is_before_0_2"
+    )]
+    pub config_version: u32,
     /// 热键后端：auto（默认）/ llhook / register
     #[serde(default)]
     pub hotkey_backend: HotkeyBackend,
@@ -119,7 +133,7 @@ pub struct Settings {
     #[serde(default)]
     pub browser: BrowserConfig,
     /// 插件（ADR 038）：每个插件一份设置，按插件 id（`plugins.lol.sources.client`）。新字段，旧版本会忽略。
-    /// 旧的 `lol.enabled`（ADR 035）读进来时搬到 `plugins.lol.sources.client`（[`migrate_plugins_json`]）。
+    /// 旧的 `lol.enabled`（ADR 035）读进来时搬到 `plugins.lol.sources.client`（[`crate::upgrade::old_config::migrate_plugins_json`]）。
     #[serde(default)]
     pub plugins: std::collections::BTreeMap<String, PluginConfig>,
     /// 热键表（ADR 040 D8）：`hotkeys.bindings`，每条 键 + 命令，或者玩家自己加的（叫她带一句话、运行一条自动化，ADR 063
@@ -520,6 +534,7 @@ impl Default for Settings {
     /// 默认值对齐 docs/development.md §5.4 示例
     fn default() -> Self {
         Self {
+            config_version: crate::upgrade::CONFIG_VERSION,
             hotkey_backend: HotkeyBackend::Auto,
             audio_device_id: "default".into(),
             lower_speaker_volume_while_listening: false,
@@ -627,7 +642,7 @@ impl Settings {
     }
 }
 
-fn merge_json_objects(base: &mut serde_json::Value, extra: &serde_json::Value) {
+pub(crate) fn merge_json_objects(base: &mut serde_json::Value, extra: &serde_json::Value) {
     match (base.as_object_mut(), extra.as_object()) {
         (Some(dst), Some(src)) => {
             for (k, v) in src {
@@ -799,7 +814,10 @@ impl SettingsRepository {
     }
 
     pub fn snapshot(&self) -> Settings {
-        self.current.read().unwrap().clone()
+        self.current
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// 仅修改配置的常用事务。
@@ -827,8 +845,13 @@ impl SettingsRepository {
         A: FnOnce(&Settings, &Settings) -> Result<T, String>,
         R: FnOnce(&Settings, &Settings) -> Result<(), String>,
     {
-        let _transaction = self.transaction.lock().unwrap();
-        let old = self.current.read().unwrap().clone();
+        // 锁中毒（上一次事务里 `mutate` / `apply` 崩了）照样往下用：事务出错只回到改之前，不能让以后每次存设置都崩（第 4 步
+        // 10b 审查：升级的几步崩了被 `startup::upgrade::guarded` 接住以后还要存设置）
+        let _transaction = self
+            .transaction
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let old = self.snapshot();
         let mut next = old.clone();
         mutate(&mut next)?;
         // 热键：改了旧字段（旧写法）就改表，最后把旧字段照表写回（ADR 040 D8）
@@ -851,7 +874,10 @@ impl SettingsRepository {
             }
         };
 
-        *self.current.write().unwrap() = next.clone();
+        *self
+            .current
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next.clone();
         // 她的权限存在这里（「设置 → 权限」页改的就是它）：写回权限表文件里的副本（ADR 059，`permissions::store`）
         if old.agent.permissions != next.agent.permissions && self.path == config_path() {
             crate::permissions::store::sync_companion(&next.agent.permissions);
@@ -864,6 +890,28 @@ impl SettingsRepository {
 /// 已存在时按默认值合并缺失字段（老版本配置向前兼容）。
 pub fn load() -> Settings {
     load_with_diagnostic().settings
+}
+
+/// 启动前提权判断要的两项（ADR 044 D1）：（`runAsAdminOnStart`，`adminPromptRevision`）。**只读配置原文、不写盘**：提权判断在
+/// 升级前的备份（ADR 072）之前，而 [`load`] 读配置这一步会写盘（读不懂的改名 `.corrupt` 再写一份默认配置、旧的“当前游戏配置”
+/// 记进 `last-game.json`），备份就收不到原样的数据了（第 4 步 10b 审查）。没有文件、JSON 读不懂、这一项没写或类型不对的照默认
+/// （和 `load` 读不懂时照默认一样）；这两项没有旧写法要迁。
+pub fn peek_elevation(path: &Path) -> (bool, u32) {
+    let defaults = Settings::default();
+    let raw: serde_json::Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let run_as_admin = raw
+        .get("runAsAdminOnStart")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(defaults.run_as_admin_on_start);
+    let revision = raw
+        .get("adminPromptRevision")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(defaults.admin_prompt_revision);
+    (run_as_admin, revision)
 }
 
 /// 桌面端启动使用：除配置外返回可直接展示给用户的恢复诊断。
@@ -929,15 +977,8 @@ fn remember_old_active_game(path: &Path, user: &serde_json::Value) {
 fn settings_from_file_json(mut user: serde_json::Value) -> Result<Settings, String> {
     // 以默认值为底、用户配置覆盖，实现缺失字段合并
     let mut merged = serde_json::to_value(Settings::default()).unwrap_or_default();
-    park_retired_voice_input_json(&mut user);
-    migrate_legacy_upgrade_json(&mut user);
-    migrate_call_hotkey_json(&mut user);
-    migrate_call_idle_json(&mut user);
-    migrate_call_mode_json(&mut user);
-    migrate_plugins_json(&mut user);
-    crate::hotkey_bindings::migrate_hotkeys_json(&mut user);
-    // 输出设置从 `assistant.*` 挪到 `output.*`（ADR 061 第 5 期）：旧位置的值迁过来
-    crate::upgrade::move_output_settings(&mut user);
+    // 读旧写新的迁移（ADR 072：都在 `upgrade.rs` 一个入口，为什么读配置时还要跑见那里）
+    crate::upgrade::read_file_json(&mut user);
     // 说话队列的参数（ADR 073）手改出了范围：夹回去（不然之后每次存设置都过不了校验）
     let clamped = crate::output::settings::clamp_speech_json(&mut user);
     if !clamped.is_empty() {
@@ -950,362 +991,12 @@ fn settings_from_file_json(mut user: serde_json::Value) -> Result<Settings, Stri
     let mut settings: Settings =
         serde_json::from_value(merged).map_err(|error| format!("配置项不合法: {error}"))?;
     settings.assistant.normalize_voices();
-    migrate_legacy_engine_ids(&mut settings);
-    // 改了名的工具（ADR 058 第 2 期，ADR 072 的对照表）：玩家给旧名字设的权限规则跟到新名字上
-    crate::upgrade::settings(&mut settings);
+    // 旧的引擎 id、改了名的工具（ADR 058 第 2 期，ADR 072 的对照表）……（`upgrade.rs` 一个入口）
+    crate::upgrade::read_settings(&mut settings);
     // 快捷指令搬进热键表（ADR 040 第 3 期）：表里没有这个 id 的加进去，有的以表为准；再照表写回旧字段
     settings.adopt_quick_messages_on_load();
     settings.sync_hotkey_mirrors();
     Ok(settings)
-}
-
-/// 0.1.x 从未写过 Agent、工具服务或呼叫键迁移标记。已试用过 0.2 的配置保留现状。
-///
-/// 提醒助手退掉以后（ADR 052），她的连接和呼叫键只在 `assistant.connectionId` / `assistant.hotkey`。
-/// 旧配置里的 `ui.legacyUpgrade`（“只用语音输入”的老用户模式，ADR 056 第 3 期删掉）程序不再用，
-/// 只在这里当一次性的迁移线索读，不再写回（`UiConfig` 没有这个字段，保存时就没了）：
-/// - `optedIn`（启用了她）：两个字段换成 `companionBindings` 里她自己的；
-/// - 0.1.x（没有这个字段）、`pending` / `dismissed`（还没启用她）：两个字段原来是旧提醒助手的连接和键，清空，
-///   旧连接不会变成她的模型（连接本身还在「API 连接」里）；以前启用过又选回只用语音输入的，
-///   `companionBindings` 一样去掉。
-///
-/// `companionBindings` 读完就去掉。0.1.x 升级怎么搬由 ADR 072 定（`upgrade.rs` 替掉这些迁移函数）。
-fn migrate_legacy_upgrade_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let has_agent_settings = object.contains_key("agent")
-        || object.contains_key("toolService")
-        || object
-            .get("assistant")
-            .and_then(|assistant| assistant.get("callHotkeyDefaulted"))
-            .is_some();
-    let legacy = object
-        .get_mut("ui")
-        .and_then(|ui| ui.as_object_mut())
-        .and_then(|ui| ui.remove("legacyUpgrade"));
-    let opted_in = match legacy.as_ref().and_then(|value| value.as_str()) {
-        None if !has_agent_settings => false,
-        Some("pending" | "dismissed") => false,
-        Some("optedIn") => true,
-        _ => return,
-    };
-    let Some(assistant) = object
-        .entry("assistant")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        return;
-    };
-    let bindings = assistant.remove("companionBindings");
-    let hers = |field: &str| {
-        bindings
-            .as_ref()
-            .and_then(|bindings| bindings.get(field))
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
-    // 还没启用她的一律清空
-    let (hotkey, connection_id) = if opted_in {
-        (hers("hotkey"), hers("connectionId"))
-    } else {
-        (String::new(), String::new())
-    };
-    assistant.insert("hotkey".into(), hotkey.into());
-    assistant.insert("connectionId".into(), connection_id.into());
-}
-
-/// 默认呼叫键从 ` 改成 Ctrl+`（[`crate::assistant::CALL_HOTKEY_REVISION`]）：更早的配置里还是旧默认的
-/// 呼叫键跟着改，并记上版本，之后玩家自己设回 ` 不会再被改。在 [`migrate_legacy_upgrade_json`] 之后跑：
-/// 0.1.x 升级用户的呼叫键那时已经搬到 `assistant.hotkey`（还没启用她的是空的）。
-fn migrate_call_hotkey_json(user: &mut serde_json::Value) {
-    use crate::assistant::{CALL_HOTKEY_REVISION, DEFAULT_CALL_HOTKEY, OLD_DEFAULT_CALL_HOTKEY};
-    let Some(assistant) = user
-        .get_mut("assistant")
-        .and_then(|assistant| assistant.as_object_mut())
-    else {
-        return;
-    };
-    let revision = assistant
-        .get("callHotkeyRevision")
-        .and_then(|value| value.as_u64())
-        .unwrap_or(0);
-    if revision >= u64::from(CALL_HOTKEY_REVISION) {
-        return;
-    }
-    if let Some(value) = assistant
-        .get_mut("hotkey")
-        .filter(|value| value.as_str() == Some(OLD_DEFAULT_CALL_HOTKEY))
-    {
-        *value = DEFAULT_CALL_HOTKEY.into();
-    }
-    assistant.insert("callHotkeyRevision".into(), CALL_HOTKEY_REVISION.into());
-}
-
-/// 通话（ADR 033）取代“回答完接着听”：以前把接着听关掉（`followUpSeconds: 0`）的玩家不想她一直听，
-/// 新字段缺省成“不通话”；其余用缺省 30 秒。已经有 `callIdleSeconds` 的不动。
-fn migrate_call_idle_json(user: &mut serde_json::Value) {
-    let Some(assistant) = user
-        .get_mut("assistant")
-        .and_then(|assistant| assistant.as_object_mut())
-    else {
-        return;
-    };
-    if assistant.contains_key("callIdleSeconds") {
-        return;
-    }
-    if assistant.get("followUpSeconds").and_then(|v| v.as_u64()) == Some(0) {
-        assistant.insert("callIdleSeconds".into(), 0.into());
-    }
-}
-
-/// 呼叫以后怎么听的缺省改成了自动（ADR 054），只给新装：配置文件里没有 `assistant.callMode` 的老用户照旧是说一句就走，
-/// 读取时写明（旧版本认识这个值）。玩家选过的不动。
-fn migrate_call_mode_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let Some(assistant) = object
-        .entry("assistant")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        return;
-    };
-    assistant
-        .entry("callMode")
-        .or_insert_with(|| "one-shot".into());
-}
-
-/// 插件重构（ADR 038）：旧的 `lol.enabled`（ADR 035，英雄联盟对局数据）搬到 `plugins.lol.sources.client`
-/// （英雄联盟插件的“读客户端数据”开关）。已经有新字段的按新字段；旧段落读完就丢掉，下次保存不再写
-/// （旧版本读不到 `lol` 时按默认“开”，这是装回旧版的代价）。
-pub fn migrate_plugins_json(user: &mut serde_json::Value) {
-    park_retired_game_voice_json(user);
-    migrate_music_json(user);
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let Some(old) = object.remove("lol") else {
-        return;
-    };
-    let Some(enabled) = old.get("enabled").and_then(|v| v.as_bool()) else {
-        return;
-    };
-    let plugins = object
-        .entry("plugins")
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(lol) = plugins
-        .as_object_mut()
-        .map(|p| p.entry("lol").or_insert_with(|| serde_json::json!({})))
-        .and_then(|lol| lol.as_object_mut())
-    else {
-        return;
-    };
-    let Some(sources) = lol
-        .entry("sources")
-        .or_insert_with(|| serde_json::json!({}))
-        .as_object_mut()
-    else {
-        return;
-    };
-    sources.entry("client").or_insert(enabled.into());
-}
-
-/// 放歌（`music` 段：音质、音量，ADR 034）搬进放歌插件（ADR 038 第 4 步）：→ `plugins.music.settings`；
-/// 左侧栏里的音乐页（`music`）成了插件页（`plugin:music`）。新字段已经有了的不覆盖。
-fn migrate_music_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    if let Some(serde_json::Value::Object(old)) = object.remove("music") {
-        if !old.is_empty() {
-            let plugins = object
-                .entry("plugins")
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(settings) = plugins
-                .as_object_mut()
-                .map(|p| p.entry("music").or_insert_with(|| serde_json::json!({})))
-                .and_then(|p| p.as_object_mut())
-                .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
-                .and_then(|s| s.as_object_mut())
-            {
-                for (key, value) in old {
-                    settings.entry(key).or_insert(value);
-                }
-            }
-        }
-    }
-    let sidebar = object
-        .get_mut("ui")
-        .and_then(|ui| ui.get_mut("sidebar"))
-        .and_then(|s| s.as_object_mut());
-    if let Some(sidebar) = sidebar {
-        for key in ["order", "hidden"] {
-            if let Some(serde_json::Value::Array(ids)) = sidebar.get_mut(key) {
-                for id in ids.iter_mut() {
-                    if id.as_str() == Some("music") {
-                        *id = serde_json::Value::String("plugin:music".into());
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// 0.2 以前的游戏语音（`voiceChat` 段，ADR 020）：读配置时原样挪进 `plugins.game-voice.settings.voiceChat`（名字不变、程序不读，
-/// 只带着走；已经有了的以那里为准）。换成游戏语音插件的开关和设置（`enabled` → 插件开关，`includeMic` / `micDeviceId` /
-/// `micGain` → 插件设置，记下的原来的默认麦克风 → 插件数据目录）在插件里做（`kotone_plugin_game_voice::upgrade`，外壳启动时调，
-/// 第 4 步 3b；以前这里的 `migrate_voice_chat_json` 挪过去了，本体不认插件的设置）。
-pub fn park_retired_game_voice_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let Some(old) = object.remove(RETIRED_GAME_VOICE) else {
-        return;
-    };
-    let plugins = object
-        .entry("plugins")
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(settings) = plugins
-        .as_object_mut()
-        .map(|p| {
-            p.entry(GAME_VOICE_PLUGIN)
-                .or_insert_with(|| serde_json::json!({}))
-        })
-        .and_then(|p| p.as_object_mut())
-        .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
-        .and_then(|s| s.as_object_mut())
-    else {
-        return;
-    };
-    settings
-        .entry(RETIRED_GAME_VOICE.to_string())
-        .or_insert(old);
-}
-
-/// 0.1.x 游戏语音存在顶层的那一段（[`park_retired_game_voice_json`]）。
-pub const RETIRED_GAME_VOICE: &str = "voiceChat";
-const GAME_VOICE_PLUGIN: &str = "game-voice";
-
-const VOICE_INPUT_PLUGIN: &str = "voice-input";
-
-/// 语音输入删掉以后（ADR 056 第 2 期）程序不再读、但 0.2.0 升级要搬的旧字段（ADR 072 搬迁表“说话键（含方式）和
-/// 频道切换、重发、文字处理的键”那一行，和悬浮窗）。读配置时从顶层原样挪进 `plugins.voice-input.settings`，名字不变，
-/// 只带着走、程序不读；插件设置照原样存，所以每次保存照样写回。ADR 072 从那里搬。
-///
-/// 这几项 rc.17 自己就存在 `plugins.voice-input.settings` 下面，顶层的只会是 0.1.x 写的：那里已经有了，以那里为准。
-///
-/// 文字处理（`postProcessing`）和识别记录（`history`）的设置 ADR 070 第 1 期搬进了语音输入插件（`plugins/voice-input`），本体
-/// 不再读：以前它们读的时候搬回顶层、存的时候寄存回去；现在和这几项一样只带着走，语音输入插件升级时换成它自己的设置字段、
-/// 去掉这两个旧键（`kotone_plugin_voice_input::upgrade`，外壳启动时调）。
-pub const RETIRED_VOICE_INPUT_IN_PLUGIN: &[&str] = &[
-    "overlay",
-    "channelCycleHotkey",
-    "resendLastHotkey",
-    "togglePostProcessingHotkey",
-    "cyclePostProcessingHotkey",
-    "postProcessing",
-    "history",
-];
-/// 这三项（说话键和它的方式、交互方式、旧的自动发送）rc.17 一直写在顶层：顶层有就以顶层为准（装回 rc.17 改过的也算数）。
-pub const RETIRED_VOICE_INPUT_AT_TOP: &[&str] = &["hotkey", "interactionMode", "autoSend"];
-
-/// 读：把 [`RETIRED_VOICE_INPUT_IN_PLUGIN`]、[`RETIRED_VOICE_INPUT_AT_TOP`] 从顶层挪进 `plugins.voice-input.settings`。
-pub fn park_retired_voice_input_json(user: &mut serde_json::Value) {
-    let Some(object) = user.as_object_mut() else {
-        return;
-    };
-    let moved: Vec<(&str, serde_json::Value, bool)> = RETIRED_VOICE_INPUT_IN_PLUGIN
-        .iter()
-        .map(|key| (*key, false))
-        .chain(RETIRED_VOICE_INPUT_AT_TOP.iter().map(|key| (*key, true)))
-        .filter_map(|(key, top_wins)| object.remove(key).map(|v| (key, v, top_wins)))
-        .collect();
-    if moved.is_empty() {
-        return;
-    }
-    let plugins = object
-        .entry("plugins")
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(settings) = plugins
-        .as_object_mut()
-        .map(|p| {
-            p.entry(VOICE_INPUT_PLUGIN)
-                .or_insert_with(|| serde_json::json!({}))
-        })
-        .and_then(|p| p.as_object_mut())
-        .map(|p| p.entry("settings").or_insert_with(|| serde_json::json!({})))
-        .and_then(|s| s.as_object_mut())
-    else {
-        return;
-    };
-    for (key, value, top_wins) in moved {
-        if top_wins {
-            settings.insert(key.to_string(), value);
-        } else {
-            settings.entry(key.to_string()).or_insert(value);
-        }
-    }
-}
-
-/// 旧家族引擎 id / `online-asr` 伞：加载时改写成现在的引擎 id，并把旧键选项抄到新键。
-fn migrate_legacy_engine_ids(s: &mut Settings) {
-    let from = s.stt_engine.clone();
-    let to = match from.as_str() {
-        "sherpa-onnx-x-asr-zh-en" => "sherpa-streaming",
-        "sherpa-onnx-sensevoice" | "sherpa-onnx-funasr-nano" => "sherpa-offline",
-        "online-asr" => {
-            let hinted = s
-                .engine_options
-                .get("online-asr")
-                .and_then(|v| v.get("model"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if s.active_model_id == "volcano-asr" || hinted == "volcano-asr" {
-                "volcano-asr"
-            } else if s.active_model_id == "iflytek-asr" || hinted == "iflytek-asr" {
-                "iflytek-asr"
-            } else {
-                "volcano-asr"
-            }
-        }
-        _ => return,
-    };
-    copy_engine_options_key(&mut s.engine_options, &from, to);
-    if s.active_model_id.trim().is_empty() {
-        if let Some(model) = s
-            .engine_options
-            .get(&from)
-            .and_then(|v| v.get("model"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-        {
-            s.active_model_id = model.to_string();
-        }
-    }
-    s.stt_engine = to.to_string();
-}
-
-fn copy_engine_options_key(opts: &mut serde_json::Value, from: &str, to: &str) {
-    let Some(src) = opts.get(from).cloned() else {
-        return;
-    };
-    if from == to {
-        return;
-    }
-    if !opts.is_object() {
-        *opts = serde_json::json!({});
-    }
-    let Some(base) = opts.as_object_mut() else {
-        return;
-    };
-    let dest = base
-        .entry(to.to_string())
-        .or_insert_with(|| serde_json::json!({}));
-    merge_json_objects(dest, &src);
 }
 
 fn recover_invalid_config(path: &Path, reason: String) -> SettingsLoadResult {
@@ -1559,6 +1250,74 @@ mod tests {
             Some("farmsim"),
             "记过了不盖"
         );
+    }
+
+    /// 事务里崩了一次（锁中毒）：以后照样能读、能存（第 4 步 10b 审查）。
+    #[test]
+    fn a_panic_inside_a_settings_transaction_does_not_break_later_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let current = Arc::new(RwLock::new(Settings::default()));
+        let repo = SettingsRepository::new_at(current.clone(), path.clone());
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = repo.update(|_| panic!("升级的一步崩了"));
+        }));
+        assert!(crashed.is_err());
+        // 读设置的锁也中毒一次（写的时候崩了）
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = current.write().unwrap();
+            panic!("写的时候崩了");
+        }));
+        assert!(poisoned.is_err() && current.is_poisoned());
+        let saved = repo
+            .update(|next| {
+                next.language = "en".into();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(saved.language, "en");
+        assert_eq!(repo.snapshot().language, "en");
+        assert_eq!(load_from(&path).language, "en");
+    }
+
+    #[test]
+    fn peeking_at_elevation_reads_the_two_fields_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let listing = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .collect();
+            names.sort();
+            names
+        };
+        // 没有配置：照默认，不写出默认配置
+        assert_eq!(peek_elevation(&path), (true, 0));
+        assert!(listing(dir.path()).is_empty());
+        // rc.17 的配置带着旧的“当前游戏配置”：读到两项，不记 last-game.json，原文不动
+        let old =
+            r#"{"runAsAdminOnStart": false, "adminPromptRevision": 2, "activeProfileId": "lol"}"#;
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(peek_elevation(&path), (false, 2));
+        assert_eq!(listing(dir.path()), ["config.json"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        // 合法 JSON 但配置项不合法（load 会改名 .corrupt、写默认配置）：照读两项，不改名、不写
+        let bad = r#"{"runAsAdminOnStart": true, "adminPromptRevision": 1, "automationStopHotkey": 5, "activeProfileId": "lol"}"#;
+        std::fs::write(&path, bad).unwrap();
+        assert_eq!(peek_elevation(&path), (true, 1));
+        assert_eq!(listing(dir.path()), ["config.json"]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
+        // 对照：同一份交给 load 会写盘
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("config.json"), bad).unwrap();
+        let _ = load_from(&other.path().join("config.json"));
+        assert_ne!(listing(other.path()), ["config.json"], "load 会写盘");
+        // 读不懂的 JSON：照默认，不动
+        std::fs::write(&path, "{坏的").unwrap();
+        assert_eq!(peek_elevation(&path), (true, 0));
+        assert_eq!(listing(dir.path()), ["config.json"]);
     }
 
     #[test]
@@ -3056,11 +2815,18 @@ mod tests {
         let written = read_raw(&path);
         let mut keys: Vec<&String> = written.as_object().unwrap().keys().collect();
         keys.sort();
+        // 新装直接是 0.2 起的配置（ADR 072，第 4 步 10b：`configVersion` 一直写）
         assert_eq!(
             keys,
-            ["assistant", "automationStopHotkey", "hotkeys"],
+            [
+                "assistant",
+                "automationStopHotkey",
+                "configVersion",
+                "hotkeys"
+            ],
             "{written}"
         );
+        assert_eq!(written["configVersion"], crate::upgrade::CONFIG_VERSION);
         let again = load_from(&path);
         assert_eq!(
             serde_json::to_value(&again).unwrap(),

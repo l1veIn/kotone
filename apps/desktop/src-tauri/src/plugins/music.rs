@@ -23,13 +23,16 @@ pub(crate) fn data_dir(home: &Path) -> PathBuf {
 }
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
-pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
+pub(crate) fn upgrade(
+    settings: &mut Settings,
+    home: &Path,
+) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     carry_expiry(home);
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    let mut notes = plan.notes;
+    let mut notes = crate::startup::upgrade::from_plugin_all(plan.notes);
     let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
     notes.extend(pushes.notes);
     let changed = plan.changed || pushes.changed;
@@ -100,7 +103,10 @@ mod tests {
         let mut off = settings_with(json!({"settingsVersion": 1, "pushes": {"login": false}}));
         assert_eq!(
             upgrade(&mut off, home.path()),
-            (true, vec![PUSH_OFF_NOTE.to_string()])
+            (
+                true,
+                vec![kotone_core::upgrade::notes::Said::reset(PUSH_OFF_NOTE)]
+            )
         );
         assert!(off.plugins[ID].pushes.is_empty());
         let mut on = settings_with(json!({"settingsVersion": 1, "pushes": {"login": true}}));

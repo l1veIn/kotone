@@ -4,9 +4,9 @@
 //! - 只搬一次（搬完在工作区的 `memory/` 下记一个标记，里面是搬过的游戏 id）；
 //! - 一份数据（审查）：游戏配置 ADR 069 第 4 期删了，说明只在她的游戏记忆里（角色页「记忆」改）；
 //! - 不覆盖：记忆里原来有的一条不动，说明放在它们前面；已经有同样一条的不再加；加了超过游戏记忆的上限就不搬、说一声；
-//! - 只搬玩家写的：和以前自带的说明一样的不搬（以前自带的说明 ADR 069 第 4 期原样挪进了那个游戏的插件给她的文字——老清单
-//!   `[agent]` 的 `rule`——照那里认；那个插件重做时进了插件的技能，ADR 068 收尾连 `[agent]` 一起删了，0.2 的插件都没有这一句，
-//!   [`upgrade`] 不再给）；
+//! - 只搬玩家写的：和以前 Kotone 自带的说明一样的不搬、不记（rc.17 启动时把自带的游戏配置连同自带的说明写到了磁盘上：英雄联盟
+//!   那一句。原文由带这个游戏的内置插件的 crate 从 git 历史里取，`plugins::host::builtin::shipped_companion_notes`；第 4 步 10b 修的——
+//!   以前照插件老清单 `[agent]` 的 `rule` 认，ADR 068 收尾那一节删了以后认不出来，自带的说明被当成玩家写的搬进了她的记忆）；
 //! - 记几笔给“0.2.0 变了什么”那一页。
 //!
 //! 旧的游戏配置目录（`~/.kotone/profiles/`）不删：没搬过的下次启动照样能搬。
@@ -31,22 +31,13 @@ struct OldProfile {
     companion_notes: String,
 }
 
-/// 工作区（`<KOTONE_HOME>/agent/workspace`）。
-fn workspace_dir() -> std::path::PathBuf {
-    kotone_core::settings::kotone_dir()
-        .join("agent")
-        .join("workspace")
-}
-
-/// 启动时搬一次（`<KOTONE_HOME>/profiles` → `<KOTONE_HOME>/agent/workspace`）。
+/// 启动时搬一次（`<KOTONE_HOME>/profiles` → `<KOTONE_HOME>/agent/workspace`；和升级链测试同一份，`startup::upgrade::companion_notes`）。
+/// 崩了只记一笔（`startup::upgrade::guarded`）。
 pub(crate) fn upgrade() {
     let home = kotone_core::settings::kotone_dir();
-    // 以前自带的说明：没有了（见模块说明；以前按插件清单里的 `games` 找这个游戏的插件、给它清单 `[agent]` 的 `rule`）
-    let notes = import_old_notes(&home.join("profiles"), &workspace_dir(), |_| None);
-    for note in &notes {
-        kotone_core::log::log(&format!("升级（ADR 072）：{note}"));
-    }
-    crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
+    crate::startup::upgrade::guarded(&home, crate::startup::upgrade::STEP_COMPANION_NOTES, || {
+        crate::startup::upgrade::companion_notes(&home)
+    });
 }
 
 /// 搬过的游戏（这个工作区的标记；测试看搬了哪些）。
@@ -63,7 +54,7 @@ pub(crate) fn import_old_notes(
     profiles: &Path,
     workspace: &Path,
     builtin: impl Fn(&str) -> Option<String>,
-) -> Vec<String> {
+) -> Vec<kotone_core::upgrade::notes::Said> {
     let marker = workspace.join("memory").join(MARKER);
     if marker.exists() {
         return Vec::new();
@@ -111,10 +102,10 @@ pub(crate) fn import_old_notes(
             old.display_name.trim().to_string()
         };
         if !valid_game_id(&old.id) {
-            out.push(format!(
+            out.push(kotone_core::upgrade::notes::Said::error(format!(
                 "「{name}」的陪玩说明没搬进她的游戏记忆：游戏 id「{}」不能当记忆的文件名",
                 old.id
-            ));
+            )));
             continue;
         }
         let file = format!("games/{}", old.id);
@@ -128,19 +119,21 @@ pub(crate) fn import_old_notes(
         }
         let text = prepend(&current, &old.id, &note);
         if text.chars().count() > GAME_LIMIT {
-            out.push(format!(
+            out.push(kotone_core::upgrade::notes::Said::error(format!(
                 "「{name}」的陪玩说明没搬进她的游戏记忆：加上去超过 {GAME_LIMIT} 字（原来的记忆没动）"
-            ));
+            )));
             continue;
         }
         match ws.write_file(&file, &text) {
             Ok(()) => {
                 moved.insert(old.id.clone());
-                out.push(format!(
+                out.push(kotone_core::upgrade::notes::Said::carried(format!(
                     "「{name}」的陪玩说明搬进了她的游戏记忆（放在最前面一条）"
-                ));
+                )));
             }
-            Err(error) => out.push(format!("「{name}」的陪玩说明没搬进她的游戏记忆：{error}")),
+            Err(error) => out.push(kotone_core::upgrade::notes::Said::error(format!(
+                "「{name}」的陪玩说明没搬进她的游戏记忆：{error}"
+            ))),
         }
     }
     let marked = serde_json::to_string(&moved).unwrap_or_else(|_| "[]".into());

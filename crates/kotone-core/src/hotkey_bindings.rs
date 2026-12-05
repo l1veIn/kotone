@@ -288,7 +288,7 @@ pub fn migrate_hotkeys_json(user: &mut Value) {
     for legacy in LEGACY {
         let found = match legacy.command {
             // 0.1.x 还没启用她的，呼叫键已经清空；启用过她的，呼叫键已经搬到了 `assistant.hotkey`
-            // （`settings::migrate_legacy_upgrade_json` 先跑）
+            // （`upgrade::old_config::migrate_legacy_upgrade_json` 先跑）
             CMD_CALL => text("/assistant/hotkey"),
             CMD_STOP => text("/automationStopHotkey"),
             _ => None,

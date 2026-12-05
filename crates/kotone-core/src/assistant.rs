@@ -48,7 +48,7 @@ pub enum AssistantRoute {
 #[serde(default, rename_all = "camelCase")]
 pub struct AssistantConfig {
     /// 呼叫她的键（热键表 `kotone.call` 的镜像）。0.1.x 时是提醒助手的键；提醒助手退掉以后（ADR 052）
-    /// 读取时换成她的呼叫键或清空（`settings::migrate_legacy_upgrade_json`）。
+    /// 读取时换成她的呼叫键或清空（`upgrade::old_config::migrate_legacy_upgrade_json`）。
     pub hotkey: String,
     /// 旧试用版用过的呼叫键迁移标记，读取时用于识别已有 0.2 配置。
     pub call_hotkey_defaulted: bool,
@@ -77,7 +77,7 @@ pub struct AssistantConfig {
     pub wake: WakeConfig,
     /// 她问了一句（这次最后一句以问号结尾）时，答完再听几秒（ADR 029 §五“接着听”，ADR 033 2026-11-26
     /// 修订：只在说一句就走 / 录音笔里、只在问句之后）。0 = 问了也不再听。读入时 0 也迁移成“不通话”
-    /// （ADR 033 一期，见 `settings::migrate_call_idle_json`）。
+    /// （ADR 033 一期，见 `upgrade::old_config::migrate_call_idle_json`）。
     pub follow_up_seconds: u32,
     /// 通话（ADR 033）：选了“通话”时呼叫 = 接通，一直在听；这么多秒没人说话就挂断
     /// （她在说、在想、在做、在等确认时不计时）。0 = 不通话（旧配置的“一问一答”，读成说一句就走，
@@ -86,7 +86,7 @@ pub struct AssistantConfig {
     /// 通话里做回声消除（ADR 033 第三节）：开着音箱也能直接开口打断她。新字段，缺省开。
     pub echo_cancellation: bool,
     /// 呼叫（呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令）以后怎么听（ADR 033 2026-11-26 修订、ADR 054）。
-    /// 新装 = 自动；旧配置没有这一项 = 说一句就走（读取时写明，`settings::migrate_call_mode_json`）。
+    /// 新装 = 自动；旧配置没有这一项 = 说一句就走（读取时写明，`upgrade::old_config::migrate_call_mode_json`）。
     /// 热键表里呼叫键那一条写了 `mode` 时，那个键照它（[`crate::hotkey_options`]）。
     pub call_mode: CallMode,
 }
@@ -355,7 +355,7 @@ impl Default for AssistantConfig {
             follow_up_seconds: DEFAULT_FOLLOW_UP_SECONDS,
             call_idle_seconds: DEFAULT_CALL_IDLE_SECONDS,
             echo_cancellation: true,
-            // 新装是自动（ADR 054）；旧配置没有这一项时读取前写明说一句就走（`settings::migrate_call_mode_json`）
+            // 新装是自动（ADR 054）；旧配置没有这一项时读取前写明说一句就走（`upgrade::old_config::migrate_call_mode_json`）
             call_mode: CallMode::Auto,
         }
     }

@@ -35,10 +35,19 @@ pub(crate) fn game_chat_keys() -> Vec<GameChatKeys> {
     let methods = crate::foundation::output::methods::current();
     let games = kotone_core::known_games::games_or_library();
     let first = kotone_core::known_games::current();
+    game_chat_keys_from(methods.all(), &games, first.as_deref())
+}
+
+/// [`game_chat_keys`]，照给的方法、认得的游戏、现在在玩的游戏（升级链测试：游戏库数据退路的方法、游戏库里的游戏）。
+pub(crate) fn game_chat_keys_from(
+    methods: &[kotone_core::output::method::Method],
+    games: &[kotone_core::known_games::KnownGame],
+    first: Option<&str>,
+) -> Vec<GameChatKeys> {
     GameChatKeys::from_methods(
-        methods.all(),
+        methods,
         |id| games.iter().find(|g| g.id == id).map(|g| g.name.clone()),
-        first.as_deref(),
+        first,
     )
 }
 

@@ -126,6 +126,9 @@ pub fn run() {
             tray::setup_tray(app.handle())?;
             app.manage(startup_options.clone());
 
+            // 升级（ADR 072）：0.2 以前的配置（没写 `configVersion`）先把 KOTONE_HOME 备份到 `backup-before-0.2/`（模型、缓存除外，
+            // 只备份一次）——在读配置以前（读配置这一步就会写盘），`startup::upgrade::backup`
+            let backup = startup::upgrade::backup(&kotone_core::settings::kotone_dir());
             // 首次运行：默认配置（~/.kotone/）
             let loaded_settings = settings::load_with_diagnostic();
             let settings_load_warning = loaded_settings.warning;
@@ -135,31 +138,15 @@ pub fn run() {
             kotone_core::model_secrets::install(Arc::new(kotone_ai::secrets::KeyringSecretStore));
             // 她的设置说明 `plugins.*` 里“现有插件”那一段照内置插件的清单生成（第 4 步 9e-2，地基不认插件）
             plugins::host::builtin::guide_her_settings();
-            // 启动时的设置升级只存一次（`upgrade_on_start` 先读配置文件原文：对局复盘的旧开关 `agent.matchRecap`，ADR 069
-            // 第 3 期删掉，复盘成了游戏库自带的自动化，开关就是那一条的开关——读进来时已经丢掉、照默认（开），玩家关过的给
-            // “变了什么”记一笔，ADR 072；旧的“自动卡片”总开关 `agent.autoCards.enabled` 同样，ADR 068 收尾；前面哪样迁移先存了盘，
-            // 原文里就看不到它们了）
-            let upgraded = kotone_core::upgrade::upgrade_on_start(
-                &settings::config_path(),
+            // 升级（ADR 072 启动链第 1 步，`startup::upgrade::config`）：跑设置的迁移、写上 `configVersion: 2`，只存一次（先读配置
+            // 文件原文：对局复盘的旧开关 `agent.matchRecap`、旧的“自动卡片”总开关读进来时已经丢掉，玩家关过的给“变了什么”记一笔）；
+            // 上面的备份记一笔。出错只记一笔，照样起来
+            startup::upgrade::config(
+                &kotone_core::settings::kotone_dir(),
                 &mut settings,
-                |settings| {
-                    upgrade_settings(
-                        settings,
-                        &kotone_core::settings::kotone_dir(),
-                        &kotone_ai::secrets::KeyringSecretStore,
-                    )
-                },
+                backup,
+                &kotone_ai::secrets::KeyringSecretStore,
             );
-            match upgraded {
-                Ok(notes) if !notes.is_empty() => {
-                    for note in &notes {
-                        log::log(&format!("升级（ADR 072）：{note}"));
-                    }
-                    foundation::hotkey_bind::remember_upgrade_notes(&notes);
-                }
-                Ok(_) => {}
-                Err(_) => log::log("启动时迁移设置以后没能存盘，下次启动再试"),
-            }
             process_log::set_recording_enabled(settings.diagnostics.recording);
             let mut app_started =
                 process_log::ProcessEvent::new(process_log::app_session_id(), "app_started");
@@ -184,8 +171,9 @@ pub fn run() {
             plugins::host::install_hotwords();
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
             // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
-            kotone_core::permissions::store::current(
-                &settings.agent.permissions,
+            startup::upgrade::permissions(
+                &kotone_core::settings::kotone_dir(),
+                &settings,
                 &kotone_core::known_games::games_or_library(),
             );
 
@@ -328,10 +316,10 @@ pub fn run() {
             app.manage(foundation::ocr_engines::OcrEngines::new(app.handle()));
             app.manage(foundation::output::game_chat_read::ChatTracking::default());
             app.manage(automation::AutomationManager::open());
-            // 本体不再内置任何自动化（ADR 067 第 5 期）：以前装进玩家库里的那几条处理一次（升级，只做一次）
-            automation::retire_builtins(app.handle());
-            // 游戏中心的 `game.*` 不会再发生（ADR 069 第 4 期）：玩家写的自动化的触发照游戏库的对照表改写一次（升级，只做一次）
-            automation::rename_retired_events(app.handle());
+            // 自动化库的升级（ADR 072 启动链第 5 步，`startup::upgrade::automations`，各只做一次）：本体不再内置任何自动化（ADR 067
+            // 第 5 期），以前装进玩家库里的那几条处理一次；游戏中心的 `game.*` 不会再发生（ADR 069 第 4 期），玩家写的自动化的触发照
+            // 游戏库的对照表改写
+            automation::upgrade_on_start(app.handle());
             automation::start_schedules(app.handle());
             // 内置琴音 Agent：对话存储与运行状态（ADR 014 / 015）
             app.manage(companion::agent::AgentRuntime::open());
@@ -348,9 +336,13 @@ pub fn run() {
             plugins::plugins::init();
             // 插件桥的新宿主（ADR 065 第 2 期）：现在里面还没有插件，内置插件第 4 步迁过来
             plugins::host::init(app.handle());
+            // 插件带的自动化（ADR 067 第 2 期）：装着的插件的 automations/*.luau 记成实例、内置插件的钩子（语音输入搬键、英雄联盟搬喊话键）、
+            // 新实例绑默认键（ADR 072 启动链第 6 步）。**在这里同步跑完再跑第 7 步**（第 4 步 10b：以前放在另一个线程，和第 7 步谁先谁后
+            // 看线程）；之后插件起来、状态变了在另一个线程里再交
+            automation::bundled::refresh(app.handle());
             // “听”和插件的现状一变就写进状态表的 kotone 命名空间（ADR 075 第 3 期）：插件宿主起来以后先写一次
             foundation::catalog::start_live(app.handle());
-            // 热键只剩两种（ADR 063 第 2 期）：以前的“调一个工具”“打开一个页面”热键变成自动化，在登记热键以前
+            // 热键只剩两种（ADR 063 第 2 期，启动链第 7 步）：以前的“调一个工具”“打开一个页面”热键变成自动化，在登记热键以前
             foundation::hotkey_bind::upgrade_on_start(app.handle());
             // 琴音原来的名字和头像记进她的角色卡（只做一次）。
             companion::roles::migrate(app.handle());

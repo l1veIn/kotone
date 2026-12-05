@@ -12,6 +12,7 @@
 //! - 别的键去掉；Kotone 自己记的（`trusted` 这类保留名）不动。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
 
+use kotone_plugin::upgrade_note::{Kind, Said};
 use serde_json::{json, Map, Value};
 
 /// 清单 `[settings] version`（和 plugin.toml 一样，测试锁住）。
@@ -27,6 +28,8 @@ pub const GSI_FILE: &str = "gsi.json";
 const RESERVED: &[&str] = &["trusted"];
 
 /// 关过“写入游戏的配置文件”时记的一笔。
+/// [`WRITE_CFG_OFF_NOTE`] 算哪一类：照搬（玩家关过的照旧关着；第 4 步 10b 审查纠正，以前照说法猜成了“恢复默认”）。
+pub const WRITE_CFG_OFF_KIND: Kind = Kind::Carried;
 pub const WRITE_CFG_OFF_NOTE: &str = "CS2 插件“写入游戏的配置文件”照旧关着（你以前关过）：Kotone 不往 CS2 的 cfg 目录写文件，收不到数据。要打开在「插件」→「CS2」→「设置」，也能在配置里搜 plugin.cs2";
 
 /// 以前的五个推送（老清单 `[[pushes]]` 的 id，`plugins.cs2.pushes.*`）→ 玩家关过时“变了什么”里记的一笔。推送删了，成了自带的自动化
@@ -64,7 +67,7 @@ pub struct Plan {
     /// 存下的设置或版本改了：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
     /// 以前设置里的端口和令牌（写法对的才有）：外壳写进插件数据目录的 [`GSI_FILE`]（[`gsi_file`]）。
     pub gsi: Option<Value>,
 }
@@ -81,7 +84,8 @@ pub fn plan(version: &mut u32, stored: &mut Map<String, Value>) -> Plan {
     stored.retain(|key, _| RESERVED.contains(&key.as_str()));
     if write_off {
         stored.insert(WRITE_CFG.into(), Value::Bool(false));
-        plan.notes.push(WRITE_CFG_OFF_NOTE.into());
+        plan.notes
+            .push(Said::new(WRITE_CFG_OFF_KIND, WRITE_CFG_OFF_NOTE));
     }
     // 没存过任何设置（只有开关、推送开关）也写上版本：以后照清单迁
     *version = SETTINGS_VERSION;

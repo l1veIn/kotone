@@ -20,10 +20,7 @@ use kotone_plugin_game_library::library::Library;
 
 /// 游戏库的数据目录：宿主给插件分配的 `<KOTONE_HOME>/plugins/<id>/data`（`PluginHost::plugin_dir` 同一个规矩，测试锁着）。
 pub(crate) fn data_dir() -> PathBuf {
-    kotone_core::settings::kotone_dir()
-        .join("plugins")
-        .join(kotone_plugin_game_library::ID)
-        .join("data")
+    crate::startup::upgrade::game_library_dir(&kotone_core::settings::kotone_dir())
 }
 
 /// 声明了游戏信号（清单 `[[events]] signal`）的内置插件：地基从它们的状态表命名空间读认得的游戏。
@@ -46,34 +43,14 @@ pub(crate) fn init() {
             .map(game_signal_plugins)
             .unwrap_or_default()
     });
-    let library = Library::open(data_dir());
-    let profiles = kotone_core::settings::kotone_dir().join("profiles");
-    match library.import_old_profiles(&profiles) {
-        Ok(Some(notes)) => {
-            for note in &notes {
-                kotone_core::log::log(&format!("游戏库升级（ADR 069 / 072）：{note}"));
-            }
-            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
-        }
-        Ok(None) => {}
-        // 没搬完的下次启动再搬（旧的游戏配置目录不删）
-        Err(error) => kotone_core::log::log(&format!(
-            "游戏库升级（ADR 069 / 072）：旧的游戏配置没搬完，下次启动再来：{error}"
-        )),
-    }
-    // 聊天键、频道、控制台、等待、粘贴、热词、聊天区（ADR 069 第 2 期下半，搬迁表那一行；和上面分开记，只搬一次）
-    match library.import_old_chat(&profiles) {
-        Ok(Some(notes)) => {
-            for note in &notes {
-                kotone_core::log::log(&format!("游戏库升级（ADR 069 / 072）：{note}"));
-            }
-            crate::foundation::hotkey_bind::remember_upgrade_notes(&notes);
-        }
-        Ok(None) => {}
-        Err(error) => kotone_core::log::log(&format!(
-            "游戏库升级（ADR 069 / 072）：旧的聊天键、热词没搬完，下次启动再来：{error}"
-        )),
-    }
+    // 升级（ADR 069 / 072）：搬自己加的游戏、改过的几项，再搬聊天键、频道、热词（各只搬一次；和升级链测试同一份）
+    // 这一步崩了只记一笔（`startup::upgrade::guarded`），退路照样登记上
+    let home = kotone_core::settings::kotone_dir();
+    let library =
+        crate::startup::upgrade::guarded(&home, crate::startup::upgrade::STEP_GAME_LIBRARY, || {
+            crate::startup::upgrade::game_library(&home).0
+        })
+        .unwrap_or_else(|| Library::open(data_dir()));
     // 游戏库关着时的数据退路（待玩家定）
     let _ = OPENED.set(data_dir());
     kotone_core::known_games::install_fallback(Arc::new(DataFallback(library)));

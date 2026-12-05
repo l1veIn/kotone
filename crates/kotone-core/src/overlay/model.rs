@@ -11,7 +11,7 @@
 //!   `gameAvoidZones.<游戏配置 id>`。默认都没有（玩家看到的和以前一样）；空的不写进 `config.json`。界面待玩家定，现在只有
 //!   数据和判断（ADR 073 配置目录做好以后登记成 `kotone.overlay.avoid_zones`；游戏插件在清单里声明默认避让区，ADR 065 / 068）。
 //!   不放在顶层 `overlay`：那是 0.1.x 语音输入条的旧设置，读配置时会被挪进 `plugins.voice-input.settings`
-//!   （`settings::park_retired_voice_input_json`）。
+//!   （`upgrade::old_config::park_retired_voice_input_json`）。
 //! - **写坏了怎么办**：读配置时宽容——坏的那一块（形状不对、超出 0–1、id 重复、超过块数）丢掉、记日志，别的设置照常读，
 //!   不会因为手改错一块避让区让整份配置恢复默认；存设置时严格——这次改到了 `output.overlay` 才查（[`check_patch`]），
 //!   写坏的不收、说哪里坏。

@@ -11,6 +11,7 @@
 //! - 别的键（以前版本写的、程序不读的）去掉；Kotone 自己记的（`trusted` 这类保留名）不动。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
 
+use kotone_plugin::upgrade_note::Said;
 use serde_json::{Map, Value};
 
 use crate::app::{MusicSettings, DEFAULT_VOLUME, QUALITIES};
@@ -54,7 +55,7 @@ pub struct Plan {
     /// 存下的设置或版本改了：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
 }
 
 /// 改写存下的设置（`plugins.music.settings`）和它的版本（`settingsVersion`），返回这一次要做的。版本已经不是 0 的什么都不改。
@@ -72,10 +73,10 @@ pub fn plan(version: &mut u32, stored: &mut Map<String, Value>) -> Plan {
     stored.retain(|key, _| RESERVED.contains(&key.as_str()));
     if had_volume && old.volume != DEFAULT_VOLUME {
         stored.insert(VOLUME.into(), Value::from(old.volume));
-        plan.notes.push(format!(
+        plan.notes.push(Said::carried(format!(
             "网易云音乐的音量照旧（{}）：现在在「插件」→「网易云音乐」→「设置」，也能在配置里搜 plugin.music",
             old.volume
-        ));
+        )));
     }
     if had_quality {
         let name = QUALITIES
@@ -83,9 +84,9 @@ pub fn plan(version: &mut u32, stored: &mut Map<String, Value>) -> Plan {
             .find(|(value, _)| *value == old.quality())
             .map(|(_, name)| *name)
             .unwrap_or(old.quality.as_str());
-        plan.notes.push(format!(
+        plan.notes.push(Said::reset(format!(
             "网易云音乐的音质恢复成默认的“极高”（以前选的是“{name}”）：要改回去在「插件」→「网易云音乐」→「设置」"
-        ));
+        )));
     }
     // 没存过任何设置（只有开关、推送开关）也写上版本：以后照清单迁
     *version = SETTINGS_VERSION;

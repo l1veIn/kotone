@@ -99,32 +99,39 @@ pub fn current_id(app: &AppHandle) -> String {
     }
 }
 
-/// 第一次启动新版本：把琴音原来的名字、头像（设置 `agent.identity`）记进她的角色卡。只做一次。
+/// 第一次启动新版本：把琴音原来的名字、头像（设置 `agent.identity`）记进她的角色卡。只做一次（启动链的一步，崩了只记一笔，
+/// `startup::upgrade::roles`）。
 pub fn migrate(app: &AppHandle) {
-    let ws = workspace();
+    let home = kotone_core::settings::kotone_dir();
+    let s = settings(app);
+    crate::startup::upgrade::roles(&home, &workspace(), &s);
+}
+
+/// [`migrate`] 的本体：这个工作区、这份设置。角色卡已经有了、换过角色、原来没改名字和头像的什么都不做。
+pub(crate) fn migrate_in(
+    ws: &kotone_agent::workspace::Workspace,
+    s: &kotone_core::settings::Settings,
+) -> Result<(), String> {
     let card = ws
         .dir()
         .join(kotone_agent::roles::ROLES_DIR)
         .join(DEFAULT_ROLE)
         .join(kotone_agent::roles::ROLE_FILE);
-    if card.exists() {
-        return;
+    if card.exists() || s.agent.role_id != DEFAULT_ROLE {
+        return Ok(());
     }
-    let s = settings(app);
-    if s.agent.role_id != DEFAULT_ROLE {
-        return;
-    }
-    let identity = s.agent.identity;
+    let identity = &s.agent.identity;
     let patch = RolePatch {
         name: Some(identity.name.trim().to_string()).filter(|n| !n.is_empty()),
         avatar: Some(identity.avatar.clone()).filter(|a| !a.is_empty()),
         ..Default::default()
     };
     if patch.name.is_some() || patch.avatar.is_some() {
-        if let Err(e) = ws.update_role(DEFAULT_ROLE, &patch) {
-            kotone_core::log::log(&format!("roles: migrate failed: {e}"));
-        }
+        ws.update_role(DEFAULT_ROLE, &patch)
+            .map(|_| ())
+            .map_err(|e| e.to_string())?;
     }
+    Ok(())
 }
 
 /// 唤醒词检查结果（给界面）：文字、每个字的读音和可选读音、token、能不能用、提醒。

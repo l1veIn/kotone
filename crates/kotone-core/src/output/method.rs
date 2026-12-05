@@ -278,7 +278,8 @@ const RETIRED_CONSOLE: &str = "console";
 pub fn retire_builtin_chat_methods(
     choices: &mut MethodChoices,
     library_method: impl Fn(&str) -> String,
-) -> Vec<String> {
+) -> Vec<crate::upgrade::notes::Said> {
+    use crate::upgrade::notes::Said;
     let mut notes = Vec::new();
     for (game, entries) in choices.iter_mut() {
         let Some(id) = entries.get(GAME_CHAT_SEND).cloned() else {
@@ -286,15 +287,17 @@ pub fn retire_builtin_chat_methods(
         };
         if id == RETIRED_KEYS {
             let now = library_method(game);
-            notes.push(format!(
+            // 变化：换了写法
+            notes.push(Said::changed(format!(
                 "「{game}」发游戏聊天选的“按键”换成了游戏库里这个游戏的按键数据（{now}）"
-            ));
+            )));
             entries.insert(GAME_CHAT_SEND.to_string(), now);
         } else if id == RETIRED_CONSOLE {
             entries.remove(GAME_CHAT_SEND);
-            notes.push(format!(
+            // 去掉了的
+            notes.push(Said::reset(format!(
                 "「{game}」发游戏聊天选的“控制台通道”去掉了：控制台通道现在是游戏库按键数据的一部分，走不了时按键发"
-            ));
+            )));
         }
     }
     choices.retain(|_, entries| !entries.is_empty());

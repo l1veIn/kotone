@@ -13,6 +13,7 @@
 //!   （`apps/desktop/src-tauri/src/plugins/interpreter.rs`）。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
 
+use kotone_plugin::upgrade_note::{Kind, Said};
 use serde_json::{Map, Value};
 
 use crate::prefs::{Prefs, TARGETS};
@@ -30,6 +31,8 @@ pub const DISPLAY: &str = "display";
 /// `automation::rename_retired_events`，和游戏中心删掉的 `game.*` 同一次、只做一次）。
 pub const RETIRED_EVENTS: &[&str] = &["interpreter.line"];
 /// 上面那一笔里“为什么、现在用什么”的那半句。
+/// 那一笔算哪一类：变化（同传重做了，要每句做点什么改用新事件；第 4 步 10b 审查纠正，以前照“不会再发生”猜成了“恢复默认”）。
+pub const RETIRED_EVENT_KIND: Kind = Kind::Changed;
 pub const RETIRED_EVENT_NOTE: &str = "同传重做了：译文由她用卡片显示，不再发“同传翻好一句”；要每听到一句就做点什么，改用“同传听到一句”（interpreter.heard，给的是听到的原话、不是译文）";
 
 /// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
@@ -51,7 +54,7 @@ pub struct Plan {
     /// 存下的设置或版本改了：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
 }
 
 /// 改写存下的设置（`plugins.interpreter.settings`）和它的版本（`settingsVersion`），返回这一次要做的。版本已经不是 0 的什么都
@@ -70,23 +73,22 @@ pub fn plan(version: &mut u32, stored: &mut Map<String, Value>) -> Plan {
     let had_danmaku = !old.bubble;
     stored.retain(|key, _| RESERVED.contains(&key.as_str()));
     if !old.app.is_empty() && !old.app.contains(['\r', '\n']) {
-        plan.notes.push(format!(
+        plan.notes.push(Said::carried(format!(
             "同传听的程序照旧（{}）：现在在「插件」→「同传」→「设置」，也能在配置里搜 plugin.interpreter",
             old.app
-        ));
+        )));
         stored.insert(APP.into(), Value::String(old.app.clone()));
     }
     if had_target {
-        plan.notes.push(format!(
+        plan.notes.push(Said::reset(format!(
             "同传译成的语言恢复成默认的“{}”（以前选的是“{}”）：要改回去在同传页面或「插件」→「同传」→「设置」",
             TARGETS[0], old.target
-        ));
+        )));
     }
     if had_danmaku {
-        plan.notes.push(
-            "同传的译文恢复成默认用气泡显示（以前选的是弹幕）：要改回去在同传页面或「插件」→「同传」→「设置」"
-                .into(),
-        );
+        plan.notes.push(Said::reset(
+            "同传的译文恢复成默认用气泡显示（以前选的是弹幕）：要改回去在同传页面或「插件」→「同传」→「设置」",
+        ));
     }
     // 没存过任何设置（只有开关、推送开关）也写上版本：以后照清单迁
     *version = SETTINGS_VERSION;

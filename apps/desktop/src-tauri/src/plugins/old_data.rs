@@ -11,7 +11,7 @@ pub(crate) struct OldPushes {
     /// 开关去掉了（要存盘）。
     pub changed: bool,
     /// 关过的推送各记的那一笔（照插件给的表的顺序）。
-    pub notes: Vec<String>,
+    pub notes: Vec<kotone_core::upgrade::notes::Said>,
     /// 关过的推送 id（插件有关过时还要做的事，比如英雄联盟关过三选一的不截屏）。
     pub off: Vec<&'static str>,
 }
@@ -28,7 +28,10 @@ pub(crate) fn drop_old_pushes(
         if let Some(on) = pushes.remove(*push) {
             result.changed = true;
             if !on {
-                result.notes.push((*note).into());
+                // 推送关过的那一笔都算“恢复默认”：开关去掉了，成了自带的自动化、默认开（`upgrade_chain_tests` 逐句锁着）
+                result
+                    .notes
+                    .push(kotone_core::upgrade::notes::Said::reset(*note));
                 result.off.push(push);
             }
         }
@@ -104,20 +107,17 @@ mod tests {
         ] {
             lines.extend(table.iter().map(|(id, note)| format!("{id}\t{note}")));
         }
-        lines.push(shout_notes::moved("对面闪现", "F1"));
+        lines.push(shout_notes::moved("对面闪现", "F1").into());
         lines.push(shout_notes::NO_AUTOMATION_INPUT.into());
-        lines.push(shout_notes::run_refused("automation.run", "每次问"));
-        lines.push(shout_notes::turned_off(
-            kotone_plugin_lol::tools::TOOL_SHOUT,
-            true,
-            "“甲”、“乙”",
-        ));
-        lines.push(shout_notes::turned_off(
-            kotone_plugin_lol::tools::TOOL_SHOUT,
-            false,
-            "“甲”",
-        ));
-        lines.push(shout_notes::not_moved("热键表刚被改过"));
+        lines.push(shout_notes::run_refused("automation.run", "每次问").into());
+        lines.push(
+            shout_notes::turned_off(kotone_plugin_lol::tools::TOOL_SHOUT, true, "“甲”、“乙”")
+                .into(),
+        );
+        lines.push(
+            shout_notes::turned_off(kotone_plugin_lol::tools::TOOL_SHOUT, false, "“甲”").into(),
+        );
+        lines.push(shout_notes::not_moved("热键表刚被改过").into());
         assert_eq!(lines.len(), 26);
         let fnv = lines
             .join("\n")

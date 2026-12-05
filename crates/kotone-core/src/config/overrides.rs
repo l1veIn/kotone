@@ -16,9 +16,12 @@ use serde_json::{Map, Value};
 /// - `assistant.callIdleSeconds`：没有、又把“接着听”关了的，会被改成不通话（`migrate_call_idle_json`）；
 /// - `assistant.callHotkeyDefaulted`：0.1.x 升级的判断看它（`migrate_legacy_upgrade_json`：没有就清空呼叫键和连接）；
 /// - `hotkeys.bindings`：没有就从旧字段重新造热键表（`migrate_hotkeys_json`）；
+/// - `configVersion`（ADR 072）：没有 = 0.2 以前的配置，第一次启动会再备份、升级一次（`upgrade::to_0_2`）；是 0 时本来就不写
+///   （`Settings::config_version`），所以这里只在 0.2 起（2）的配置上起作用；
 /// - 热键表的旧字段镜像 `assistant.hotkey`、`automationStopHotkey`、`assistant.companion.quickMessages`：每次保存“照表写全”
 ///   （ADR 040 D8），装回旧版本时旧版本读的是它们（不写的话旧版本会用它自己的旧默认键）。
 pub const PINNED: &[&str] = &[
+    "configVersion",
     "assistant.callMode",
     "assistant.callHotkeyRevision",
     "assistant.callIdleSeconds",

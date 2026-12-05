@@ -99,7 +99,8 @@ fn load(home: &Path) -> (SettingsRepository, Vec<String>) {
     let loaded = kotone_core::settings::load_from_with_diagnostic(&path);
     assert_eq!(loaded.warning, None, "夹具读得懂");
     let mut settings = loaded.settings;
-    let (_, notes) = crate::plugins::voice_input::upgrade(&mut settings, home);
+    let (_, said) = crate::plugins::voice_input::upgrade(&mut settings, home);
+    let notes = said.into_iter().map(String::from).collect();
     let repo = SettingsRepository::new_at(Arc::new(RwLock::new(settings)), path);
     // 启动时的升级改了就存（`kotone_core::upgrade::upgrade_on_start`）
     repo.update(|_| Ok(())).unwrap();
@@ -138,7 +139,7 @@ fn start(home: &Path) -> Started {
     let (library, keys) = instances(home, &host, &repo, "automations.json");
     let moved =
         crate::plugins::voice_input::move_old_hotkeys_in(&repo, &library, &conflict, &|| {});
-    notes.extend(moved.notes);
+    notes.extend(moved.notes.into_iter().map(String::from));
     // 搬完的热键表过得了设置页保存的那道检查（之后玩家存什么都不会因为它被拒）
     repo.snapshot().hotkeys.validate_custom().unwrap();
     Started {

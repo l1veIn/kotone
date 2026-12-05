@@ -557,9 +557,18 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     let loaded = kotone_core::settings::load_from_with_diagnostic(&path);
     assert_eq!(loaded.warning, None, "夹具读得懂");
     let mut settings = loaded.settings;
-    let mut notes = crate::plugins::lol::upgrade(&mut settings).1;
+    let mut notes: Vec<String> = crate::plugins::lol::upgrade(&mut settings)
+        .1
+        .into_iter()
+        .map(String::from)
+        .collect();
     // 8d-2b：搬上插件桥的那一段（设置换成清单第 1 版、偏好写进插件数据目录，都在 `home` 里）
-    notes.extend(crate::plugins::lol::upgrade_to_bridge(&mut settings, home).1);
+    notes.extend(
+        crate::plugins::lol::upgrade_to_bridge(&mut settings, home)
+            .1
+            .into_iter()
+            .map(String::from),
+    );
     let repo = kotone_core::settings::SettingsRepository::new_at(
         Arc::new(std::sync::RwLock::new(settings)),
         path,
@@ -584,7 +593,7 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
             Ok(())
         })
         .unwrap();
-        notes.extend(up.notes);
+        notes.extend(up.notes.into_iter().map(String::from));
     }
     // 以前内置的自动化
     let settings = repo.snapshot();
@@ -600,7 +609,11 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
         .retire_builtins(&|id, before| kotone_script::upgrade::retire_builtin(id, before, &context))
         .unwrap()
     {
-        notes.extend(kotone_script::upgrade::retire_notes(&done, &bundles));
+        notes.extend(
+            kotone_script::upgrade::retire_notes(&done, &bundles)
+                .into_iter()
+                .map(String::from),
+        );
     }
     // 插件带的自动化记成实例（8d-2b 起英雄联盟在插件桥的宿主里）
     let host = super::bundled::tests::builtin_host();
@@ -614,7 +627,7 @@ fn upgrade_from(home: &std::path::Path, config: Option<&Value>) -> Upgraded {
     .unwrap();
     // 搬喊话键
     let moved = crate::plugins::lol::move_shout_hotkeys_in(&repo, &library, &Table::default());
-    notes.extend(moved.notes);
+    notes.extend(moved.notes.into_iter().map(String::from));
     Upgraded {
         repo,
         library,

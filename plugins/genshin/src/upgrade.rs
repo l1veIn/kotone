@@ -10,6 +10,7 @@
 //! - 别的键（以前版本写的、程序不读的）去掉；Kotone 自己记的（`trusted` 这类保留名）不动。
 //! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
 
+use kotone_plugin::upgrade_note::Said;
 use serde_json::{Map, Value};
 
 /// 清单 `[settings] version`（和 plugin.toml 一样，测试锁住）。
@@ -41,7 +42,7 @@ pub struct Plan {
     /// 存下的设置或版本改了：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
 }
 
 /// 改写存下的设置（`plugins.genshin.settings`）和它的版本（`settingsVersion`），返回这一次要做的。版本已经不是 0 的什么都不改。
@@ -58,9 +59,9 @@ pub fn plan(version: &mut u32, stored: &mut Map<String, Value>) -> Plan {
         .map(str::to_string);
     stored.retain(|key, _| RESERVED.contains(&key.as_str()));
     if let Some(path) = path {
-        plan.notes.push(format!(
+        plan.notes.push(Said::carried(format!(
             "原神插件填的 BetterGI 目录照旧（{path}）：现在在「插件」→「原神」→「设置」，也能在配置里搜 plugin.genshin"
-        ));
+        )));
         stored.insert(PATH.into(), Value::String(path));
     }
     // 没存过任何设置（只有开关、推送开关）也写上版本：以后照清单迁

@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "startup_upgrade.rs"]
+pub(crate) mod upgrade;
+
 /// 启动时如何处理新手向导。
 ///
 /// - auto：仅配置中尚未完成时显示（正式用户默认）
@@ -78,6 +81,13 @@ fn single_instance_window() -> (String, String) {
     )
 }
 
+/// 自启动提权要的两项（`runAsAdminOnStart`、`adminPromptRevision`）：只读配置原文、不写盘（`settings::peek_elevation`）。启动时在
+/// 升级前的备份之前读，升级链测试也从这一步开始跑。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn elevation_prefs(config: &std::path::Path) -> (bool, u32) {
+    settings::peek_elevation(config)
+}
+
 /// 自启动提权（§10 R-1、ADR 044 D1）：已经用现在的说法问过、设置开启、当前未提权且不是后台启动（`--background`）时，
 /// runas 重启自身并立即退出。
 /// 还没问过（`adminPromptRevision` 旧）时不重开：窗口里先说明一句（`AdminExplainDialog`），玩家点「好」再弹 UAC。
@@ -102,7 +112,8 @@ pub(crate) fn auto_elevate_before_tauri_init() {
     if std::env::var_os("KOTONE_HOME").is_some() {
         return;
     }
-    let settings = settings::load();
+    // 只读原文里的两项、不写盘（升级前的备份在后面，`settings::load` 读配置会写盘，第 4 步 10b 审查）
+    let (run_as_admin_on_start, admin_prompt_revision) = elevation_prefs(&settings::config_path());
     let elevated = elevation::is_elevated();
     match elevation::running_instance(&format!("{SINGLE_INSTANCE_ID}-sim")) {
         elevation::RunningInstance::None => {}
@@ -120,8 +131,8 @@ pub(crate) fn auto_elevate_before_tauri_init() {
     }
     // 后台启动（--background）不弹 UAC：安全桌面会把玩家从全屏游戏里拽出来（ADR 043 D6 同一条规矩）
     if !elevation::should_auto_elevate(
-        settings.run_as_admin_on_start,
-        settings.admin_prompt_revision,
+        run_as_admin_on_start,
+        admin_prompt_revision,
         elevated,
         elevation::retry_marker_present(),
         has_background_flag(std::env::args()),
@@ -203,7 +214,7 @@ pub(crate) fn upgrade_settings(
     settings: &mut Settings,
     home: &std::path::Path,
     secrets: &dyn SecretStore,
-) -> (bool, Vec<String>) {
+) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     let secrets_moved = kotone_core::model_secrets::migrate(settings, secrets);
     let voice_changed = foundation::tts_online::migrate_settings(settings);
     // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）

@@ -38,14 +38,17 @@ fn old_records_dir(home: &Path) -> PathBuf {
 /// 以前的记录只复制一次（插件记录目录里的 [`records::IMPORTED_MARK`]，玩家清空了记录也不会再复制回来）。自定义的记录目录
 /// 复制成以前一直留在设置里（复制失败下次启动再试，失败的原因写进“变了什么”和日志，ADR 072）；那个文件夹这会儿找不到
 /// （移动硬盘没插）只记日志、下次再找。默认的 `~/.kotone/history/` 不在就是没用过，记下“复制过”不再找。
-pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String>) {
+pub(crate) fn upgrade(
+    settings: &mut Settings,
+    home: &Path,
+) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     let mut notes = Vec::new();
     let mut changed = false;
     let mut custom = None;
     if let Some(entry) = settings.plugins.get_mut(ID) {
         let plan = upgrade::plan(&mut entry.settings);
         changed = plan.changed;
-        notes = plan.notes;
+        notes = crate::startup::upgrade::from_plugin_all(plan.notes);
         custom = plan.old_records;
     }
     let old = custom.clone().unwrap_or_else(|| old_records_dir(home));
@@ -57,9 +60,8 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
                 old.display()
             ));
             if custom.is_some() {
-                notes.push(upgrade::notes::records_copied(
-                    count,
-                    &old.display().to_string(),
+                notes.push(crate::startup::upgrade::from_plugin(
+                    upgrade::notes::records_copied(count, &old.display().to_string()),
                 ));
             }
             true
@@ -83,9 +85,8 @@ pub(crate) fn upgrade(settings: &mut Settings, home: &Path) -> (bool, Vec<String
             kotone_core::log::log(&format!(
                 "升级（ADR 072）：以前的识别记录没复制成（下次启动再试）：{error}"
             ));
-            notes.push(upgrade::notes::records_not_copied(
-                &old.display().to_string(),
-                &error.to_string(),
+            notes.push(crate::startup::upgrade::from_plugin(
+                upgrade::notes::records_not_copied(&old.display().to_string(), &error.to_string()),
             ));
             false
         }
@@ -106,7 +107,7 @@ pub(crate) struct Moved {
     /// 照绑，下次启动搬的时候当成没碰过的换掉）。
     pub no_default: Vec<String>,
     /// 给“0.2.0 变了什么”的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<kotone_plugin::upgrade_note::Said>,
     /// 存上了：存好的设置（界面、热键登记跟着它）。
     pub saved: Option<Settings>,
     /// 这次搬过来键的附带自动化（`voice-input.<id>`，“语音输入”不算）：0.1 里这些键按了就生效，升级以后照旧（[`migrated_confirmations`]）。
@@ -123,48 +124,57 @@ fn moving() -> &'static Mutex<()> {
 }
 
 /// 搬说话键和另外四个键（ADR 072 那一行；规矩在插件的 [`upgrade::hotkeys`]）。插件块登记的“附带自动化记成实例以后”的钩子
-/// （`plugins::host::builtin::after_instances`，`automation::bundled::refresh` 在给新实例绑默认键以前调）：返回不要绑默认键的实例。
-/// 记的几笔写进日志和 `upgrade-notes.json`（同一句不重复记）。只做一次（搬完的旧条目、旧字段去掉）。
-pub(crate) fn move_old_hotkeys(app: &AppHandle, library: &AutomationLibrary) -> Vec<String> {
-    let Some(state) = app.try_state::<crate::SharedState>() else {
-        return Vec::new();
-    };
-    let games = crate::foundation::hotkey_table_cmd::game_chat_keys();
+/// （`plugins::host::builtin::after_instances_in`，`startup::upgrade::instances` 在给新实例绑默认键以前调；启动时和升级链测试是同一份）：
+/// 交回不要绑默认键的实例、记的几笔（写进日志和 `upgrade-notes.json`，同一句不重复记）、存好的设置。只做一次（搬完的旧条目、旧字段去掉）。
+/// 搬过来键的附带自动化当成玩家确认过：要在插件页确认的工具写进权限表语音输入那一行（[`migrated_confirmations`]，只限 Kotone 自带、
+/// 在 Kotone 进程里跑的这个插件）。
+pub(crate) fn move_old_hotkeys(
+    context: &crate::startup::upgrade::HookContext<'_>,
+) -> crate::startup::upgrade::HookOutcome {
     let conflict = |before: &Settings, after: &Settings| {
-        crate::foundation::hotkey_table_cmd::new_conflict(before, after, &games)
+        crate::foundation::hotkey_table_cmd::new_conflict(before, after, context.game_keys)
     };
-    let mut moved = move_old_hotkeys_in(&state.settings_repository, library, &conflict, &|| {});
-    // 搬过来键的附带自动化当成玩家确认过（只限 Kotone 自带、在 Kotone 进程里跑的这个插件）
-    let ours = crate::plugins::host::host().and_then(|h| h.transport(ID)) == Some("in_process");
-    if ours && !moved.migrated.is_empty() {
-        let rules = crate::automation::ToolRules::now(app)
-            .for_plugin(ID, kotone_core::permissions::store::table().into_table());
-        let tools = migrated_confirmations(&rules, library, &moved.migrated);
+    let mut moved = move_old_hotkeys_in(context.repo, context.library, &conflict, &|| {});
+    if (context.in_process)(ID) && !moved.migrated.is_empty() {
+        let rules = crate::automation::ToolRules::of(context.repo.snapshot())
+            .for_plugin(ID, (context.table)());
+        let tools = migrated_confirmations(&rules, context.library, &moved.migrated);
         if !tools.is_empty() {
-            let granted = kotone_core::permissions::store::set_plugin_automations(ID, |row| {
-                if !row.builtin {
-                    return Err("不是 Kotone 自带的插件".into());
-                }
-                for (tool, side_effects) in &tools {
-                    row.tools.insert(tool.clone(), side_effects.clone());
-                }
-                Ok(())
-            });
+            let granted = kotone_core::permissions::store::set_plugin_automations_in(
+                context.home,
+                ID,
+                |row| {
+                    if !row.builtin {
+                        return Err("不是 Kotone 自带的插件".into());
+                    }
+                    for (tool, side_effects) in &tools {
+                        row.tools.insert(tool.clone(), side_effects.clone());
+                    }
+                    Ok(())
+                },
+                context.games,
+            );
             match granted {
-                Ok(_) => moved.notes.push(upgrade::notes::KEYS_CONFIRMED.into()),
+                Ok(_) => moved.notes.push(kotone_plugin::upgrade_note::Said::new(
+                    upgrade::notes::KEYS_CONFIRMED_KIND,
+                    upgrade::notes::KEYS_CONFIRMED,
+                )),
                 Err(why) => moved.notes.push(upgrade::notes::keys_need_confirming(&why)),
             }
         }
     }
-    for note in &moved.notes {
-        kotone_core::log::log(&format!("升级（ADR 072）：{note}"));
+    let notes = crate::startup::upgrade::from_plugin_all(moved.notes);
+    kotone_core::upgrade::notes::remember_once(
+        context.home,
+        crate::startup::upgrade::STEP_INSTANCES,
+        &notes,
+    );
+    crate::startup::upgrade::HookOutcome {
+        plugin: "语音输入",
+        no_default: moved.no_default,
+        notes,
+        saved: moved.saved,
     }
-    crate::foundation::hotkey_bind::remember_upgrade_notes_once(&moved.notes);
-    if let Some(saved) = &moved.saved {
-        let _ = app.emit("kotone://settings-changed", saved);
-        register_again(app, &state, "语音输入");
-    }
-    moved.no_default
 }
 
 /// 升级搬过来键的附带自动化（`ids`）里，照现在的规矩（`rules`，按语音输入那一行判）还要在插件页确认的工具和它们的副作用：
@@ -240,7 +250,7 @@ fn marked(settings: &Settings) -> Vec<String> {
 
 /// 一次存的结果。
 enum Saving {
-    Saved(Box<Settings>, Vec<String>),
+    Saved(Box<Settings>, Vec<kotone_plugin::upgrade_note::Said>),
     /// 读完以后热键表或语音输入的设置被别处改过：再读一遍再来。
     Changed,
     /// 过不了自己加的热键的规矩（[`kotone_core::hotkey_bindings::HotkeysConfig::validate_custom`]）。
@@ -357,7 +367,11 @@ pub(crate) fn move_old_hotkeys_in(
 }
 
 /// 方式写进“语音输入”的参数：先写它（设置这一步存不上时下次再来，参数已经是这个值，不会当成玩家改过的）。玩家在新版里改过的不改。
-fn set_talk_mode(library: &AutomationLibrary, mode: Option<&str>, notes: &mut Vec<String>) {
+fn set_talk_mode(
+    library: &AutomationLibrary,
+    mode: Option<&str>,
+    notes: &mut Vec<kotone_plugin::upgrade_note::Said>,
+) {
     let Some(mode) = mode else {
         return;
     };
@@ -507,17 +521,17 @@ mod tests {
     #[test]
     fn upgrade_notes_keep_their_wording() {
         use upgrade::notes;
-        let lines = [
-            notes::records_copied(3, "D:\\旧"),
-            notes::records_not_copied("D:\\旧", "拒绝访问"),
+        let lines: [String; 12] = [
+            notes::records_copied(3, "D:\\旧").into(),
+            notes::records_not_copied("D:\\旧", "拒绝访问").into(),
             notes::KEYS_CONFIRMED.to_string(),
-            notes::keys_need_confirming("不是 Kotone 自带的插件"),
-            notes::field_dropped("F2", "label", &json!("太长的名字")),
-            notes::field_dropped("F2", "id", &json!(7)),
-            notes::mode_kept("一直听", "按住说话"),
-            notes::mode_not_written("录音笔", "没有这条"),
-            notes::key_refused("切换频道", "Shift+CapsLock", "和呼叫键冲突"),
-            notes::not_moved(notes::CHANGED_ELSEWHERE),
+            notes::keys_need_confirming("不是 Kotone 自带的插件").into(),
+            notes::field_dropped("F2", "label", &json!("太长的名字")).into(),
+            notes::field_dropped("F2", "id", &json!(7)).into(),
+            notes::mode_kept("一直听", "按住说话").into(),
+            notes::mode_not_written("录音笔", "没有这条").into(),
+            notes::key_refused("切换频道", "Shift+CapsLock", "和呼叫键冲突").into(),
+            notes::not_moved(notes::CHANGED_ELSEWHERE).into(),
             notes::CHANGED_ELSEWHERE.to_string(),
             upgrade::STRIPPABLE.join(","),
         ];

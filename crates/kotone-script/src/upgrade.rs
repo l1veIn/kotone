@@ -8,6 +8,7 @@
 //! - **本体不内置任何自动化**（[`retire_builtin`]，ADR 067 第 5 期）：以前装进玩家库里的本体 / 内置插件自带的自动化，改过参数或开着的
 //!   变成玩家写的自动化，没碰过的去掉，现在由内置插件带的搬到它的实例上。
 
+use kotone_core::upgrade::notes::Said;
 use kotone_core::upgrade::{
     custom_hotkey_form, lua_round_trips, tool_program, ToolInProgram, HOTKEY_AUTOMATION_PREFIX,
     RENAMED_LUA_FUNCTIONS, RENAMED_LUA_OPTIONS, RENAMED_TOOLS,
@@ -29,7 +30,8 @@ pub struct HotkeyUpgrade {
     pub bindings: Vec<kotone_core::hotkey_bindings::Binding>,
     /// 要新建的玩家写的自动化（`hotkey-<条目 id>`）：宿主存进自动化库（已经有这个 id 的不再建）。
     pub automations: Vec<crate::library::Automation>,
-    pub notes: Vec<String>,
+    /// 每一句在这里就说它算哪一类（`kotone_core::upgrade::notes::Said`）。
+    pub notes: Vec<kotone_core::upgrade::notes::Said>,
     /// 改指向生成的自动化的热键原来的样子：（自动化 id，原来那一条）。自动化没存进库的，宿主把热键换回原来的，下次启动再搬。
     pub originals: Vec<(String, kotone_core::hotkey_bindings::Binding)>,
 }
@@ -77,10 +79,10 @@ pub fn two_kinds_of_hotkeys(
         };
         if binding.command_name() == Some(CMD_SPEECH_TOGGLE) {
             changed = true;
-            notes.push(format!(
+            notes.push(Said::reset(format!(
                 "“启动 / 停止本地语音识别”的热键（{}）去掉了：加载 / 卸下本地识别在托盘和「设置 → 模型」里点",
                 key_of(binding)
-            ));
+            )));
             continue;
         }
         if let Some(new) = custom_hotkey_form(binding) {
@@ -103,10 +105,11 @@ pub fn two_kinds_of_hotkeys(
                 kept.remove("confirmed");
                 bindings.push(Binding(Value::Object(kept)));
                 changed = true;
-                notes.push(format!(
+                // 算“变化”：键照旧能按，但热键上的确认不算了，权限里设成每次问的要玩家去「设置 → 权限」改一下才照旧
+                notes.push(Said::changed(format!(
                     "热键「{}」{why}，照旧能按；以前在「设置 → 热键」的确认去掉了（权限里设成每次问的现在按不了，去「设置 → 权限」改成允许）",
                     key_of(binding)
-                ));
+                )));
             } else {
                 bindings.push(binding.clone());
             }
@@ -204,15 +207,16 @@ pub fn two_kinds_of_hotkeys(
         new.insert(AUTOMATION_FIELD.into(), id.clone().into());
         bindings.push(Binding(Value::Object(new)));
         originals.push((id.clone(), binding.clone()));
-        notes.push(format!(
+        // 照搬：键不变、照旧能按（搬到了自动化里）；要先点“允许”的另记一笔“变化”
+        notes.push(Said::carried(format!(
             "热键「{}」（{what}）变成了一条自动化「{name}」，键不变，在「自动化」页能看到",
             key_of(binding)
-        ));
+        )));
         if program(&call_tool) == ToolInProgram::NeedsAllow {
-            notes.push(format!(
+            notes.push(Said::changed(format!(
                 "自动化「{name}」调用 {call_tool} 要先在「自动化」页点“允许”；允许之前按热键「{}」不运行，键照常给游戏",
                 key_of(binding)
-            ));
+            )));
         }
     }
     changed.then_some(HotkeyUpgrade {
@@ -528,34 +532,37 @@ fn moves_as_is(
 pub fn retire_notes(
     retired: &[crate::library::Retired],
     bundles: &[crate::bundled::PluginBundle],
-) -> Vec<String> {
+) -> Vec<Said> {
     use crate::library::Retire;
     let mut notes = Vec::new();
     for done in retired {
         let name = done.before.as_ref().map(|a| a.name.as_str());
         match (&done.what, name) {
             // 认不出来的（没有对应的样子）：只是原样留着，说不上玩家改没改过
-            (Retire::Keep, Some(name)) if factory(&done.id).is_none() => notes.push(format!(
+            (Retire::Keep, Some(name)) if factory(&done.id).is_none() => notes.push(Said::carried(format!(
                 "以前 Kotone 自带的自动化「{name}」原样留着，现在算你自己的自动化"
-            )),
-            (Retire::Keep, Some(name)) => notes.push(format!(
+            ))),
+            (Retire::Keep, Some(name)) => notes.push(Said::carried(format!(
                 "以前 Kotone 自带的自动化「{name}」你改过或在用，升级后变成你自己的自动化，照旧能用"
-            )),
+            ))),
             (Retire::KeepBeside(_, instance), Some(name)) => {
                 let (plugin, _) = plugin_names(bundles, instance);
-                notes.push(format!(
+                // 变化：你的照留，插件带的那条要你去打开
+                notes.push(Said::changed(format!(
                     "以前 Kotone 自带的自动化「{name}」你改过，留成你自己的；「{plugin}」插件带的那条先关着，要用的话在「自动化」页或插件页打开"
-                ))
+                )))
             }
-            (Retire::KeepAs(_), Some(name)) => notes.push(format!(
+            // 变化：程序改了写法
+            (Retire::KeepAs(_), Some(name)) => notes.push(Said::changed(format!(
                 "以前 Kotone 自带的自动化「{name}」你改过或在用，升级后变成你自己的自动化，程序换成了现在的写法，你改过的缺省值照留"
-            )),
-            (Retire::Drop, Some(name)) => notes.push(format!(
+            ))),
+            (Retire::Drop, Some(name)) => notes.push(Said::reset(format!(
                 "以前 Kotone 自带的自动化「{name}」你没改过，升级后不再出现在「自动化」列表里；要用的话新建自动化时选这个样子"
-            )),
+            ))),
             (Retire::Move(instance), name) => {
                 let (plugin, what) = plugin_names(bundles, instance);
-                notes.push(match name {
+                // 照搬：开关照你的（删过的记成关着）
+                notes.push(Said::carried(match name {
                     None => format!(
                         "你删过的「{what}」现在是「{plugin}」插件带的自动化，记成关着；要用的话在「自动化」页或插件页打开"
                     ),
@@ -563,7 +570,7 @@ pub fn retire_notes(
                         "「{what}」现在是「{plugin}」插件带的自动化（{}），在「自动化」页和插件页能开关、调参数",
                         if instance.enabled { "开着" } else { "关着" }
                     ),
-                });
+                }));
             }
             _ => {}
         }

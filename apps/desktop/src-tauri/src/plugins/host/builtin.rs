@@ -74,10 +74,11 @@ pub struct Builtin {
     pub tool_group: Option<&'static str>,
 }
 
-/// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事：外壳、自动化库 → 不要绑新装默认键的实例
-/// （`<插件>.<自动化>`）。做升级搬迁这类只有那个插件懂的事。
+/// 内置插件“带的自动化记成实例以后、给新实例绑默认键以前”要做的事（`startup::upgrade::instances`）：做升级搬迁这类只有那个插件懂的
+/// 事。拿到的是启动时 / 测试里同一份东西（`KOTONE_HOME`、设置仓库、自动化库、权限表……，[`crate::startup::upgrade::HookContext`]），
+/// 交回做完的样子（不要绑新装默认键的实例、记的几笔、存好的设置）；要 `AppHandle` 的事（通知界面、重新登记热键）由调它的那一层做。
 pub type AfterInstances =
-    fn(&tauri::AppHandle, &kotone_script::library::AutomationLibrary) -> Vec<String>;
+    fn(&crate::startup::upgrade::HookContext<'_>) -> crate::startup::upgrade::HookOutcome;
 
 /// 登记了 [`AfterInstances`] 的内置插件（不写进 [`BUILTINS`]：那张表测试里到处用，放进去会把外壳的热键登记、对话框一路链进
 /// 测试程序，Windows 上测试程序起不来）。
@@ -88,17 +89,29 @@ const AFTER_INSTANCES: &[AfterInstances] = &[
     crate::plugins::lol::move_shout_hotkeys,
 ];
 
-/// 插件带的自动化记成实例以后（`automation::bundled::refresh`）：挨个调内置插件登记的 [`AfterInstances`]，合起来返回不要绑新装
-/// 默认键的实例。
-pub fn after_instances(
-    app: &tauri::AppHandle,
-    library: &kotone_script::library::AutomationLibrary,
-) -> Vec<String> {
-    AFTER_INSTANCES
-        .iter()
-        .flat_map(|hook| hook(app, library))
-        .collect()
+/// 插件带的自动化记成实例以后（`startup::upgrade::instances`）：挨个调内置插件登记的 [`AfterInstances`]。
+pub(crate) fn after_instances_in(
+    context: &crate::startup::upgrade::HookContext<'_>,
+) -> Vec<crate::startup::upgrade::HookOutcome> {
+    AFTER_INSTANCES.iter().map(|hook| hook(context)).collect()
 }
+
+/// 以前 Kotone 自带的、写在旧游戏配置里的陪玩说明（ADR 072“写给她的游戏说明”：rc.17 把自带的游戏配置连同它写到了磁盘上，升级时
+/// 和它一样的不算玩家写的，不搬进她的记忆）：这个游戏 id 的原文（几段时一段一行），没有是 None。原文由带这个游戏的内置插件的 crate
+/// 从 git 历史里取（只有英雄联盟有过，`kotone_plugin_lol::upgrade::SHIPPED_COMPANION_NOTES`）。
+pub(crate) fn shipped_companion_notes(game: &str) -> Option<String> {
+    let texts: Vec<&str> = SHIPPED_COMPANION_NOTES
+        .iter()
+        .flat_map(|table| table.iter())
+        .filter(|(id, _)| *id == game)
+        .map(|(_, text)| *text)
+        .collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+/// 各内置插件 crate 导出的以前自带的陪玩说明（（游戏 id，原文））。
+const SHIPPED_COMPANION_NOTES: &[&[(&str, &str)]] =
+    &[kotone_plugin_lol::upgrade::SHIPPED_COMPANION_NOTES];
 
 /// CS2 插件（[`BUILTINS`] 里的那一个）：数据开关“收 CS2 的数据”照宿主现读（插件桥没有“数据开关变了”的通知，第 4 步 7a
 /// 审查：关着时插件关端口、清状态、工具回“数据开关关着”）。宿主还没建好时（测试）当开着。

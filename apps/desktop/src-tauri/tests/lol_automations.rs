@@ -687,7 +687,10 @@ fn retire_lol(
             .unwrap()
     };
     let done = retire(&library).unwrap();
-    let notes = retire_notes(&done, &bundles);
+    let notes = retire_notes(&done, &bundles)
+        .into_iter()
+        .map(String::from)
+        .collect();
     library.set_bundles(bundles.to_vec()).unwrap();
     // 只做一次：再来、重开都不动
     assert!(retire(&library).is_none());

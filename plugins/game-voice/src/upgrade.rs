@@ -14,6 +14,7 @@
 //!   （[`Plan::remembered`]，[`crate::remembered`]），“改回”照旧能用。
 //! - 旧键都去掉（不留旧名，ADR 072），读不懂的值丢掉。只跑一次：换过以后没有旧键，再跑什么都不改（[`Plan::changed`] 是 false）。
 
+use kotone_plugin::upgrade_note::Said;
 use serde_json::{json, Map, Value};
 
 use crate::config::{DEFAULT_MIC, INCLUDE_MIC, MAX_MIC_GAIN, MIC_DEVICE, MIC_GAIN};
@@ -42,7 +43,7 @@ pub struct Plan {
     /// 插件的开关或设置改了：要存盘。
     pub changed: bool,
     /// 给“0.2.0 变了什么”那一页的几笔。
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
     /// 记下的原来的默认麦克风（外壳写进插件数据目录的 `default-mic.json`；已经有那个文件的不覆盖）。
     pub remembered: Remembered,
 }
@@ -108,10 +109,9 @@ pub fn plan(enabled: &mut Option<bool>, stored: &mut Map<String, Value>) -> Plan
         };
     }
     if carried {
-        plan.notes.push(
-            "游戏语音的设置照旧（混入我的麦克风、我的麦克风、音量）：现在在「插件」→「游戏语音」→「设置」，也能在配置里搜 plugin.game-voice"
-                .into(),
-        );
+        plan.notes.push(Said::carried(
+            "游戏语音的设置照旧（混入我的麦克风、我的麦克风、音量）：现在在「插件」→「游戏语音」→「设置」，也能在配置里搜 plugin.game-voice",
+        ));
     }
     plan
 }

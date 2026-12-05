@@ -758,7 +758,12 @@ impl Library {
     /// 升级到 0.2.0（ADR 072 搬迁表“自己加的游戏”那一行，加上自带游戏玩家改过的启动路径 / 进程名 / 名字 / 图标、删掉的）：从旧的
     /// 游戏配置目录（`<KOTONE_HOME>/profiles`）搬进来。只搬一次（搬完在 `games.json` 记一笔）；返回给“0.2.0 变了什么”那一页的
     /// 几笔（None = 以前搬过了）。旧文件不动。
-    pub fn import_old_profiles(&self, profiles: &Path) -> Result<Option<Vec<String>>, String> {
+    ///
+    /// 每一句在这里就说它算哪一类（[`kotone_plugin::upgrade_note::Said`]）。
+    pub fn import_old_profiles(
+        &self,
+        profiles: &Path,
+    ) -> Result<Option<Vec<kotone_plugin::upgrade_note::Said>>, String> {
         if self.load().imported_profiles {
             return Ok(None);
         }
@@ -776,10 +781,11 @@ impl Library {
         for game in &builtins {
             if profiles.join(format!(".{}-deleted", game.id)).exists() {
                 self.remove(&game.id)?;
-                notes.push(format!(
+                // 照搬：删掉的照旧删着
+                notes.push(kotone_plugin::upgrade_note::Said::carried(format!(
                     "你删掉的游戏「{}」在游戏库里也不再认（想要回来，在游戏库里恢复）",
                     game.name
-                ));
+                )));
             }
         }
         for file in files {
@@ -848,15 +854,14 @@ impl Library {
                             if changed_icon {
                                 what.push("图标");
                             }
-                            notes.push(format!(
+                            notes.push(kotone_plugin::upgrade_note::Said::carried(format!(
                                 "「{}」你改过的{}搬进了游戏库",
                                 base.name,
                                 what.join("、")
-                            ));
+                            )));
                         }
-                        Err(error) => notes.push(format!(
-                            "「{}」你改过的设置没搬进游戏库：{error}",
-                            base.name
+                        Err(error) => notes.push(kotone_plugin::upgrade_note::Said::error(
+                            format!("「{}」你改过的设置没搬进游戏库：{error}", base.name),
                         )),
                     }
                 }
@@ -881,10 +886,12 @@ impl Library {
                         .map(|(extension, bytes)| Icon { extension, bytes });
                     // 图标坏了的不带图标再试一次
                     match self.save(&edit, icon).or_else(|_| self.save(&edit, None)) {
-                        Ok(_) => notes.push(format!("你自己加的游戏「{name}」搬进了游戏库")),
-                        Err(error) => {
-                            notes.push(format!("你自己加的游戏「{name}」没搬进游戏库：{error}"))
-                        }
+                        Ok(_) => notes.push(kotone_plugin::upgrade_note::Said::carried(format!(
+                            "你自己加的游戏「{name}」搬进了游戏库"
+                        ))),
+                        Err(error) => notes.push(kotone_plugin::upgrade_note::Said::error(
+                            format!("你自己加的游戏「{name}」没搬进游戏库：{error}"),
+                        )),
                     }
                 }
             }
@@ -905,7 +912,12 @@ impl Library {
     /// - 自带游戏的热词只记玩家加的（文件里有、自带的没有）和明说删掉的（`removedBuiltinHotwords`）：旧文件里缺的自带热词是
     ///   后来自带的加的，不算玩家删的；
     /// - 游戏库里没有的游戏（删掉了的自带游戏、没搬进来的自己加的游戏）不搬。
-    pub fn import_old_chat(&self, profiles: &Path) -> Result<Option<Vec<String>>, String> {
+    ///
+    /// 每一句在这里就说它算哪一类（[`kotone_plugin::upgrade_note::Said`]）：等待压过的算变化。
+    pub fn import_old_chat(
+        &self,
+        profiles: &Path,
+    ) -> Result<Option<Vec<kotone_plugin::upgrade_note::Said>>, String> {
         if self.load().imported_chat {
             return Ok(None);
         }
@@ -956,9 +968,9 @@ impl Library {
                 }
                 Ok(None) => current.keys.clone(),
                 Err(error) => {
-                    notes.push(format!(
+                    notes.push(kotone_plugin::upgrade_note::Said::error(format!(
                         "「{name}」的聊天键没搬进游戏库（{error}），照游戏库的"
-                    ));
+                    )));
                     current.keys.clone()
                 }
             };
@@ -1028,12 +1040,17 @@ impl Library {
                             chat::MAX_TOTAL_MS
                         ));
                     }
-                    notes.push(note);
+                    // 照搬；等待压过的算变化
+                    notes.push(if clamped {
+                        kotone_plugin::upgrade_note::Said::changed(note)
+                    } else {
+                        kotone_plugin::upgrade_note::Said::carried(note)
+                    });
                 }
-                Err(error) => notes.push(format!(
+                Err(error) => notes.push(kotone_plugin::upgrade_note::Said::error(format!(
                     "「{name}」的{}没搬进游戏库：{error}",
                     what.join("、")
-                )),
+                ))),
             }
         }
         self.update(|stored| {

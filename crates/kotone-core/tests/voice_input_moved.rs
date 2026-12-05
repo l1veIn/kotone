@@ -49,7 +49,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     (
         "crates/kotone-core/src/settings.rs",
-        "升级：读配置时把 0.1 的 postProcessing / history 原样挪进插件的设置（RETIRED_VOICE_INPUT_IN_PLUGIN）和它的测试",
+        "升级：读配置时把 0.1 的 postProcessing / history 原样挪进插件的设置（RETIRED_VOICE_INPUT_IN_PLUGIN）的测试（函数第 4 步 10b 挪进了 upgrade_old_config.rs）",
+    ),
+    (
+        "crates/kotone-core/src/upgrade_old_config.rs",
+        "升级：读配置时把 0.1 的 postProcessing / history 原样挪进插件的设置（RETIRED_VOICE_INPUT_IN_PLUGIN；第 4 步 10b 从 settings.rs 挪来）",
     ),
     (
         "crates/kotone-core/src/upgrade.rs",

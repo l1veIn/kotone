@@ -51,6 +51,7 @@ pub mod sdk;
 mod state_writes;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod upgrade_note;
 pub mod validate;
 
 pub use manifest::{

@@ -16,12 +16,12 @@ use kotone_core::settings::Settings;
 use kotone_plugin_interpreter::{upgrade, ID};
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
-pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<String>) {
+pub(crate) fn upgrade(settings: &mut Settings) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     let Some(entry) = settings.plugins.get_mut(ID) else {
         return (false, Vec::new());
     };
     let plan = upgrade::plan(&mut entry.settings_version, &mut entry.settings);
-    let mut notes = plan.notes;
+    let mut notes = crate::startup::upgrade::from_plugin_all(plan.notes);
     let pushes = super::old_data::drop_old_pushes(&mut entry.pushes, upgrade::PUSH_OFF_NOTES);
     notes.extend(pushes.notes);
     let changed = plan.changed || pushes.changed;
@@ -75,7 +75,13 @@ mod tests {
     #[test]
     fn the_old_push_switch_goes_and_a_switched_off_one_gets_a_note_once() {
         let mut off = settings_with(json!({"settingsVersion": 1, "pushes": {"lines": false}}));
-        assert_eq!(upgrade(&mut off), (true, vec![PUSH_OFF_NOTE.to_string()]));
+        assert_eq!(
+            upgrade(&mut off),
+            (
+                true,
+                vec![kotone_core::upgrade::notes::Said::reset(PUSH_OFF_NOTE)]
+            )
+        );
         assert!(off.plugins[ID].pushes.is_empty());
         assert!(PUSH_OFF_NOTE.contains("这局的同传") && PUSH_OFF_NOTE.contains("卡片"));
         // 属实：聊天里一直会记（选了弹幕也记），弹幕只管悬浮窗那一头；不说“由她的卡片显示译文”这种好像能替代推送开关的话
