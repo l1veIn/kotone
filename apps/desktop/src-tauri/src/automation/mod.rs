@@ -231,7 +231,34 @@ pub(crate) fn upgrade_library(
             )),
         }
     }
+    notes.extend(stale_settings_notes(library));
     notes
+}
+
+/// 第 4 步 10c：程序里用 `settings.update` 写 0.2.0 不认的设置（挪走的输出项、删掉的设置、插件以前的推送开关）的自动化各记一笔，
+/// 写明该改成什么。**程序不改写**（补丁可能是算出来的，照字改写怕改错；运行时 `stale_setting_in_patch` 照样拒，玩家照着改）。
+/// 只做一次（[`kotone_core::upgrade::MIGRATION_072_STALE_SETTINGS`]）；热键搬来的 `hotkey-*` 在热键那一步另记（那一步在这之后）。
+fn stale_settings_notes(library: &AutomationLibrary) -> Vec<Said> {
+    use kotone_core::upgrade::{
+        stale_settings_in_source, stale_settings_note, MIGRATION_072_STALE_SETTINGS,
+        STALE_FIX_IN_AUTOMATION,
+    };
+    match library.scan_once(MIGRATION_072_STALE_SETTINGS, &stale_settings_in_source) {
+        Ok(Some(found)) => found
+            .iter()
+            .map(|(name, fixes)| {
+                // 变化：程序没改，照着改才照旧
+                stale_settings_note(&format!("自动化「{name}」"), fixes, STALE_FIX_IN_AUTOMATION)
+            })
+            .collect(),
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            kotone_core::log::log(&format!(
+                "自动化升级（{MIGRATION_072_STALE_SETTINGS}）：没存上，下次启动再看：{e}"
+            ));
+            Vec::new()
+        }
+    }
 }
 
 /// 这个事件触发（名字或通配）盖得住 8a 起报得更多的哪几种英雄联盟事件（[`kotone_plugin_lol::WIDENED_EVENTS`]）。

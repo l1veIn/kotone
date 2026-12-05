@@ -206,14 +206,19 @@ pub fn match_recap_note(raw_config: &serde_json::Value) -> Option<Option<notes::
     }))
 }
 
+/// 旧的“自动卡片”总开关关过的那一笔（[`auto_cards_note`]）。这个开关只在 0.2.0-rc.8、rc.9 的「角色 → 交互」里有（叫“发自动卡片”），
+/// rc.10 起界面上没了、旧值只管插件那排开关的默认；“0.2.0 变了什么”那一页“恢复了默认的”那一条照同一个说法写（第 4 步 10c 审查）。
+/// 引用的是玩家认得的旧名字（术语表“交互”那一行也这么写），terminology 的扫描放行这一句。
+pub const AUTO_CARDS_OFF_NOTE: &str = "你以前关过“自动卡片”（0.2.0-rc.8、rc.9 在「角色 → 交互」里的那个开关）：插件的卡片现在是它自带的自动化，默认开，不想要可以在「自动化」页关掉";
+
 /// 升级（ADR 072，ADR 068 收尾）：配置文件原文里存过旧的“自动卡片”总开关 `agent.autoCards.enabled` 就返回 `Some`（存盘以后
 /// 就没了，所以只记一次）：玩家关过（false）时里面是给“0.2.0 变了什么”那一页的一笔——以前它关着时内置插件只有卡片的那些推送
 /// 都算关着，现在它们是插件自带的自动化、默认开；开着的恢复默认看不出变化，是 `Some(None)`。没存过是 None。
 pub fn auto_cards_note(raw_config: &serde_json::Value) -> Option<Option<notes::Said>> {
     let value = get_path(raw_config, AUTO_CARDS_ENABLED)?;
-    Some((value == &serde_json::Value::Bool(false)).then(|| {
-        notes::Said::reset("你以前关过“自动卡片”：插件的卡片现在是它自带的自动化，默认开，不想要可以在「自动化」页关掉")
-    }))
+    Some(
+        (value == &serde_json::Value::Bool(false)).then(|| notes::Said::reset(AUTO_CARDS_OFF_NOTE)),
+    )
 }
 
 /// 启动时的设置升级（ADR 072）：读进设置以后、任何一次存盘以前调（[`to_0_2`] 在它前面先备份）。先读配置文件原文（对局复盘的旧开关
@@ -280,7 +285,7 @@ pub fn stale_setting_in_patch(patch: &serde_json::Value) -> Option<String> {
         .map(|(id, _)| id)
     {
         return Some(format!(
-            "plugins.{id}.pushes 已不再使用（Kotone 0.2.0，插件的推送删了）：插件的卡片和提醒是它自带的自动化，\
+            "plugins.{id}.pushes 已不再使用（Kotone 0.2.0，插件以前的这排开关删了）：插件的卡片和提醒是它自带的自动化，\
              用 automation.list 看有哪些、开着没有，参数用 config.search automation.{id}.* 查、config.set 调；\
              整条不要了请玩家在「自动化」页关掉，或交给后台用 automation.delete 关（插件带的只会关掉、不会删）"
         ));
@@ -289,6 +294,101 @@ pub fn stale_setting_in_patch(patch: &serde_json::Value) -> Option<String> {
         .iter()
         .find(|old| get_path(patch, old).is_some())
         .map(|old| format!("{old} 已不再使用（Kotone 0.2.0），请去掉这一项"))
+}
+
+/// 第 4 步 10c：玩家存的自动化程序里用 `settings.update` 写 0.2.0 不再认的设置（[`stale_settings_in_source`]）的那一次检查，
+/// 只看不改（`kotone_script::library::AutomationLibrary::scan_once`；做过的记在自动化库的存盘文件里，只做一次）。
+pub const MIGRATION_072_STALE_SETTINGS: &str = "072-stale-settings";
+
+/// 改设置的那个工具的名字（[`stale_settings_in_source`] 认它）。
+pub const SETTINGS_UPDATE: &str = crate::catalog::host::foundation::TOOL_SETTINGS_UPDATE;
+
+/// 补丁里写到的 0.2.0 不再认的设置，每一项一句“写了什么、该怎么改”（[`MOVED_SETTINGS`]、[`DROPPED_SETTINGS`]、插件以前的
+/// `plugins.<id>.pushes`；[`stale_setting_in_patch`] 只说第一项、给她和外部 Agent 看，这里全列、给“0.2.0 变了什么”那一页）。
+pub fn stale_settings_in_patch(patch: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (old, new) in MOVED_SETTINGS {
+        if get_path(patch, old).is_some() {
+            out.push(format!("{old} 改成 {new}"));
+        }
+    }
+    for old in DROPPED_SETTINGS {
+        if get_path(patch, old).is_some() {
+            out.push(format!("{old} 不再使用，去掉"));
+        }
+    }
+    if let Some(plugins) = patch.get("plugins").and_then(|p| p.as_object()) {
+        for (id, value) in plugins {
+            if value.get("pushes").is_some() {
+                out.push(format!("plugins.{id}.pushes {PUSHES_GONE}"));
+            }
+        }
+    }
+    out
+}
+
+/// 插件以前的推送开关那一项怎么改。
+const PUSHES_GONE: &str =
+    "不再使用，去掉（插件的卡片和提醒现在是它自带的自动化，在「自动化」页开关、调参数）";
+
+/// 一段程序（玩家存的自动化）里调 `settings.update` 写 0.2.0 不再认的设置的，每一项一句“写了什么、该怎么改”。只看程序的字、
+/// 不跑（补丁可能是算出来的）：程序里调了 `settings.update`，又写着旧路径最后那一段的名字（和它上面那一段，例如 `assistant`
+/// 和 `danmakuFontSize`；点分的字符串也算）。宁可多说一句——这一笔只是提醒玩家去看，程序不改。
+pub fn stale_settings_in_source(source: &str) -> Vec<String> {
+    if !source.contains(SETTINGS_UPDATE) {
+        return Vec::new();
+    }
+    let word = |name: &str| has_word(source, name);
+    // 旧路径看最后两段（结尾是 `enabled` 的去掉它再看：`agent.autoCards.enabled` 看 `agent`、`autoCards`）
+    let mentions = |path: &str| {
+        let mut parts: Vec<&str> = path.split('.').collect();
+        if parts.len() > 1 && parts.last() == Some(&"enabled") {
+            parts.pop();
+        }
+        parts[parts.len().saturating_sub(2)..]
+            .iter()
+            .all(|part| word(part))
+    };
+    let mut out = Vec::new();
+    for (old, new) in MOVED_SETTINGS {
+        if mentions(old) {
+            out.push(format!("{old} 改成 {new}"));
+        }
+    }
+    for old in DROPPED_SETTINGS {
+        if mentions(old) {
+            out.push(format!("{old} 不再使用，去掉"));
+        }
+    }
+    if word("plugins") && word("pushes") {
+        out.push(format!("plugins.<插件>.pushes {PUSHES_GONE}"));
+    }
+    out
+}
+
+/// `name` 在 `text` 里作为一个完整的名字出现（前后不是字母、数字、下划线）。
+fn has_word(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
+/// 自动化的程序里写了不再认的设置：去哪改（[`stale_settings_note`]）。
+pub const STALE_FIX_IN_AUTOMATION: &str = "程序没改，去「自动化」页照着改";
+/// 留着的旧“调工具”热键（参数在界面上改不了）写了不再认的设置：怎么办（[`stale_settings_note`]）。
+pub const STALE_FIX_IN_HOTKEY: &str =
+    "这条热键的参数在界面上改不了：去「设置 → 热键」删掉它，照着写一条自动化再绑上";
+
+/// 用 `settings.update` 写了不再认的设置的那一条（`owner`，例如“自动化「…」”）给“0.2.0 变了什么”的一笔：哪几项、该怎么改，
+/// `fix` 是去哪改（[`STALE_FIX_IN_AUTOMATION`] / [`STALE_FIX_IN_HOTKEY`]）。算“别的变化”：没改写，玩家照着改一下才照旧。
+pub fn stale_settings_note(owner: &str, fixes: &[String], fix: &str) -> notes::Said {
+    notes::Said::changed(format!(
+        "{owner}用 settings.update 写的设置 0.2.0 不认了，跑到那一句会被拒：{}。{fix}",
+        fixes.join("；")
+    ))
 }
 
 /// `settings.update` 的补丁写了挪走的旧路径：（旧路径，新路径）。没写是 None。
@@ -726,6 +826,84 @@ pub fn lua_round_trips(args: &serde_json::Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 第 4 步 10c：`settings.update` 写旧路径的，补丁里每一项都列出来、说该怎么改；程序里照字认（调了 settings.update、写着旧路径
+    /// 最后两段的名字），别的程序、只写了一半名字的不算。
+    #[test]
+    fn stale_settings_are_listed_with_what_to_write_instead() {
+        let patch = serde_json::json!({
+            "assistant": {"danmakuFontSize": 20, "bubble": {}},
+            "agent": {"autoCards": {"enabled": false}},
+            "plugins": {"lol": {"pushes": {"a": false}}, "cs2": {"enabled": true}},
+            "output": {"bubble": {}}
+        });
+        assert_eq!(
+            stale_settings_in_patch(&patch),
+            [
+                "assistant.danmakuFontSize 改成 output.danmaku.fontSize",
+                "assistant.bubble 改成 output.bubble",
+                "agent.autoCards.enabled 不再使用，去掉",
+                format!("plugins.lol.pushes {PUSHES_GONE}").as_str(),
+            ]
+        );
+        assert!(stale_settings_in_patch(&serde_json::json!({"output": {"bubble": {}}})).is_empty());
+        // 列出来的每一项运行时都会被拒（[`stale_setting_in_patch`]），反过来也一样
+        let single = |path: &str| {
+            let mut patch = serde_json::json!(1);
+            for part in path.rsplit('.') {
+                patch = serde_json::json!({ part: patch });
+            }
+            patch
+        };
+        for path in MOVED_SETTINGS
+            .iter()
+            .map(|(old, _)| *old)
+            .chain(DROPPED_SETTINGS.iter().copied())
+            .chain(["plugins.lol.pushes"])
+        {
+            let patch = single(path);
+            assert!(stale_setting_in_patch(&patch).is_some(), "{path}");
+            let listed = stale_settings_in_patch(&patch);
+            assert_eq!(listed.len(), 1, "{path}");
+            assert!(listed[0].starts_with(path), "{path}：{listed:?}");
+        }
+
+        let source = r#"tool("settings.update", {patch = {assistant = {danmakuFontSize = 24}, agent = {matchRecap = false}}})"#;
+        assert_eq!(
+            stale_settings_in_source(source),
+            [
+                "assistant.danmakuFontSize 改成 output.danmaku.fontSize",
+                "agent.matchRecap 不再使用，去掉"
+            ]
+        );
+        let pushes =
+            r#"tool("settings.update", {patch = {plugins = {lol = {pushes = {x = false}}}}})"#;
+        assert_eq!(stale_settings_in_source(pushes).len(), 1);
+        // 没调 settings.update；写的是新路径；名字只是更长的名字的一截
+        assert!(stale_settings_in_source("say('assistant danmakuFontSize')").is_empty());
+        assert!(stale_settings_in_source(
+            r#"tool("settings.update", {patch = {output = {danmaku = {fontSize = 24}}}})"#
+        )
+        .is_empty());
+        assert!(stale_settings_in_source(
+            r#"tool("settings.update", {patch = {assistant2 = {danmakuFontSizeX = 1}}})"#
+        )
+        .is_empty());
+        let note = stale_settings_note(
+            "自动化「调字号」",
+            &stale_settings_in_source(source),
+            STALE_FIX_IN_AUTOMATION,
+        );
+        assert_eq!(note.kind, notes::Kind::Changed);
+        assert!(
+            note.contains("自动化「调字号」用 settings.update"),
+            "{note}"
+        );
+        assert!(
+            note.contains("assistant.danmakuFontSize 改成 output.danmaku.fontSize"),
+            "{note}"
+        );
+    }
 
     /// ADR 072 入口（第 4 步 10b）：新装（`KOTONE_HOME` 里还没有配置）读配置时直接写出 `configVersion: 2`——不备份、不记、不存第二次。
     #[test]

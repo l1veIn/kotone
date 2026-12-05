@@ -457,6 +457,18 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
         booted.notes[2],
         kotone_plugin_voice_input::upgrade::notes::KEYS_CONFIRMED
     );
+    // 替你确认过了，前面那一笔就不再说“第一次按之前要去确认一次”（第 4 步 10c，两句不打架）
+    assert!(
+        booted.notes.iter().all(|n| !n.contains("确认一次")
+            || *n == kotone_plugin_voice_input::upgrade::notes::KEYS_CONFIRMED),
+        "{:#?}",
+        booted.notes
+    );
+    assert!(
+        booted.notes[1].ends_with("“切换频道”"),
+        "{}",
+        booted.notes[1]
+    );
     recorded_as(
         &booted,
         &[
@@ -1197,4 +1209,53 @@ fn every_upgrade_note_constant_carries_its_kind() {
         assert_eq!(said.kind, *kind, "{}", said.what);
         assert_eq!(note.kind, Some(*kind), "{}", note.what);
     }
+}
+
+/// 第 4 步 10c：玩家自己写的自动化里用 `settings.update` 写旧路径（挪走的输出项、插件以前的推送开关）的，升级不改写程序，
+/// 自动化那一步各记一笔“别的变化”，写明哪条、该改成什么；运行时照样被拒（同一个旧路径）。只记一次，写新路径的不记。
+#[test]
+fn automations_writing_old_setting_paths_are_noted_not_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("automations.json");
+    let source = "tool('settings.update', {patch = {assistant = {danmakuFontSize = 24}, plugins = {lol = {pushes = {x = false}}}}})";
+    write_json(
+        &path,
+        &json!({"version": 1, "nextId": 3, "automations": [
+            {"id": "auto-1", "name": "调字号", "params": [],
+             "action": {"kind": "program", "source": source},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1},
+            {"id": "auto-2", "name": "新写法", "params": [],
+             "action": {"kind": "program", "source": "tool('settings.update', {patch = {output = {danmaku = {fontSize = 24}}}})"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1}
+        ]}),
+    );
+    let library = kotone_script::library::AutomationLibrary::open(path.clone()).unwrap();
+    let notes = super::upgrade_library(&library, &[]);
+    let stale: Vec<&Said> = notes
+        .iter()
+        .filter(|n| n.contains("0.2.0 不认了"))
+        .collect();
+    assert_eq!(stale.len(), 1, "{notes:?}");
+    assert_eq!(stale[0].kind, Kind::Changed);
+    assert!(stale[0].contains("自动化「调字号」"), "{}", stale[0]);
+    assert!(
+        stale[0].contains("assistant.danmakuFontSize 改成 output.danmaku.fontSize"),
+        "{}",
+        stale[0]
+    );
+    assert!(stale[0].contains("plugins.<插件>.pushes"), "{}", stale[0]);
+    assert!(!notes.iter().any(|n| n.contains("新写法")), "{notes:?}");
+    assert_eq!(
+        library.get("auto-1").unwrap().action.source(),
+        source,
+        "程序不改写"
+    );
+    // 运行时照样拒的是同一个旧路径
+    let patch = json!({"assistant": {"danmakuFontSize": 24}});
+    assert!(kotone_core::upgrade::stale_setting_in_patch(&patch)
+        .unwrap()
+        .starts_with("assistant.danmakuFontSize"));
+    drop(library);
+    let again = kotone_script::library::AutomationLibrary::open(path).unwrap();
+    assert!(super::upgrade_library(&again, &[]).is_empty(), "只记一次");
 }

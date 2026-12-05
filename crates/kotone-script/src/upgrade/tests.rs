@@ -437,3 +437,49 @@ fn hotkey_upgrade_notes_carry_their_kind() {
     assert_eq!(kind_of("“启动 / 停止本地语音识别”的热键"), Kind::Reset);
     assert_eq!(up.notes.len(), 5, "{:?}", up.notes);
 }
+
+/// 第 4 步 10c：旧的“调工具”热键用 `settings.update` 写了 0.2.0 不认的设置（挪走的输出项、插件的推送开关）：搬成的自动化程序照原样
+/// 生成（不改写），记一笔“别的变化”写明该改成什么；搬不成、留着的热键也记一笔，说去「设置 → 热键」删掉、照着写一条自动化。写新路径的不记。
+#[test]
+fn tool_hotkeys_writing_stale_settings_get_a_note_and_keep_their_program() {
+    use kotone_core::upgrade::notes::Kind;
+    let old = table(json!([
+        {"key": "F1", "tool": "settings.update", "args": {"patch": {"assistant": {"danmakuFontSize": 24}}}, "id": "t1"},
+        {"key": "F2", "tool": "settings.update", "args": {"patch": {"plugins": {"lol": {"pushes": {"x": false}}}, "list": []}}, "id": "t2"},
+        {"key": "F3", "tool": "settings.update", "args": {"patch": {"output": {"danmaku": {"fontSize": 24}}}}, "id": "t3"}
+    ]));
+    let up = two_kinds_of_hotkeys(&old, &callable, &|_| false, 1).unwrap();
+    let generated = up.automations.iter().find(|a| a.id == "hotkey-t1").unwrap();
+    assert_eq!(
+        generated.action.source(),
+        r#"tool("settings.update", {patch = {assistant = {danmakuFontSize = 24}}})"#,
+        "程序照原样，不改写"
+    );
+    let stale: Vec<_> = up
+        .notes
+        .iter()
+        .filter(|n| n.contains("0.2.0 不认了"))
+        .collect();
+    assert_eq!(stale.len(), 2, "{:?}", up.notes);
+    assert!(stale.iter().all(|n| n.kind == Kind::Changed));
+    assert!(
+        stale[0].contains("自动化「热键：调用 settings.update」（热键「F1」搬来的）"),
+        "{}",
+        stale[0]
+    );
+    assert!(
+        stale[0].contains("assistant.danmakuFontSize 改成 output.danmaku.fontSize"),
+        "{}",
+        stale[0]
+    );
+    assert!(stale[0].contains(kotone_core::upgrade::STALE_FIX_IN_AUTOMATION));
+    assert!(stale[1].contains("热键「F2」"), "{}", stale[1]);
+    assert!(stale[1].contains("plugins.lol.pushes"), "{}", stale[1]);
+    assert!(stale[1].contains(kotone_core::upgrade::STALE_FIX_IN_HOTKEY));
+    assert!(
+        !up.notes
+            .iter()
+            .any(|n| n.contains("F3") && n.contains("不认了")),
+        "新路径不记"
+    );
+}

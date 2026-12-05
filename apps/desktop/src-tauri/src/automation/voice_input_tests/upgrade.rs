@@ -611,6 +611,80 @@ fn migrated_companions_count_as_confirmed() {
     started.close();
 }
 
+/// 第 4 步 10c 审查：搬过来的附带键记的那一笔，后半句“第一次按之前要去确认一次”什么时候去掉。`moved` 是 rc.17 搬过来的那几条附带
+/// 自动化、一笔带着那半句的说明。
+fn confirm_first_note(started: &Started) -> crate::plugins::voice_input::Moved {
+    crate::plugins::voice_input::Moved {
+        notes: vec![kotone_plugin::upgrade_note::Said::changed(format!(
+            "热键「F8」搬到了“切换频道”{}",
+            vi::upgrade::notes::CONFIRM_FIRST
+        ))],
+        migrated: started.migrated.clone(),
+        ..Default::default()
+    }
+}
+
+/// 已经允许过了（权限表语音输入那一行里有这几个工具）：不用再写，那半句去掉，也不记“替你确认过了”。
+#[test]
+fn already_allowed_companions_drop_the_confirm_first_half() {
+    let home = tempfile::tempdir().unwrap();
+    place(home.path(), "config-0.2.0-rc.17-full.json");
+    let started = start(home.path());
+    assert!(!started.migrated.is_empty());
+    let mut granted = table();
+    let row = granted.plugin_automations.get_mut(vi::ID).unwrap();
+    for (tool, side_effects) in crate::plugins::voice_input::migrated_confirmations(
+        &ToolRules::of(Settings::default()).for_plugin(vi::ID, table()),
+        &started.library,
+        &started.migrated,
+    ) {
+        row.tools.insert(tool, side_effects);
+    }
+    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, granted);
+    let mut moved = confirm_first_note(&started);
+    crate::plugins::voice_input::confirm_migrated(&rules, &started.library, &mut moved, &|_| {
+        panic!("已经允许过了，不用再写")
+    });
+    assert_eq!(moved.notes.len(), 1, "{:?}", moved.notes);
+    assert_eq!(moved.notes[0].what, "热键「F8」搬到了“切换频道”");
+    started.close();
+}
+
+/// 权限表里语音输入那一行判附带自动化调的工具是“禁止”（切换频道的 `game_chat.channel_next`）：按了也不生效，不替玩家确认，那半句
+/// 照留，不说“按了就生效”。插件带的自动化只照插件自己那一行判（不借她那一行的规则）；自带插件那一行对这几个工具给不出“禁止”，
+/// 这里把那一行设成没点过“好”的样子（第一档关着，整行都是禁止）造出来。
+#[test]
+fn forbidden_companions_keep_the_confirm_first_half() {
+    let home = tempfile::tempdir().unwrap();
+    place(home.path(), "config-0.2.0-rc.17-full.json");
+    let started = start(home.path());
+    let mut forbid = table();
+    let row = forbid.plugin_automations.get_mut(vi::ID).unwrap();
+    row.builtin = false;
+    row.accepted = false;
+    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, forbid);
+    let automation = started
+        .library
+        .get(&format!("{}.channel-next", vi::ID))
+        .unwrap();
+    assert!(
+        matches!(
+            rules.state("game_chat.channel_next", Some(&automation.confirmed)),
+            crate::automation::ToolState::Blocked(_)
+        ),
+        "前提：禁止了就是调不了"
+    );
+    let mut moved = confirm_first_note(&started);
+    crate::plugins::voice_input::confirm_migrated(&rules, &started.library, &mut moved, &|_| {
+        panic!("有调不了的，不替玩家确认")
+    });
+    assert_eq!(moved.notes.len(), 1, "{:?}", moved.notes);
+    assert!(moved.notes[0]
+        .what
+        .ends_with(vi::upgrade::notes::CONFIRM_FIRST));
+    started.close();
+}
+
 /// “变了什么”里每次启动都会再试的那几笔（例如没搬成的原因）同一句只记一次。
 #[test]
 fn the_same_upgrade_note_is_remembered_once() {

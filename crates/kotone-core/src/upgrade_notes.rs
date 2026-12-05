@@ -20,6 +20,25 @@ use serde_json::Value;
 /// 文件名（`KOTONE_HOME` 下）。
 pub const FILE: &str = "upgrade-notes.json";
 
+/// 玩家在“0.2.0 变了什么”那一页点过“知道了”（第 4 步 10c）：`<KOTONE_HOME>/upgrade-notes-seen.json`（`{"seenAtMs": …}`）。只看这个
+/// 文件在不在：在就不再自动打开那一页（「关于」里照样能再看）。单放一个文件、不进 `config.json`：它不是设置（配置目录、她的
+/// `config.set` 都不该看到它），也不碰 `upgrade-notes.json` 的格式（那是一个数组）。
+pub const SEEN_FILE: &str = "upgrade-notes-seen.json";
+
+/// 玩家点过“知道了”没有（[`SEEN_FILE`]）。
+pub fn seen(home: &Path) -> bool {
+    home.join(SEEN_FILE).is_file()
+}
+
+/// 记下玩家点了“知道了”（[`SEEN_FILE`]；再点一次只改时间）。
+pub fn mark_seen(home: &Path) -> Result<(), String> {
+    let bytes =
+        serde_json::to_vec_pretty(&serde_json::json!({ "seenAtMs": crate::clock::now_ms() }))
+            .map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    std::fs::write(home.join(SEEN_FILE), bytes).map_err(|e| e.to_string())
+}
+
 /// 升级链各步的名字（`step` 字段；按启动时的先后）。
 pub const STEPS: &[(&str, &str)] = &[
     (STEP_BACKUP, "升级以前的备份"),
@@ -362,6 +381,23 @@ mod tests {
         assert_eq!(notes[0].kind, Some(Kind::Carried), "以前的照说法补上");
         assert_eq!(notes[0].step, None);
         assert_eq!(notes.len(), 3);
+    }
+
+    /// “知道了”单记在 [`SEEN_FILE`]：记之前没有、记了以后有，`upgrade-notes.json` 一字不动。
+    #[test]
+    fn seen_is_its_own_file_and_leaves_the_notes_alone() {
+        let home = tempfile::tempdir().unwrap();
+        remember(home.path(), STEP_HOTKEYS, &[Said::carried("说话键照旧")]);
+        let before = std::fs::read(home.path().join(FILE)).unwrap();
+        assert!(!seen(home.path()));
+        mark_seen(home.path()).unwrap();
+        assert!(seen(home.path()));
+        mark_seen(home.path()).unwrap();
+        assert!(seen(home.path()));
+        assert_eq!(std::fs::read(home.path().join(FILE)).unwrap(), before);
+        let raw: Value =
+            serde_json::from_slice(&std::fs::read(home.path().join(SEEN_FILE)).unwrap()).unwrap();
+        assert!(raw["seenAtMs"].as_u64().is_some());
     }
 
     /// 同一句只记一次（每次启动都会再试、再说一遍的那几笔）。

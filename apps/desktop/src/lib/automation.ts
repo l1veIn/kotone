@@ -145,6 +145,8 @@ export interface Automation {
   instance?: AutomationInstance | null;
   /** 从插件带的哪条自动化复制来的：界面写“不再跟着插件更新”。 */
   forkedFrom?: ForkedFrom | null;
+  /** 升级时按对照表改写过程序里的旧名字（ADR 072：“0.2.0 变了什么”那一页列“已按新名字改写”）；再存一次就没了。 */
+  renamedIn?: string | null;
 }
 
 /** 插件带的自动化现在为什么不跑：插件关着 / 第三方插件要等权限里允许（ADR 067 第 3 期）。 */
@@ -459,12 +461,12 @@ const previewTemplates: AutomationTemplate[] = [
 
 /** 测试和演示可以在页面加载前放 `window.__kotoneAutomationSeed`（`[{name, source, createdBy?, description?}]`）：当作她或
  * 外部 Agent 存的（默认 companion），加在示例数据后面。 */
-type PreviewSeed = { name: string; source: string; createdBy?: Automation["createdBy"]; description?: string; on?: Trigger };
+type PreviewSeed = { name: string; source: string; createdBy?: Automation["createdBy"]; description?: string; on?: Trigger; renamedIn?: string };
 const seeds = typeof window === "undefined" ? undefined : (window as unknown as { __kotoneAutomationSeed?: PreviewSeed[] }).__kotoneAutomationSeed;
 previewAutomations = [...previewAutomations, ...(Array.isArray(seeds) ? seeds : []).map((seed, index): PreviewAutomation => ({
   id: `preview-seed-${index + 1}`, name: seed.name, description: seed.description ?? "", createdBy: seed.createdBy ?? "companion",
   createdAtMs: t0, updatedAtMs: t0, params: [], action: { kind: "program", source: seed.source }, ...previewUses(seed.source),
-  on: seed.on ?? null,
+  on: seed.on ?? null, ...(seed.renamedIn ? { renamedIn: seed.renamedIn } : {}),
 }))];
 
 /** 测试和演示可以在页面加载前放 `window.__kotonePluginAutomationSeed`（后端 `automation_get` 给的插件带的自动化，带

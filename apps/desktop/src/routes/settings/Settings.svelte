@@ -29,6 +29,8 @@
   import type { ElevationNoticeReason } from "../../lib/ipc/contracts";
   import InjectionBlockedDialog from "../../lib/components/InjectionBlockedDialog.svelte";
   import UpdateDialog from "../../lib/components/UpdateDialog.svelte";
+  import UpgradeNotesDialog from "../../lib/components/UpgradeNotesDialog.svelte";
+  import { getUpgradeNotes } from "../../lib/upgradeNotes";
   import PluginGrantDialog from "../../lib/components/plugins/PluginGrantDialog.svelte";
   import { appState } from "../../lib/stores/state";
   import Onboarding from "./Onboarding.svelte";
@@ -189,6 +191,8 @@
     elevationNoticeShown = true;
     elevationNotice = reason;
   }
+  /** “0.2.0 变了什么”（ADR 072）：升级以后第一次打开时出来（记下了几笔、还没点过“知道了”）；「关于」里能再打开。 */
+  let upgradeNotesOpen = $state(false);
   /** 模拟输入被系统拦截的排查引导弹窗（SendInput 0/N 时弹出；同一错误只弹一次） */
   let showBlockedDialog = $state(false);
   let blockedDismissedFor = $state<string | null>(null);
@@ -230,6 +234,9 @@
       if (startup.onboarding === "always" || (startup.onboarding === "auto" && !s.ui.firstRunCompleted)) {
         onboarding = {};
       }
+      // 升级过（记下了几笔）、还没点过“知道了”：打开“0.2.0 变了什么”（新装的没有记下的，不出来）
+      const upgrade = await getUpgradeNotes().catch(() => null);
+      if (upgrade && upgrade.notes.length > 0 && !upgrade.seen) upgradeNotesOpen = true;
       // 管理员身份（ADR 044 D1）：还没用现在的说法问过 → 先说明一句再弹 UAC（启动时后端没有自动重开）；
       // 不是管理员身份、这次启动已经发现用不了（窗口打开得晚）→ 补上“用不了什么”。浏览器预览里 supported = false。
       const st = await getElevationStatus().catch(() => null);
@@ -301,7 +308,8 @@
 </script>
 
 <svelte:window bind:innerWidth={viewportWidth} />
-<div class="flex h-full flex-col overflow-hidden bg-sidebar text-foreground" data-testid="app-frame">
+<!-- data-ready：启动时那一串（读设置、新手引导、要不要打开“0.2.0 变了什么”、管理员身份）都做完了（e2e 等它，不靠时间） -->
+<div class="flex h-full flex-col overflow-hidden bg-sidebar text-foreground" data-testid="app-frame" data-ready={loading ? undefined : "true"}>
   <!-- 外部 Agent 要做有影响的事时的确认卡片（ADR 059 第 2 期）：哪一页都看得到 -->
   <ExternalAgentAsks />
   <!-- 自绘标题栏（decorations:false）：侧边栏开关 + 本地识别状态（只在用本地识别时）+ 窗口控制 -->
@@ -348,7 +356,7 @@
       <!-- 插件的 App 占满内容区（宿主不在下面留白） -->
       {#key page}<PluginPage id={pluginOfPage(page) ?? ""} open={pluginOpen} />{/key}
     {:else}
-      <AboutPage onOpenCharacter={() => (page = "character")} />
+      <AboutPage onOpenCharacter={() => (page = "character")} onOpenUpgradeNotes={() => (upgradeNotesOpen = true)} />
     {/if}
 
     <!-- 底部留白（提示在右上角，见 Sonner） -->
@@ -368,6 +376,9 @@
   <!-- 管理员身份的说明（ADR 044 D1，盖在新手引导上面：先决定要不要以管理员身份重开）；“用不了什么”等引导结束再说 -->
   {#if adminExplain && !loading}
     <AdminExplainDialog elevated={adminExplain.elevated} revision={adminExplain.revision} onClose={() => (adminExplain = null)} />
+  {:else if upgradeNotesOpen && !loading && !onboarding}
+    <!-- “0.2.0 变了什么”（ADR 072）：管理员身份的说明先说完、新手引导走完再出来 -->
+    <UpgradeNotesDialog onClose={() => (upgradeNotesOpen = false)} onOpenAutomation={() => navigate("automation")} />
   {:else if elevationNotice && !loading && !onboarding}
     <ElevationNotice reason={elevationNotice} onClose={() => (elevationNotice = null)} />
   {/if}

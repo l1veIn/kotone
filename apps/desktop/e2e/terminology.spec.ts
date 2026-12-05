@@ -6,7 +6,7 @@
 //    设置说明、系统提示和工具说明、README、官网。注释、日志、测试不查。
 // 3. inlang 插件从 node_modules 读，不从网上拉（编译时不联网、不跑网上下载的代码）。
 import { expect, test } from "@playwright/test";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -265,13 +265,22 @@ test("words the glossary says not to use stay out of everything players see or s
       why: "说话队列配置项的搜索标签：同上，玩家说“推送太吵了”时 config.search 要找得到" },
     { file: "crates/kotone-agent/src/prompt.rs", word: "推送", text: "玩家嫌推送、提醒太多太吵",
       why: "提示词里转述玩家的原话（玩家还会这么说），不是她对玩家的说法" },
+    // 第 4 步 10c 审查：“0.2.0 变了什么”那一页要说清是哪个旧开关去掉了，玩家只认得它当时的名字；照术语表“交互”那一行的写法加引号引用
+    // （“原来的‘自动卡片’总开关去掉了”），只在这两处、只说它是以前的开关
+    { file: "messages/zh-CN/system.json system_upgrade_reset_plugin_switches", word: "自动卡片",
+      text: "0.2.0-rc.8、rc.9 在「角色 → 交互」里的“自动卡片”开关",
+      why: "升级说明引用 rc.8、rc.9 里那个开关的旧名字（玩家认得的名字），说它现在去哪了" },
+    { file: "crates/kotone-core/src/upgrade.rs", word: "自动卡片", text: "你以前关过“自动卡片”（0.2.0-rc.8、rc.9 在「角色 → 交互」里的那个开关）",
+      why: "升级时记的那一笔：同一个旧开关、同一个说法（和上一条对上）" },
   ];
   // `only`：只查这几个词（第 9b 期补上的几处扫描先只查“推送”：扫出来的别的词是以前就有的，另记，见 9b 报告）
   const check = (where: string, text: string, only?: string[]) => {
     banned.forEach((word, index) => {
       if (only && !only.includes(word)) return;
       if (!patterns[index].test(text)) return;
-      if (allowed.some((a) => where.startsWith(`${a.file}:`) && a.word === word && (a.exact ? text === a.text : text.includes(a.text)))) return;
+      // 文件按“文件:行号”认；文案按“文件 键”整个对上
+      const at = (file: string) => where.startsWith(`${file}:`) || where === file;
+      if (allowed.some((a) => at(a.file) && a.word === word && (a.exact ? text === a.text : text.includes(a.text)))) return;
       hits.push(`${where}: 「${word}」 ${text.slice(0, 80)}`);
     });
   };
@@ -325,6 +334,14 @@ test("words the glossary says not to use stay out of everything players see or s
     "apps/desktop/src-tauri/src/companion/call.rs",
     "apps/desktop/src-tauri/src/tray.rs",
     "apps/desktop/src-tauri/src/companion/companion.rs",
+    // 升级时记进“0.2.0 变了什么”那一页的几笔（ADR 072，第 4 步 10c 审查补上）：本体的几步、自动化和热键那一步、各插件自己的升级、
+    // 游戏库记说明的地方（`library.rs` 里搬旧游戏配置那几笔）
+    ...readdirSync(join(repo, "crates", "kotone-core", "src"))
+      .filter((name) => /^upgrade.*\.rs$/.test(name) && !name.endsWith("_tests.rs"))
+      .map((name) => `crates/kotone-core/src/${name}`),
+    "crates/kotone-script/src/upgrade.rs",
+    ...pluginIds.filter((id) => existsSync(join(pluginsDir, id, "src", "upgrade.rs"))).map((id) => `plugins/${id}/src/upgrade.rs`),
+    "plugins/game-library/src/library.rs",
   ];
   for (const file of rust) {
     for (const [line, value] of rustStrings(join(repo, file))) check(`${file}:${line}`, value);

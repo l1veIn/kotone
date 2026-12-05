@@ -533,9 +533,7 @@ pub fn hotkeys(
                 old_keys.join("、")
             );
             if *target != "resend-last" {
-                note.push_str(
-                    "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入」确认一次",
-                );
+                note.push_str(notes::CONFIRM_FIRST);
             }
             plan.notes.push(Said::carried(note));
         }
@@ -635,6 +633,11 @@ pub mod notes {
             "以前的识别记录（{old}）这次没复制成：{error}。下次打开 Kotone 会再试，原来的记录没动"
         ))
     }
+
+    /// 频道切换、文字处理那几个键搬过来时那一笔的后半句（[`super::hotkeys`] 接在“……照旧”后面）。外壳升级时替玩家确认成了（记
+    /// [`KEYS_CONFIRMED`]），或者本来就不用确认，就把这半句去掉再记（第 4 步 10c：不然紧跟着“替你确认过了”自相矛盾）；这里的原文不改。
+    pub const CONFIRM_FIRST: &str =
+        "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入」确认一次";
 
     /// 搬过来键的附带自动化替玩家确认过了。
     /// [`KEYS_CONFIRMED`] 算哪一类：照搬。

@@ -138,30 +138,24 @@ pub(crate) fn move_old_hotkeys(
     if (context.in_process)(ID) && !moved.migrated.is_empty() {
         let rules = crate::automation::ToolRules::of(context.repo.snapshot())
             .for_plugin(ID, (context.table)());
-        let tools = migrated_confirmations(&rules, context.library, &moved.migrated);
-        if !tools.is_empty() {
-            let granted = kotone_core::permissions::store::set_plugin_automations_in(
+        let grant = |tools: &[(String, Vec<String>)]| {
+            kotone_core::permissions::store::set_plugin_automations_in(
                 context.home,
                 ID,
                 |row| {
                     if !row.builtin {
                         return Err("不是 Kotone 自带的插件".into());
                     }
-                    for (tool, side_effects) in &tools {
+                    for (tool, side_effects) in tools {
                         row.tools.insert(tool.clone(), side_effects.clone());
                     }
                     Ok(())
                 },
                 context.games,
-            );
-            match granted {
-                Ok(_) => moved.notes.push(kotone_plugin::upgrade_note::Said::new(
-                    upgrade::notes::KEYS_CONFIRMED_KIND,
-                    upgrade::notes::KEYS_CONFIRMED,
-                )),
-                Err(why) => moved.notes.push(upgrade::notes::keys_need_confirming(&why)),
-            }
-        }
+            )
+            .map(|_| ())
+        };
+        confirm_migrated(&rules, context.library, &mut moved, &grant);
     }
     let notes = crate::startup::upgrade::from_plugin_all(moved.notes);
     kotone_core::upgrade::notes::remember_once(
@@ -174,6 +168,72 @@ pub(crate) fn move_old_hotkeys(
         no_default: moved.no_default,
         notes,
         saved: moved.saved,
+    }
+}
+
+/// 把要确认的工具（工具，副作用）写进权限表语音输入那一行（[`confirm_migrated`]）。
+pub(crate) type Grant<'a> = dyn Fn(&[(String, Vec<String>)]) -> Result<(), String> + 'a;
+
+/// 搬过来的附带键当成玩家确认过（[`migrated_confirmations`] 交给 `grant` 写进权限表那一行），记一笔写成了没有。**就绪了**（搬过来的
+/// 附带自动化找得到、程序读得出、调的每个工具照现在的规矩都能调，要在插件页确认的那几个也已经写成功）才把那几笔里“第一次按之前要去
+/// 确认一次”的后半句去掉；有关着的、禁止的、要在「自动化」页允许的，或者读不出来的，不替玩家确认、那几笔照原样（第 4 步 10c 审查）。
+pub(crate) fn confirm_migrated(
+    rules: &crate::automation::ToolRules,
+    library: &AutomationLibrary,
+    moved: &mut Moved,
+    grant: &Grant<'_>,
+) {
+    // 有调不了的（关着、禁止、要在「自动化」页允许、读不出来）：不替玩家确认，那几笔照原样（“按了就生效”说不上）
+    if !migrated_callable(rules, library, &moved.migrated) {
+        return;
+    }
+    let tools = migrated_confirmations(rules, library, &moved.migrated);
+    if !tools.is_empty() {
+        match grant(&tools) {
+            Ok(()) => moved.notes.push(kotone_plugin::upgrade_note::Said::new(
+                upgrade::notes::KEYS_CONFIRMED_KIND,
+                upgrade::notes::KEYS_CONFIRMED,
+            )),
+            Err(why) => {
+                moved.notes.push(upgrade::notes::keys_need_confirming(&why));
+                return;
+            }
+        }
+    }
+    drop_confirm_first(&mut moved.notes);
+}
+
+/// 搬过来键的附带自动化（`ids`）都找得到、程序读得出，调的每个工具照现在的规矩（`rules`）都能调，或者只差在插件页确认
+/// （[`migrated_confirmations`] 会替玩家写上）。
+fn migrated_callable(
+    rules: &crate::automation::ToolRules,
+    library: &AutomationLibrary,
+    ids: &[String],
+) -> bool {
+    use crate::automation::ToolState;
+    ids.iter().all(|id| {
+        let Some(automation) = library.get(id) else {
+            return false;
+        };
+        let Ok(tools) = kotone_script::library::tools_called(automation.action.source()) else {
+            return false;
+        };
+        tools.iter().all(|tool| {
+            matches!(
+                rules.state(tool, Some(&automation.confirmed)),
+                ToolState::Ready | ToolState::PluginConfirm(_)
+            )
+        })
+    })
+}
+
+/// 搬过来的附带键已经按了就生效时，记的那几笔去掉“第一次按之前要去确认一次”那半句（[`upgrade::notes::CONFIRM_FIRST`]；插件里的原文
+/// 不改，只改升级这一路记下的说法，第 4 步 10c）。
+fn drop_confirm_first(notes: &mut [kotone_plugin::upgrade_note::Said]) {
+    for note in notes {
+        if let Some(kept) = note.what.strip_suffix(upgrade::notes::CONFIRM_FIRST) {
+            note.what = kept.to_string();
+        }
     }
 }
 

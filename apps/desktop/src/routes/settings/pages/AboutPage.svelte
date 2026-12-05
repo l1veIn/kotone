@@ -10,6 +10,7 @@
   import { isTauri, openExternal } from "../../../lib/ipc";
   import { toast, errText, patchSettings, settingsStore } from "../../../lib/stores/ui";
   import { checkForUpdates, type UpdateCheckResult } from "../../../lib/updater";
+  import { getUpgradeNotes } from "../../../lib/upgradeNotes";
   import stickerProud from "../../../assets/brand/stickers/proud.webp";
   import SettingsPage from "../../../lib/components/settings/SettingsPage.svelte";
   import SettingsSection from "../../../lib/components/settings/SettingsSection.svelte";
@@ -19,8 +20,17 @@
   import { ChevronRight, RefreshCw } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
 
-  /** 角色详情页入口回调：由 Settings 切换至 CharacterPage 全屏档案视图 */
-  let { onOpenCharacter }: { onOpenCharacter: () => void } = $props();
+  /** 角色详情页入口回调：由 Settings 切换至 CharacterPage 全屏档案视图；“0.2.0 变了什么”由 Settings 打开 */
+  let { onOpenCharacter, onOpenUpgradeNotes }: { onOpenCharacter: () => void; onOpenUpgradeNotes: () => void } = $props();
+
+  /** 升级过（记下了几笔）才有“0.2.0 变了什么”的入口；新装的不显示（ADR 072） */
+  let upgraded = $state(false);
+  /** 查过了（e2e 等它再断言入口有没有） */
+  let upgradeChecked = $state(false);
+  onMount(async () => {
+    upgraded = ((await getUpgradeNotes().catch(() => null))?.notes.length ?? 0) > 0;
+    upgradeChecked = true;
+  });
 
   /** 兜底为 build-time 注入的 package.json 版本；桌面端启动后替换为运行时真实版本 */
   let version = $state(__APP_VERSION__);
@@ -145,6 +155,19 @@
       </SettingsRow>
     {/if}
   </SettingsSection>
+
+  {#if upgradeChecked}<span hidden data-testid="about-upgrade-checked"></span>{/if}
+  {#if upgraded}
+    <SettingsSection title={m.system_about_upgrade_section()}>
+      <SettingsRow label={m.system_about_upgrade_label()} description={m.system_about_upgrade_description()}>
+        {#snippet control()}
+          <Button size="sm" variant="outline" data-testid="about-upgrade-notes" onclick={onOpenUpgradeNotes}>
+            {m.system_about_upgrade_open()}
+          </Button>
+        {/snippet}
+      </SettingsRow>
+    </SettingsSection>
+  {/if}
 
   <p class="m-0 text-center text-[11px] text-muted-foreground/70">
     {m.system_about_footer()}

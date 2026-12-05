@@ -13,6 +13,7 @@ mod startup;
 mod system_cmd;
 mod tray;
 mod ui_open;
+mod upgrade_notes_cmd;
 mod window;
 
 pub(crate) use foundation::bus::HearingEmitter;
@@ -475,6 +476,9 @@ pub fn run() {
             set_models_dir,
             delete_model,
             open_models_dir,
+            upgrade_notes_cmd::upgrade_notes_get,
+            upgrade_notes_cmd::upgrade_notes_dismiss,
+            upgrade_notes_cmd::upgrade_notes_open_backup,
             open_external,
             get_resource_usage,
             foundation::output::voice::list_speech_voices,

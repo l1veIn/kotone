@@ -132,6 +132,12 @@ pub fn two_kinds_of_hotkeys(
                 }
                 ToolInProgram::Refused => {
                     keep(&format!("调用 {tool}：程序里调不了"));
+                    notes.extend(stale_settings(
+                        tool,
+                        object.get("args"),
+                        &format!("热键「{}」", key_of(binding)),
+                        kotone_core::upgrade::STALE_FIX_IN_HOTKEY,
+                    ));
                     continue;
                 }
                 ToolInProgram::Runs | ToolInProgram::NeedsAllow => {
@@ -141,6 +147,12 @@ pub fn two_kinds_of_hotkeys(
                         .unwrap_or_else(|| Value::Object(Map::new()));
                     if !lua_round_trips(&args) && !args.as_object().is_some_and(Map::is_empty) {
                         keep(&format!("调用 {tool}：参数没法原样写进程序"));
+                        notes.extend(stale_settings(
+                            tool,
+                            Some(&args),
+                            &format!("热键「{}」", key_of(binding)),
+                            kotone_core::upgrade::STALE_FIX_IN_HOTKEY,
+                        ));
                         continue;
                     }
                     (tool.to_string(), Some(args), format!("调用 {tool}"))
@@ -212,6 +224,13 @@ pub fn two_kinds_of_hotkeys(
             "热键「{}」（{what}）变成了一条自动化「{name}」，键不变，在「自动化」页能看到",
             key_of(binding)
         )));
+        // 第 4 步 10c：参数里用 settings.update 写了 0.2.0 不认的设置的，程序照原样生成（不改写），记一笔该怎么改
+        notes.extend(stale_settings(
+            &call_tool,
+            args.as_ref(),
+            &format!("自动化「{name}」（热键「{}」搬来的）", key_of(binding)),
+            kotone_core::upgrade::STALE_FIX_IN_AUTOMATION,
+        ));
         if program(&call_tool) == ToolInProgram::NeedsAllow {
             notes.push(Said::changed(format!(
                 "自动化「{name}」调用 {call_tool} 要先在「自动化」页点“允许”；允许之前按热键「{}」不运行，键照常给游戏",
@@ -225,6 +244,20 @@ pub fn two_kinds_of_hotkeys(
         notes,
         originals,
     })
+}
+
+/// 热键调的是 `settings.update`、补丁里写了 0.2.0 不认的设置（`kotone_core::upgrade::stale_settings_in_patch`）：那一笔（第 4 步 10c）。
+fn stale_settings(
+    tool: &str,
+    args: Option<&serde_json::Value>,
+    owner: &str,
+    fix: &str,
+) -> Option<Said> {
+    if tool != kotone_core::upgrade::SETTINGS_UPDATE {
+        return None;
+    }
+    let fixes = kotone_core::upgrade::stale_settings_in_patch(args?.get("patch")?);
+    (!fixes.is_empty()).then(|| kotone_core::upgrade::stale_settings_note(owner, &fixes, fix))
 }
 
 // ---------------------------------------------------------------- 本体不再内置自动化（ADR 067 第 5 期）

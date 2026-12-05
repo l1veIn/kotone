@@ -1758,6 +1758,9 @@ pub struct Migration<'a> {
     pub widened: &'a dyn Fn(&str) -> bool,
 }
 
+/// [`AutomationLibrary::scan_once`] 的结果：说了话的那几条（自动化的名字，说的几项）。
+pub type Scanned = Vec<(String, Vec<String>)>;
+
 /// [`AutomationLibrary::adopt_upgraded`] 的结果：（收了的 id，跳过的 (id, 原因)）。
 pub type Adopted = (Vec<String>, Vec<(String, String)>);
 
@@ -2366,6 +2369,33 @@ impl AutomationLibrary {
         Ok(Some(out))
     }
 
+    /// 升级时只看不改的一次检查（ADR 072，第 4 步 10c；`id` 是 `kotone_core::upgrade::MIGRATION_*`，和 [`Self::migrate`] 记在同一张
+    /// “做过了”的表里，只做一次）：玩家库里每条自动化的程序交给 `scan`，返回说了话的那几条（名字，`scan` 说的几项）。程序一个字
+    /// 不改；插件带的自动化的实例不在玩家库里，不看。做过了返回 None；只有存盘失败是 Err（下次启动再来）。
+    pub fn scan_once(
+        &self,
+        id: &str,
+        scan: &dyn Fn(&str) -> Vec<String>,
+    ) -> Result<Option<Scanned>, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.migrations.iter().any(|m| m == id) {
+            return Ok(None);
+        }
+        let mut next = state.clone();
+        next.migrations.push(id.to_string());
+        let found = next
+            .automations
+            .iter()
+            .filter_map(|a| {
+                let said = scan(a.action.source());
+                (!said.is_empty()).then(|| (a.name.clone(), said))
+            })
+            .collect();
+        self.persist(&next)?;
+        *state = next;
+        Ok(Some(found))
+    }
+
     /// 玩家在「自动化」页点“允许”（编辑器里是“允许并保存”，ADR 046 D3）：记下这段程序可以调这些工具，`map` 是
     /// 工具 → 这时它的副作用（宿主先按权限算好哪些要确认）。**只给 Kotone 窗口的命令用**，工具服务里没有这条路。
     /// `source_seen` 是玩家看到的那份程序：和现在存的不一样（这期间被她、外部 Agent 或另一个窗口改了）就不认。
@@ -2898,6 +2928,48 @@ mod tests {
     }
 
     /// 老用户的 `automations.json`：播报、让她做转成程序并存盘，版本还是 1，编号和内置记录不动。
+    /// 第 4 步 10c：只看不改的那一次检查只做一次、程序一个字不改，只列说了话的那几条；做过的记在存盘文件里。
+    #[test]
+    fn scan_once_lists_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("automations.json");
+        let old = json!({"version": 1, "nextId": 3, "automations": [
+            {"id": "auto-1", "name": "调字号", "params": [],
+             "action": {"kind": "program", "source": "tool('settings.update', {patch = {assistant = {danmakuFontSize = 24}}})"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1},
+            {"id": "auto-2", "name": "说一句", "params": [],
+             "action": {"kind": "program", "source": "say('x')"},
+             "createdBy": "user", "createdAtMs": 1, "updatedAtMs": 1}
+        ]});
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let library = AutomationLibrary::open(path.clone()).unwrap();
+        let scan = |source: &str| kotone_core::upgrade::stale_settings_in_source(source);
+        let id = kotone_core::upgrade::MIGRATION_072_STALE_SETTINGS;
+        let found = library.scan_once(id, &scan).unwrap().unwrap();
+        assert_eq!(
+            found,
+            [(
+                "调字号".to_string(),
+                vec!["assistant.danmakuFontSize 改成 output.danmaku.fontSize".to_string()]
+            )]
+        );
+        assert!(library.scan_once(id, &scan).unwrap().is_none(), "只做一次");
+        drop(library);
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["migrations"], json!([id]));
+        for i in 0..2 {
+            assert_eq!(
+                file["automations"][i]["action"]["source"],
+                old["automations"][i]["action"]["source"],
+                "程序一个字不改"
+            );
+            assert!(file["automations"][i].get("renamedIn").is_none());
+        }
+        let again = AutomationLibrary::open(path).unwrap();
+        assert!(again.scan_once(id, &scan).unwrap().is_none());
+    }
+
     /// ADR 061 第 2 期 + ADR 072：玩家存下的程序里的旧函数名打开时按对照表改写、存回去，记下 `renamedIn`（072 那一页标“已按
     /// 新名字改写”）；只改名、调的工具不变，玩家的确认照留。没有旧名字的不动、不记。
     #[test]
