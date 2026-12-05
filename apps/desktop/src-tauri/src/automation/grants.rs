@@ -114,7 +114,7 @@ pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
 ///   分级“对外”，没设成完全信任的不叫）。
 ///
 /// 拒了的原因以 [`PERMISSION_DENIED`] 开头。跑的时候拒的（这里）后面是给玩家听、看的一句（第二批审查后：一键喊话把
-/// `raise = false` 回执里的原因念出来，执行记录里也是它）：“权限里没允许她发到游戏聊天（她运行的自动化也照这一格），可以在「设置 → 权限」里改”（[`spoken_refusal`]），不说
+/// `raise = false` 回执里的原因念出来，执行记录里也是它）：“权限里没允许她发到游戏聊天（她运行的自动化也照这一条），可以在「设置 → 权限」她那一节的「按工具单独设置」里改”（[`spoken_refusal`]），不说
 /// “发起方”、不说“请玩家”；回执里代号另放（`code`）。安排前交回给她、外部 Agent 的（[`initiators_allow`]）照旧写明是发起方的权限。
 pub(crate) fn initiator_gate(
     table: &Table,
@@ -162,7 +162,7 @@ fn initiator_refusal(
                 if denied { 2 } else { 1 },
                 format!(
                     "{PERMISSION_DENIED}：{}",
-                    spoken_refusal(who, output, what, denied)
+                    spoken_refusal(who, output, what, &decision)
                 ),
             );
             if worst.as_ref().map_or(true, |(rank, _)| refused.0 > *rank) {
@@ -200,44 +200,47 @@ fn initiator_refusal(
     }
 }
 
-/// 跑的时候拒了、给玩家听和看的那一句（第三批复审：要指到「设置 → 权限」里真挡下来的那一行，不是“她写的自动化”那一行）：
+/// 跑的时候拒了、给玩家听和看的那一句：照「设置 → 权限」页面上的原字指到真挡下来的地方（第三批复审，两次）：
 ///
-/// - 她发起的：挡下来的是她那一行（权限页上写她的名字），“她运行的自动化也照这一格”；叫她（`ask`）她那一行没有这一格
-///   （ADR 059 第 3 条），挡下来的是玩家给她按名字设的那条规则；
-/// - 外部 Agent 发起的：挡下来的是外部 Agent 那一行；“先问”的改不成允许，要在「外部 Agent」里把这条连接设成完全信任；
+/// - 她发起的：挡下来的是她那一节（标题是她的名字）——只读模式挡的指「权限模式」，别的指「按工具单独设置」（总览那一格常常
+///   显示“按工具”，不指它）；叫她（`ask`）她没有“叫她”这一格（ADR 059 第 3 条），挡下来的是在「按工具单独设置」里按名字
+///   设的那条规则；
+/// - 外部 Agent 发起的：只会是“先问”（没设成完全信任），指「外部 Agent」那一节的“完全信任”；
 /// - 不说“发起方”、不说“请玩家”，不带代号（代号另放，[`PERMISSION_DENIED`]）。
-fn spoken_refusal(who: &Caller, output: &str, what: &str, denied: bool) -> String {
+fn spoken_refusal(who: &Caller, output: &str, what: &str, decision: &Decision) -> String {
     let asked = "，运行到一半没法问，这次没做";
+    let denied = matches!(decision, Decision::Deny { .. });
+    let read_only = matches!(decision, Decision::Deny { reason } if reason.contains("只读模式"));
+    let her_rules = "可以在「设置 → 权限」她那一节的「按工具单独设置」里改";
     match who {
+        Caller::Companion { .. } if read_only => format!(
+            "权限里她现在是只读模式，不能{what}（她运行的自动化也一样），可以在「设置 → 权限」她那一节的「权限模式」里改"
+        ),
         Caller::Companion { .. } if output == kotone_core::catalog::output::ASK => {
             if denied {
-                "权限里给她设了不许叫她的规则（她运行的自动化也照这条），可以在「设置 → 权限」她的工具规则里改".to_string()
+                format!("权限里给她设了不许叫她的规则（她运行的自动化也照这条），{her_rules}")
             } else {
-                format!("权限里给她设了叫她要先问的规则（她运行的自动化也照这条）{asked}，可以在「设置 → 权限」她的工具规则里改成允许")
+                format!("权限里给她设了叫她要先问的规则（她运行的自动化也照这条）{asked}，{her_rules}成允许")
             }
         }
         Caller::Companion { .. } => {
             if denied {
-                format!(
-                    "权限里没允许她{what}（她运行的自动化也照这一格），可以在「设置 → 权限」里改"
-                )
+                format!("权限里没允许她{what}（她运行的自动化也照这一条），{her_rules}")
             } else {
-                format!("权限里她{what}要先问（她运行的自动化也照这一格）{asked}，可以在「设置 → 权限」里改成允许")
+                format!("权限里她{what}要先问（她运行的自动化也照这一条）{asked}，{her_rules}成允许")
             }
         }
-        Caller::ExternalAgent { name, .. } => {
-            if denied {
-                format!("权限里没允许外部 Agent「{name}」{what}（它运行的自动化也照这一格），可以在「设置 → 权限」里改")
-            } else {
-                format!("权限里外部 Agent「{name}」{what}要先问（它运行的自动化也照这一格）{asked}，可以在「设置 → 权限」的「外部 Agent」里把这条连接设成完全信任")
-            }
-        }
+        // 外部 Agent 那一行不会给“禁止”（没设成完全信任的有影响的事都是先问，设成了就允许），禁止的分支现在到不了；
+        // 万一以后有了，照通用的说法
+        Caller::ExternalAgent { name, .. } if !denied => format!(
+            "权限里外部 Agent「{name}」{what}要先问（它运行的自动化也一样）{asked}，可以在「设置 → 权限」的「外部 Agent」那一节里把这条连接设成完全信任"
+        ),
         other => {
-            let name = other.label();
+            let name = initiator_row(other);
             if denied {
-                format!("权限里没允许{name}{what}（它运行的自动化也照这一格），可以在「设置 → 权限」里改")
+                format!("权限里没允许{name}{what}（它运行的自动化也一样），可以在「设置 → 权限」里改")
             } else {
-                format!("权限里{name}{what}要先问（它运行的自动化也照这一格）{asked}，可以在「设置 → 权限」里改成允许")
+                format!("权限里{name}{what}要先问（它运行的自动化也一样）{asked}，可以在「设置 → 权限」里改成允许")
             }
         }
     }

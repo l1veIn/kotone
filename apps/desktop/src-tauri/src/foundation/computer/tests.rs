@@ -15,6 +15,7 @@ use kotone_core::computer::batch::{self, ActHost, Halt};
 use kotone_core::computer::input::Button;
 use kotone_core::computer::observe::{Element, Observation};
 use kotone_core::input_lock::{InputHolder, InputLock, InputUse};
+use kotone_core::ocr::OcrCancel;
 use kotone_core::tools::WindowIdentity;
 use serde_json::{json, Map, Value};
 
@@ -231,6 +232,8 @@ struct FakeDesk {
     esc: Arc<AtomicBool>,
     hooks: bool,
     refuse: Option<String>,
+    /// “再看一眼”每一次拿到的识别取消是不是已经取消了（第三批复审：做完以后看的那一眼不能一上来就是取消的）。
+    looks: Mutex<Vec<bool>>,
 }
 
 impl FakeDesk {
@@ -295,7 +298,8 @@ impl ActDesk for FakeDesk {
         self.log
             .push(format!("stop her turn [lock: {}]", self.lock_now()));
     }
-    fn look_again(&self, _stop: &Arc<AtomicBool>) -> Result<Value, String> {
+    fn look_again(&self, cancel: &OcrCancel) -> Result<Value, String> {
+        self.looks.lock().unwrap().push(cancel.is_cancelled());
         self.log
             .push(format!("look again [lock: {}]", self.lock_now()));
         Ok(json!({"observationId": "look-2"}))
@@ -334,6 +338,11 @@ fn her() -> Caller {
 }
 
 fn act_real(plan: Value, setup: Setup) -> Value {
+    act_real_looking(plan, setup).0
+}
+
+/// [`act_real`]，另外交回“再看一眼”每一次拿到的识别取消是不是已经取消了。
+fn act_real_looking(plan: Value, setup: Setup) -> (Value, Vec<bool>) {
     let log = Arc::new(Log::default());
     let lock = InputLock::new();
     let window = Arc::new(FakeWindow::new(i32::MAX));
@@ -363,6 +372,7 @@ fn act_real(plan: Value, setup: Setup) -> Value {
         esc,
         hooks: !setup.no_hooks,
         refuse: setup.refuse.map(str::to_string),
+        looks: Mutex::new(Vec::new()),
     };
     let _other = setup.lock_taken.then(|| {
         lock.acquire_for(InputHolder::new(
@@ -404,13 +414,17 @@ fn act_real(plan: Value, setup: Setup) -> Value {
             .as_ref()
             .map(|f| f.load(Ordering::SeqCst))
     ));
-    json!({
-        "result": match result {
-            Ok(out) => out,
-            Err(e) => json!({"error": e}),
-        },
-        "events": log.take(),
-    })
+    let looks = desk.looks.lock().unwrap().clone();
+    (
+        json!({
+            "result": match result {
+                Ok(out) => out,
+                Err(e) => json!({"error": e}),
+            },
+            "events": log.take(),
+        }),
+        looks,
+    )
 }
 
 fn record_real() -> Map<String, Value> {
@@ -725,6 +739,30 @@ fn events(run: &Value) -> Vec<String> {
 
 /// 验收：她或外部 Agent 的 `game.act` 执行中按 Esc（模拟的 Esc 事件，不发真实按键）——这一批停下（后面的不按），按着的键
 /// 和鼠标键当场松开，锁让出来，停掉发起方这一轮，回执照旧是“玩家让你停下了”。
+/// 做完以后“再看一眼”（第三批复审）：这一眼的识别一上来不能是已取消的——f25c1d36 把它接到了这一次操作的停止标记上，
+/// 而那个标记在看之前已经由收尾（`ActGuard`）置位，结果每一次都是“识别已取消”、看到的字是空的。
+#[test]
+fn the_look_after_acting_is_not_cancelled_from_the_start() {
+    for caller in [her(), Caller::external_agent("Claude")] {
+        let (run, looks) = act_real_looking(
+            json!([{"action": "key", "text": "e"}]),
+            Setup {
+                caller: Some(caller.clone()),
+                ..Setup::default()
+            },
+        );
+        assert_eq!(
+            run["result"]["look"]["observationId"], "look-2",
+            "{caller:?}: {run}"
+        );
+        assert_eq!(
+            looks,
+            [false],
+            "{caller:?}：再看的那一眼的识别不能一上来就是取消的"
+        );
+    }
+}
+
 #[test]
 fn esc_during_game_act_stops_the_batch_and_releases_what_is_held() {
     for caller in [her(), Caller::external_agent("Claude")] {

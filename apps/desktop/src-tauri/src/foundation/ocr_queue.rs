@@ -13,8 +13,9 @@
 //!   排在后面的都是刚截的画面，等得最久的那张图最旧、最可能已经过时；会一直查的（三选一每秒查一次）下一轮自然再来。
 //! - **调用方不等了就出队**：取消或者过了截止时间，排着的当场从队里拿掉，不占后面的位置；已经在跑的照引擎原来的取消
 //!   （ONNX 中断）。能取消的几路（第三批审查后接齐）：插件截字（那一次调用被丢下）、外部 Agent 的 `ocr.recognize`、
-//!   `game.look` 和读游戏聊天（她的这一轮被停、这次调用被丢下）、`game.act` 做完后再看的那一眼（这一次操作的停止标记）、开口那一刻的预识别（那次读被丢下）、自动化的 `ocr()`
-//!   （程序被停：[`OcrCancel::linked`]，排着时每 [`LINKED_POLL`] 查一次）。
+//!   `game.look` 和读游戏聊天（她的这一轮被停、这次调用被丢下）、开口那一刻的预识别（那次读被丢下）、自动化的 `ocr()`
+//!   （程序被停：[`OcrCancel::linked`]，排着时每 [`LINKED_POLL`] 查一次）。**例外**：`game.act` 做完后再看的那一眼不单独取消——
+//!   操作已经做完了，最多排一次识别；这一次操作的停止标记在看之前已经由收尾置位，接上它这一眼就一上来是取消的（第三批复审）。
 //! - **没人识别时什么都不做**：没有常驻线程、没有循环，只是一把锁和一个条件变量。
 //! - 在线识别（DeepSeek）不排这个队：不占本机的 CPU，等网络的时间排进来反而挡住本地的。
 
@@ -347,7 +348,7 @@ mod tests {
             .join("\n")
     }
 
-    /// 降优先级只在识别那一下（第三批复审）：整个外壳里只有 `OcrQueue::run` 轮到以后、做 `work()` 之前降一次；截屏、裁图
+    /// 降优先级只在识别那一下（第三批复审；二次复审后连系统调用 `SetThreadPriority` / `SetPriorityClass` 也认）：整个外壳里只有 `OcrQueue::run` 轮到以后、做 `work()` 之前降一次；截屏、裁图
     /// （插件截字的 `screen_text_task`、地基的帧缓存）都照正常优先级，不然低优先级的线程拿着截屏锁会挡住 Kotone 自己的截屏。
     #[test]
     fn only_the_recognition_itself_runs_below_normal() {
@@ -369,7 +370,12 @@ mod tests {
                 if path.ends_with("foundation/ocr_queue.rs") {
                     code = code[..code.find("#[cfg(test)]\nmod tests").unwrap()].to_string();
                 }
-                for word in ["BelowNormalThread::enter", "THREAD_PRIORITY_BELOW_NORMAL"] {
+                for word in [
+                    "BelowNormalThread::enter",
+                    "THREAD_PRIORITY_BELOW_NORMAL",
+                    "SetThreadPriority",
+                    "SetPriorityClass",
+                ] {
                     if code.contains(word) {
                         let rel = path.strip_prefix(&root).unwrap().display().to_string();
                         lowered.push((rel.replace('\\', "/"), word, code.matches(word).count()));
@@ -385,6 +391,12 @@ mod tests {
                     "foundation/ocr_queue.rs".to_string(),
                     "BelowNormalThread::enter",
                     1
+                ),
+                // 降、改回各一次（导入算一次、调用算一次）
+                (
+                    "foundation/ocr_queue.rs".to_string(),
+                    "SetThreadPriority",
+                    4
                 ),
                 (
                     "foundation/ocr_queue.rs".to_string(),

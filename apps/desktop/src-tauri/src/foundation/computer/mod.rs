@@ -682,9 +682,9 @@ pub(crate) trait ActDesk {
     fn finished(&self, flag: &Arc<AtomicBool>);
     /// 按 Esc = 停止整件事：停掉她这一轮。
     fn stop_turn(&self);
-    /// 做完以后等游戏重绘一下，再看一眼。`stop` 是这一次操作的停止标记（调用被丢下、她这一轮被停时置位）：这一眼的识别
-    /// 还在地基的识别队里排着时跟着它出队（第三批复审）。
-    fn look_again(&self, stop: &Arc<AtomicBool>) -> Result<Value, String>;
+    /// 做完以后等游戏重绘一下，再看一眼；识别带 `cancel`（[`act_on`] 给的是一个不会被置位的：操作已经做完了，这一眼最多
+    /// 排一次识别，不单独取消。第三批复审：不能接这一次操作的停止标记，那个标记在看之前已经由收尾置位了）。
+    fn look_again(&self, cancel: &OcrCancel) -> Result<Value, String>;
 }
 
 /// 真的桌面。
@@ -736,14 +736,9 @@ impl ActDesk for AppDesk<'_> {
         let _ = crate::companion::agent::stop(self.0);
     }
 
-    fn look_again(&self, stop: &Arc<AtomicBool>) -> Result<Value, String> {
+    fn look_again(&self, cancel: &OcrCancel) -> Result<Value, String> {
         std::thread::sleep(SETTLE_BEFORE_LOOK);
-        let stop = stop.clone();
-        look(
-            self.0,
-            None,
-            &OcrCancel::linked(move || stop.load(Ordering::SeqCst)),
-        )
+        look(self.0, None, cancel)
     }
 }
 
@@ -846,7 +841,8 @@ pub(crate) fn act_on(
         return Ok(out);
     }
     if look_again {
-        match desk.look_again(&flag) {
+        // 这一眼不单独取消（例外，`foundation::ocr_queue` 的说明）：`flag` 这时已经由收尾（`ActGuard`）置位，不能接它
+        match desk.look_again(&OcrCancel::new()) {
             Ok(after) => out["look"] = after,
             Err(e) => out["look"] = json!({"error": e}),
         }
