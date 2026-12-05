@@ -1,5 +1,5 @@
 // 「游戏库」页（ADR 069 第 4 期）：原来本体的「游戏列表」页（GamePage.svelte）挪进游戏库插件，成了它的 MCP App
-// （plugins/game-library/app/main.html）。左侧栏的「游戏列表」（名字没改，改不改待玩家定）和「插件」里点开它是同一个页面。浏览器预览里页面由
+// （plugins/game-library/app/main.html）。左侧栏的「游戏库」（2026-12-05 玩家定：从「游戏列表」改名）和「插件」里点开它是同一个页面。浏览器预览里页面由
 // apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给（和桌面端的回环代理一样），工具照插件 crate 回
 // （plugins/game-library/e2e/mock.ts）。
 // 前四条从 apps/desktop/e2e/game-profile.spec.ts 搬来（那个文件删了）：启动路径、自动检测、本机的游戏、控制台通道；删掉的两条
@@ -24,7 +24,7 @@ async function libraryFrame(page: Page): Promise<Frame> {
   return frame;
 }
 
-/** 左侧栏点「游戏列表」（打开的是游戏库的页面）。`seed`：游戏库预览数据（e2e/mock.ts 的 `__kotoneGameLibrarySeed`），页面加载前放。 */
+/** 左侧栏点「游戏库」（打开的是游戏库的页面）。`seed`：游戏库预览数据（e2e/mock.ts 的 `__kotoneGameLibrarySeed`），页面加载前放。 */
 async function openLibrary(page: Page, { width = 1280, height = 820, seed }: { width?: number; height?: number; seed?: unknown } = {}) {
   await page.setViewportSize({ width, height });
   if (seed) await page.addInitScript((s) => { (window as unknown as { __kotoneGameLibrarySeed: unknown }).__kotoneGameLibrarySeed = s; }, seed);
@@ -324,14 +324,14 @@ function matchRecapInstance() {
   };
 }
 
-test("in English the sidebar entry stays Games; the plugin card, the page and its bundled automation are in English", async ({ page }) => {
+test("in English the sidebar entry is Game library; the plugin card, the page and its bundled automation are in English", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("PARAGLIDE_LOCALE", "en"));
   await page.addInitScript((instances) => {
     (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = instances;
   }, [matchRecapInstance()]);
   const app = await openLibrary(page);
-  // 侧栏入口的字不变（「游戏列表」/ Games，改不改名待玩家定），打开的是游戏库插件的页面
-  await expect(page.getByTestId("settings-nav-game")).toHaveText("Games");
+  // 侧栏入口叫「游戏库」/ Game library（2026-12-05 玩家定：从「游戏列表」/ Games 改名，和插件同名），打开的是游戏库插件的页面
+  await expect(page.getByTestId("settings-nav-game")).toHaveText("Game library");
   await expect(app.locator("#title")).toHaveText("Game library");
   await expect(app.getByTestId("installed-games")).toContainText("Games on this PC");
   await expect(app.locator('[data-testid="library-game"][data-game-id="*"]')).toContainText("When no game matches");
@@ -360,7 +360,7 @@ test("with the library off the sidebar page only says so and points to Plugins",
   await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   await off.getByTestId("game-library-open-plugins").click();
   await expect(page.getByTestId("plugins-card-game-library")).toHaveAttribute("data-enabled", "false");
-  // 打开以后侧栏的「游戏列表」就是它的页面
+  // 打开以后侧栏的「游戏库」就是它的页面
   await page.getByTestId("plugins-card-game-library-enabled").click();
   await page.getByTestId("settings-nav-game").click();
   await libraryFrame(page);

@@ -3,7 +3,7 @@
 //! - 给 `kotone_core::bus` 装上合成好的事件目录（本体的 + 内置插件和第三方插件登记的，
 //!   [`event_catalog`]；变了才换，[`refresh_catalog`]）；
 //! - **界面出口**：每件事转成一个 Tauri 事件 [`UI_EVENT`]（`kotone://bus`，载荷就是总线上的事件），界面按 `type`
-//!   自己挑（「游戏列表」看游戏的事刷新、“听”的状态看 `hearing.status`、「自动化」看 `automation.*`）。用总线的直接收
+//!   自己挑（「游戏库」看游戏的事刷新、“听”的状态看 `hearing.status`、「自动化」看 `automation.*`）。用总线的直接收
 //!   （[`Bus::tap`]，发的那一下交给 `app.emit`，不阻塞、不往总线上发）：**一件都不丢**——`hearing.status` 只在变的
 //!   时候发、界面只在启动时拉一次，丢了一份“听”的状态就停在旧值上；总线上也没有高频的流（它们走
 //!   `kotone://hearing/*`）；

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { openPlugin } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
-// 「游戏列表」打开的是游戏库插件的 App（127.0.0.1 另一个端口上的沙盒页），和 plugin-app-host.spec.ts 一样关掉本地网络访问检查
+// 「游戏库」打开的是游戏库插件的 App（127.0.0.1 另一个端口上的沙盒页），和 plugin-app-host.spec.ts 一样关掉本地网络访问检查
 test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
 
 const SHOTS = process.env.KOTONE_MUSIC_SHOTS;
@@ -70,7 +70,7 @@ test("sidebar pages: move and hide in 全部页面, kept after a reload, hidden 
   await row(page, "game").getByTestId("sidebar-page-open").click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByTestId("settings-nav-game")).toHaveCount(0);
-  // 「游戏列表」打开的是游戏库插件的页面（ADR 069 第 4 期）：本机的游戏列在它的 App 里，App 加载出来了
+  // 「游戏库」打开的是游戏库插件的页面（ADR 069 第 4 期）：本机的游戏列在它的 App 里，App 加载出来了
   await expect(page.getByTestId("game-library-page")).toBeVisible();
   await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", "ui://game-library/main");
   await expect(page.getByTestId("bridge-plugin-app").getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });

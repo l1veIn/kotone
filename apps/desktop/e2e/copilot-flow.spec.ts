@@ -83,8 +83,8 @@ test("3 · 0.1.x config → no separate upgrade page: the same Kotone as everyon
   expect(s.connections.map((c) => c.id)).toContain("original-reminder");
   // 本地识别的状态照旧
   await expect(page.getByTestId("titlebar-asr")).toBeVisible();
-  // 完整侧栏：游戏列表、对话列表（没有“配好 Key 后对话会出现在这里”的空说明）；提醒助手退掉了（ADR 052）
-  await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏列表");
+  // 完整侧栏：游戏库、对话列表（没有“配好 Key 后对话会出现在这里”的空说明）；提醒助手退掉了（ADR 052）
+  await expect(page.getByTestId("settings-nav-game")).toHaveText("游戏库");
   await expect(page.getByTestId("sidebar-conversations-empty")).toHaveCount(0);
   await expect(page.getByTestId("settings-nav-legacy-reminders")).toHaveCount(0);
   await page.getByTestId("sidebar-new-chat").click();

@@ -102,7 +102,12 @@ if ult then
 else
   table.insert(cells, level .. " 级了")
 end
-line(table.concat(cells, " · "))
+-- 一行字的颜色（和以前推送的一格一样）：对面的是 bad，你和队友的是 good
+local tone = "good"
+if enemy then
+  tone = "bad"
+end
+line(table.concat(cells, " · "), { tone = tone })
 -- 太长的说法（超过 20 个字）不用；几种说法轮着用（下面照这局第几件挑）
 local fit = {}
 for _, way in ipairs(ways) do

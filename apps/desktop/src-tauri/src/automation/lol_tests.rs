@@ -7,10 +7,13 @@
 //!
 //! 对照是 8a 冻结的“之前”（`plugins/lol/tests/fixtures/068-pushes-before.json`）里这六条推送，**期望值一个字不改**：
 //!
-//! - 一行字：以前推送的一行（几格）用“ · ”连成一句（[`joined`]）。以前每格有颜色（好的、坏的、中性），现在的一行没有颜色。
+//! - 一行字：以前推送的一行（几格）用“ · ”连成一句（[`joined`]）。以前每格有颜色（好的、坏的、中性），8b-1 时一行没有颜色、丢了；
+//!   第 11b 期（玩家 2026-12-05 定）`line` 加了可选的 `tone`，照以前恢复：整行用以前那一行上色的那一格的颜色（[`old_tone`]，以前
+//!   只有前面那一格上色，现在一整句一个颜色）。
 //! - 她说的话：以前推送的几种说法之一（以前宿主按次数轮着挑，现在自动化照插件给的 `seq`——这局第几件这种事——轮着挑，这里查是
 //!   其中之一、同样的输入同样的输出，另有一条查真的在轮）；`urgency` 照以前清单里的多要紧（低 0、普通 1、要紧 2），5 秒过时，过时了
-//!   改弹幕（锚点“过时由 expires 兜底改弹幕”；以前推送过时就不说了）。
+//!   改弹幕（锚点“过时由 expires 兜底改弹幕”；以前推送过时就不说了）。例外（玩家 2026-12-05 定，第 11a 期）：出装提醒里的关键
+//!   装备和第一次出重伤以前是“低”，现在是 2（[`item_urgency`]），普通成装照旧 0。
 //! - 你阵亡时：一张卡片，key 照旧 `death:<对局>`，数据和以前推送的卡片数据一模一样（页面 `ui://lol/cards/enemy-build`，8b 由旧的
 //!   “对面的装备”页面接住）；以前的卡片没有一行字，现在有一句事实（第几次阵亡、几点、几秒后复活）。
 //!
@@ -35,6 +38,7 @@ use std::sync::{Arc, Mutex};
 
 use kotone_core::bus::Event;
 use kotone_core::catalog::{Author, Caller};
+use kotone_core::output::card::Tone;
 use kotone_core::permissions::{PluginAutomations, Table};
 use kotone_core::settings::Settings;
 use kotone_script::library::{Automation, AutomationLibrary};
@@ -110,6 +114,15 @@ fn urgency_of(priority: &str) -> u8 {
         "low" => 0,
         "high" => 2,
         _ => 1,
+    }
+}
+
+/// 出装提醒说那一句的 urgency（玩家 2026-12-05 定，第 11a 期）：关键装备（复活甲、中娅、水银……）和第一次出重伤是 2（要紧，
+/// 能打断正在念的不那么要紧的提醒），普通成装照以前清单里的多要紧（“低”，0）。以前推送这几种都是“低”。
+fn item_urgency(kind: &str, priority: &str) -> u8 {
+    match kind {
+        "key" | "grievous" => 2,
+        _ => urgency_of(priority),
     }
 }
 
@@ -344,6 +357,31 @@ fn lines(out: &[Out]) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// 只有一行字的卡片的颜色（第 11b 期的 `tone`），和 [`lines`] 一一对上。
+fn line_tones(out: &[Out]) -> Vec<Option<Tone>> {
+    out.iter()
+        .filter_map(|o| match o {
+            Out::Card(_, card) if card.ui.is_none() && card.key.is_none() => Some(card.tone),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 以前推送那一行的颜色：上色的那一格的（以前只有前面一两格上色，后面的说明不上色）；几格颜色不一样的（几个人并成一条）
+/// 没有一个颜色，返回 None，由 [`MERGED`] 那一路按每个人查。
+fn old_tone(push: &Value) -> Option<Tone> {
+    let tones: Vec<Tone> = push["line"]["cells"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| serde_json::from_value(c["tone"].clone()).ok())
+        .collect();
+    tones
+        .first()
+        .copied()
+        .filter(|first| tones.iter().all(|t| t == first))
+}
+
 /// 带页面的卡片。
 fn cards(out: &[Out]) -> Vec<Card> {
     out.iter()
@@ -440,7 +478,7 @@ fn frozen_pushes() -> Vec<(String, f64, Value, String)> {
         .collect()
 }
 
-/// 以前推送的一行：几格用“ · ”连起来（以前每格的颜色没了）。
+/// 以前推送的一行：几格用“ · ”连起来（颜色另看 [`old_tone`]）。
 fn joined(push: &Value) -> String {
     push["line"]["cells"]
         .as_array()
@@ -554,11 +592,17 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
         let runs = spoke(replay(&auto, &events));
         // 同一份局内数据（样例 + 游戏时间）的几件
         let mut frames: BTreeMap<(String, u64), Vec<&Vec<Out>>> = BTreeMap::new();
-        for (case, frame, _, out) in &runs {
+        // 同一份里每一件的事件（和 frames 一一对上）：出装提醒的 urgency 看是哪种装备
+        let mut events_of: BTreeMap<(String, u64), Vec<&Event>> = BTreeMap::new();
+        for (case, frame, event, out) in &runs {
             frames
                 .entry((case.clone(), frame.to_bits()))
                 .or_default()
                 .push(out);
+            events_of
+                .entry((case.clone(), frame.to_bits()))
+                .or_default()
+                .push(event);
         }
         let old: Vec<&(String, f64, Value, String)> =
             pushes.iter().filter(|p| p.2["trigger"] == name).collect();
@@ -619,6 +663,17 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                     now.len(),
                     "{name} {case} {at}：同一个人（件）出现了两次：{now:?}"
                 );
+                // 第 11b 期：一人一行，对面的是 bad、你和队友的是 good（以前那一行里每个人那一格的颜色）
+                for o in outs {
+                    for ((_, l), tone) in lines(o).into_iter().zip(line_tones(o)) {
+                        let wanted = if l.starts_with("对面") {
+                            Tone::Bad
+                        } else {
+                            Tone::Good
+                        };
+                        assert_eq!(tone, Some(wanted), "{name} {case} {at}：{l}");
+                    }
+                }
                 // 以前不出声的（只有队友、你自己的成装）现在也不出声；以前出声的现在至少说一句
                 let speaking = outs.iter().filter(|o| !said(o).is_empty()).count();
                 assert_eq!(speaking > 0, !voice.is_empty(), "{name} {case} {at}");
@@ -629,6 +684,16 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                 lines(out),
                 [(0, joined(push))],
                 "{name} {case} {at} 秒的一行"
+            );
+            // 第 11b 期：颜色照以前那一行
+            assert!(
+                old_tone(push).is_some(),
+                "{name} {case} {at}：以前那一行有颜色"
+            );
+            assert_eq!(
+                line_tones(out),
+                [old_tone(push)],
+                "{name} {case} {at} 秒的一行的颜色"
             );
             let spoken = said(out);
             let ways = voices(push);
@@ -642,7 +707,13 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                     ways.contains(text),
                     "{name} {case} {at}：{text} 不在 {ways:?}"
                 );
-                assert_eq!(*urgency, urgency_of(priority), "{name} {case} {at}");
+                let wanted = if name == ITEM {
+                    let event = events_of[&(case.clone(), at.to_bits())][0];
+                    item_urgency(event.data["kind"].as_str().unwrap(), priority)
+                } else {
+                    urgency_of(priority)
+                };
+                assert_eq!(*urgency, wanted, "{name} {case} {at}");
                 assert_eq!((*expires, *fallback), (5, true), "{name} {case} {at}");
             }
             assert!(danmakus(out).is_empty());
@@ -799,6 +870,11 @@ fn objectives_wait_for_the_lead_and_say_the_old_line() {
             .unwrap_or_else(|| panic!("{case} {wanted}：以前没推"));
         let waited = (left - 30).max(0) as u64 * 1000;
         assert_eq!(lines(out), [(waited, joined(push))], "{case} {wanted}");
+        assert_eq!(
+            line_tones(out),
+            [old_tone(push)],
+            "{case} {wanted}：颜色（第 11b 期）"
+        );
         let spoken = said(out);
         assert_eq!(spoken.len(), 1);
         assert_eq!(spoken[0].0, waited);
@@ -939,6 +1015,52 @@ fn enemy_item_params_change_what_is_reported_and_how() {
     let out = LolHost::on(&line_only, &completed).unwrap();
     assert_eq!(lines(&out), lines(&plain));
     assert!(said(&out).is_empty() && danmakus(&out).is_empty());
+}
+
+/// 出装提醒说的那一句多要紧（玩家 2026-12-05 定，第 11a 期）：关键装备（复活甲、中娅、水银……，`kind = key`）和第一次出重伤
+/// （`grievous`）用 `urgency = 2`（要紧：说话队列里能打断正在念的不那么要紧的提醒，不等着合并）；普通成装（`completed`）照旧 0。
+/// 队友、你自己的关键装备也说，同样是 2。
+#[test]
+fn enemy_item_key_and_grievous_are_urgent_completed_is_not() {
+    let rig = rig();
+    let events = frozen_events();
+    let auto = rig.auto(ITEM);
+    let urgency_of_said = |e: &Event| {
+        let spoken = said(&LolHost::on(&auto, e).unwrap());
+        assert_eq!(spoken.len(), 1, "{:?}", e.data);
+        assert_eq!(spoken[0].3, 5, "5 秒过时照旧");
+        spoken[0].2
+    };
+    let completed = first(&events, "rift-completed-items", &kind("item"), |d| {
+        d["kind"] == "completed" && d["team"] == "enemy"
+    });
+    assert_eq!(urgency_of_said(&completed), 0, "普通成装");
+    let key_item = first(&events, "rift-serpents-fang", &kind("item"), |d| {
+        d["kind"] == "key"
+    });
+    assert_eq!(urgency_of_said(&key_item), 2, "关键装备");
+    let grievous = first(&events, "mayhem-replay", &kind("item"), |d| {
+        d["kind"] == "grievous"
+    });
+    assert_eq!(urgency_of_said(&grievous), 2, "第一次出重伤");
+    let mine = first(
+        &events,
+        "rift-simultaneous-milestones",
+        &kind("item"),
+        |d| d["kind"] == "key" && d["me"] == true,
+    );
+    assert_eq!(urgency_of_said(&mine), 2, "你自己的关键装备");
+    // 冻结的事件里每一件说出来的都照这条规矩
+    let mut seen = BTreeMap::new();
+    for (case, _, event, out) in spoke(replay(&auto, &events)) {
+        let kind = event.data["kind"].as_str().unwrap().to_string();
+        for (_, _, urgency, _, _) in said(&out) {
+            let wanted = if kind == "completed" { 0 } else { 2 };
+            assert_eq!(urgency, wanted, "{case} {kind}");
+            *seen.entry(kind.clone()).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(seen.len(), 3, "三种都说过：{seen:?}");
 }
 
 /// 关键等级的参数：只报对面（`whose = enemy`）时你和队友的不报；对线对手（不是远距离大招）到 6 级不报（`opponent = false`）；
@@ -1393,9 +1515,14 @@ async fn same_frame_lines_are_merged_into_one_by_the_speech_queue() {
             }
         }
         let max = SpeechQueueConfig::default().merge_max_items;
+        // 能合并的只有不那么要紧的（低于打断门槛）：出装提醒里关键装备、重伤的那句是 2（第 11a 期），达到门槛的不等着合并，
+        // 这里挑同一份里几句都低于门槛的
+        let gate = SpeechQueueConfig::default().interrupt_min_urgency;
         let ((case, frame), says) = frames
             .into_iter()
-            .find(|(_, says)| (2..=max).contains(&says.len()))
+            .find(|(_, says)| {
+                (2..=max).contains(&says.len()) && says.iter().all(|s| s.urgency < gate)
+            })
             .unwrap_or_else(|| panic!("{name}：没有同一份里说了几句的"));
         let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
         let runtime = SpeechRuntime::new(SpeechQueueConfig::default());
@@ -1458,7 +1585,7 @@ const CARD_DIFFERENT: &[(&str, &str)] = &[
     ),
     (
         AUGMENT,
-        "卡片的标题以前是“海克斯三选一 / 四选一”，现在是“海斗三选一”；以前的卡片没有一行字，现在有（第几个最好、叫什么）；评级是空的那张，卡片数据里以前写 null，现在没有这一项；问要不要下载的卡片以前点了按钮后由插件推送更新（正在下、下好了、没下成、不用了），现在由卡片的页面自己问下载的进度；“用不了”那一行以前第一格是红的、key 一局一个，现在没颜色、没有 key（一局本来就只报一次）；截屏识别以前只在这条推送开着时做，现在只看插件设置“三选一时看画面”，自动化“海斗三选一”关着时插件照样截屏识别（待玩家定）",
+        "卡片的标题以前是“海克斯三选一 / 四选一”，现在是“海斗三选一”；以前的卡片没有一行字，现在有（第几个最好、叫什么）；评级是空的那张，卡片数据里以前写 null，现在没有这一项；问要不要下载的卡片以前点了按钮后由插件推送更新（正在下、下好了、没下成、不用了），现在由卡片的页面自己问下载的进度；“用不了”那一行以前第一格是红的、key 一局一个，现在没有 key（一局本来就只报一次；颜色第 11b 期照以前恢复成 bad，整句一个颜色）；截屏识别以前只在这条推送开着时做，现在只看插件设置“三选一时看画面”，自动化“海斗三选一”关着时插件照样截屏识别（待玩家定）",
     ),
 ];
 
@@ -1637,6 +1764,8 @@ fn the_card_automations_show_what_the_old_pushes_showed() {
             assert_eq!(LolHost::on(&auto, event).unwrap(), *out, "{case}");
             if push.get("line").is_some() {
                 assert_eq!(lines(out), vec![(0, joined(push))], "{case}");
+                // 第 11b 期：“用不了”那一行照以前是 bad 的颜色
+                assert_eq!(line_tones(out), vec![old_tone(push)], "{case}");
                 assert!(cards(out).is_empty() && said(out).is_empty(), "{case}");
                 continue;
             }

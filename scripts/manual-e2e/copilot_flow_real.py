@@ -268,7 +268,7 @@ await page.getByTestId("chat-unconfigured").first().waitFor({ timeout: 10000 });
 """)
         # “只用语音输入”的老用户模式删了（ADR 056 第 3 期）：没有升级欢迎页，侧栏和大家一样
         check("no separate upgrade page, chat page with the Key card", r["onboarding"] == 0 and r["upgrade"] == 0)
-        check("full sidebar: 游戏列表", r["game"].strip() == "游戏列表", r["game"])
+        check("full sidebar: 游戏库", r["game"].strip() == "游戏库", r["game"])
         before = read_config(home)
         # 没点按钮就不会存盘，文件读到的是原样；读程序里的设置（读取时已把旧提醒助手的键和连接清掉）
         after = ui('out.s = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_settings"));')["s"]

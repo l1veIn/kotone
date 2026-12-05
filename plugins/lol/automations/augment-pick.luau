@@ -49,7 +49,8 @@ if args.state == "ocr_failed" then
     fullscreen = "游戏要改成无边框",
     failed = "文字识别出错",
   }
-  line("海克斯评分用不了 · " .. (REASONS[args.reason] or "文字识别出错"))
+  -- 一行字的颜色（和以前推送的一格一样）：用不了是 bad
+  line("海克斯评分用不了 · " .. (REASONS[args.reason] or "文字识别出错"), { tone = "bad" })
   return
 end
 if args.state ~= "offered" and args.state ~= "changed" and args.state ~= "done" then

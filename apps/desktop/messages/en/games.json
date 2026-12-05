@@ -162,7 +162,7 @@
   "auto_template_key_sequence": "Press a sequence of keys (combo)",
   "auto_template_key_sequence_desc": "Presses keys in order with a short wait between them, repeated a few times (e.g. a Q W E R combo).",
   "auto_template_chat_repeat": "Send a chat line every few seconds",
-  "auto_template_chat_repeat_desc": "Sends a line to game chat (chat key and channel from the game in Games), waits, and repeats until done. Don't spam.",
+  "auto_template_chat_repeat_desc": "Sends a line to game chat (chat key and channel from the game in Game library), waits, and repeats until done. Don't spam.",
   "auto_template_text_then_key": "Click or press a key when some text shows up",
   "auto_template_text_then_key_desc": "Watches an area of the screen and, when it reads the text, clicks it (or presses a key), e.g. click Accept when it appears. Reads text at an interval; online text recognition is billed per use.",
   "auto_template_color_then_key": "Press a key when a color shows up",

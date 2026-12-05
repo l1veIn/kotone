@@ -504,6 +504,9 @@ pub struct Post {
     pub tell_her: bool,
     /// 更新时要提醒玩家：挪到聊天最下面，悬浮窗再弹一次。不带就原地改、位置不动。
     pub alert: bool,
+    /// 带页面的卡片的好坏（第 11b 期，ADR 061 施工后修订）：摘要按它上色，记录里写 `tone`（没有就不写，和加它以前一个字节都不差）。
+    /// 一行字的好坏在 [`Line`] 的格里（[`Cell::tone`]），不在这里。
+    pub tone: Option<Tone>,
 }
 
 impl Post {
@@ -556,6 +559,7 @@ impl Post {
     ///   line?: { cells: [{ text, tone? }] },        // tone = good / ok / bad
     ///   voice?: [说法…], said?: 这次说的那句,        // 只有旧对话里有（以前推送的语音）
     ///   summary?: 一句摘要,                          // 带页面、有摘要才写（ADR 066：悬浮窗、游戏里显示它）
+    ///   tone?: good / ok / bad,                      // 带页面、带了好坏才写（第 11b 期：摘要上色）
     ///   receipt?: …,                                 // 配置改动的回执（宿主写）
     ///   updatedAtMs? }                               // 更新过才有（宿主写）
     /// ```
@@ -582,6 +586,10 @@ impl Post {
         let summary = self.summary.trim();
         if self.page.is_some() && !summary.is_empty() {
             out["summary"] = json!(summary);
+        }
+        // 带页面的卡片的好坏（第 11b 期）：只加不改，没带就不写
+        if let (Some(_), Some(tone)) = (&self.page, self.tone) {
+            out["tone"] = serde_json::to_value(tone).unwrap_or(Value::Null);
         }
         out
     }
@@ -775,6 +783,7 @@ mod tests {
             summary: "长".repeat(400),
             tell_her: true,
             alert: false,
+            tone: None,
         }
         .shaped();
         assert_eq!(post.key, "pick:1");
@@ -890,6 +899,29 @@ mod tests {
             json!({"title": "卡", "ui": {"uri": "ui://lol/match"}, "structuredContent": {"a": 1}})
         );
         assert_eq!(record["summary"], "记得买真眼");
+        assert!(record.get("tone").is_none(), "没带好坏就不写");
+        // 第 11b 期：带页面的卡片带了好坏，记录里多一个 tone；一行字的卡片不写（好坏在格里）
+        let toned = Post {
+            tone: Some(Tone::Bad),
+            ..page.clone()
+        };
+        assert_eq!(toned.record("lol", "英雄联盟 · 卡")["tone"], "bad");
+        let toned_line = Post {
+            tone: Some(Tone::Good),
+            line: Some(Line {
+                cells: vec![Cell {
+                    text: "我们赛点了".into(),
+                    tone: Some(Tone::Good),
+                }],
+            }),
+            page: None,
+            ..page.clone()
+        };
+        assert_eq!(
+            serde_json::to_string(&toned_line.record("cs2", "CS2 · 赛点")["line"]).unwrap(),
+            r#"{"cells":[{"text":"我们赛点了","tone":"good"}]}"#
+        );
+        assert!(toned_line.record("cs2", "CS2 · 赛点").get("tone").is_none());
         assert_eq!(shown_title(&record), "卡");
         assert_eq!(shown_title(&json!({"title": "提醒买眼"})), "提醒买眼");
     }

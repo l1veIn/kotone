@@ -96,18 +96,29 @@ for _, way in ipairs(ways) do
   end
 end
 
+-- 一行字的颜色（和以前推送的一格一样）：对面的是 bad，你和队友的是 good
+local tone = "good"
+if enemy then
+  tone = "bad"
+end
 -- 不出声的（队友和你自己的成装）不管怎么提醒都只显示一行；要说的那些照“怎么提醒”
 if not voiced then
-  line(text)
+  line(text, { tone = tone })
   return
 end
 if args.delivery == "danmaku" then
   danmaku(text)
   return
 end
-line(text)
+line(text, { tone = tone })
 if args.delivery == "line" or #fit == 0 then
   return
 end
+-- 多要紧：关键装备（复活甲、中娅、水银……）和第一次出重伤是 2（要紧，能打断正在念的不那么要紧的提醒，不等着合并）；
+-- 普通成装是 0（不急，扎堆时和别的合并成一句）
+local urgency = 0
+if kind == "key" or kind == "grievous" then
+  urgency = 2
+end
 -- 几种说法轮着用：照这局第几件挑
-say(fit[((args.seq or 1) - 1) % #fit + 1], { urgency = 0, expires = 5 })
+say(fit[((args.seq or 1) - 1) % #fit + 1], { urgency = urgency, expires = 5 })

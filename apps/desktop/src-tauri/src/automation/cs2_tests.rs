@@ -19,7 +19,9 @@
 //!   死亡 / 助攻，放得下再加 MVP）；截断只作兜底。以前那句的全部内容在卡片的数据里照旧。
 //! - 半场、赛点的说法 7a 审查后真的轮着用：照插件这次收到的第几张图（`matchNumber`）加比分挑，下一张图换一种。
 //!
-//! 以前一行字分好、坏的颜色（赛点“我们”是好的、“对面”是坏的）：卡片的一行没有颜色，7a 没有了（报告里列为和 ADR 的出入）。
+//! 以前一行字分好、坏的颜色（赛点“我们”是好的、“对面”是坏的）：7a 时卡片的一行没有颜色、丢了；第 11b 期（玩家 2026-12-05 定）
+//! `line` / `card` 加了可选的 `tone`，赛点那一行照以前恢复（我们 good、对面 bad、不知道在哪边不上色），半场、炸弹还剩 10 秒以前就
+//! 没颜色，照旧。
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -27,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use cs2::engine::{Engine, EV_BOMB_PLANTED, EV_HALFTIME, EV_MATCH_ENDED, EV_MATCH_POINT, GAME};
 use kotone_core::bus::{Bus, Event};
 use kotone_core::catalog::{Author, Caller};
+use kotone_core::output::card::Tone;
 use kotone_core::permissions::{PluginAutomations, Table};
 use kotone_core::settings::Settings;
 use kotone_plugin::host::{HostConfig, NoServices, PluginHost};
@@ -771,6 +774,8 @@ fn halftime_match_point_and_match_end_like_the_old_pushes() {
     let point = replay(&rig.auto(MATCH_POINT), &events);
     assert_eq!(point.len(), 1, "只说一次");
     assert_eq!(cards(&point[0])[0].1.summary, "赛点 · 我们 12 : 5 对面");
+    // 第 11b 期：我们赛点是好的颜色（以前推送那一格的 good）
+    assert_eq!(cards(&point[0])[0].1.tone, Some(Tone::Good));
     let spoken = said(&point[0]);
     assert_eq!(spoken.len(), 1);
     assert!(
@@ -881,6 +886,8 @@ fn their_match_point_and_an_unknown_side() {
         )
         .unwrap();
     assert_eq!(cards(&theirs)[0].1.summary, "赛点 · 我们 9 : 12 对面");
+    // 第 11b 期：对面赛点是不好的颜色（以前推送那一格的 bad）
+    assert_eq!(cards(&theirs)[0].1.tone, Some(Tone::Bad));
     assert!(["对面赛点了", "对面拿到赛点了"].contains(&said(&theirs)[0].1.as_str()));
     // 没有第几张图（当 0）、21 分：第二种
     assert_eq!(said(&theirs)[0].1, "对面拿到赛点了");
@@ -891,6 +898,8 @@ fn their_match_point_and_an_unknown_side() {
         )
         .unwrap();
     assert_eq!(cards(&unknown)[0].1.summary, "赛点 · CT 12 : 9 T");
+    // 不知道我在哪边：和以前一样不上色
+    assert_eq!(cards(&unknown)[0].1.tone, None);
     assert_eq!(said(&unknown)[0].1, "CT 赛点了");
     let half = Cs2Host::with(Vec::new())
         .on(
@@ -909,6 +918,7 @@ fn their_match_point_and_an_unknown_side() {
         )
         .unwrap();
     assert_eq!(cards(&half)[0].1.summary, "半场 · CT 7 : 5 T");
+    assert_eq!(cards(&half)[0].1.tone, None, "半场以前就没颜色");
     assert!(["半场了，CT 7 比 5", "半场换边，CT 7 比 5"].contains(&said(&half)[0].1.as_str()));
     assert_eq!(said(&half)[0].1, "半场了，CT 7 比 5", "12 分：第一种");
 }

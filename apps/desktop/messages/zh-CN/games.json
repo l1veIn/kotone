@@ -162,7 +162,7 @@
   "auto_template_key_sequence": "按一串键（连招）",
   "auto_template_key_sequence_desc": "按顺序按一串键，键之间等一会儿，可以重复几遍（例如 Q W E R 连招）。",
   "auto_template_chat_repeat": "每隔几秒在聊天里发一句",
-  "auto_template_chat_repeat_desc": "定时喊话：往游戏聊天里发一句（聊天键和频道用「游戏列表」里这个游戏的），隔一会儿再发，发够次数为止。别刷屏。",
+  "auto_template_chat_repeat_desc": "定时喊话：往游戏聊天里发一句（聊天键和频道用「游戏库」里这个游戏的），隔一会儿再发，发够次数为止。别刷屏。",
   "auto_template_text_then_key": "看到某段文字就点它或按键",
   "auto_template_text_then_key_desc": "盯着画面上的一块区域，认出这段文字就点它（或按一个键），例如“接受”出现就点接受。每隔一会儿识别一次文字；用在线文字识别会按次计费。",
   "auto_template_color_then_key": "看到某个颜色就按键",

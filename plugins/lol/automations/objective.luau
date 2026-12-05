@@ -56,7 +56,8 @@ local pad = tostring(seconds)
 if seconds < 10 then
   pad = "0" .. pad
 end
-line(name .. " · " .. minutes .. ":" .. pad .. " 刷新")
+-- 一行字的颜色（和以前推送的一格一样）：ok
+line(name .. " · " .. minutes .. ":" .. pad .. " 刷新", { tone = "ok" })
 local ways = { name .. " " .. spoken .. "刷新", spoken .. "刷" .. name, name .. "快刷了，" .. spoken }
 local fit = {}
 for _, way in ipairs(ways) do

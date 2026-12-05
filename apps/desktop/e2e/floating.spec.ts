@@ -377,6 +377,29 @@ test("bubble: one push line; the ring runs, hovering stops it and tells the back
 });
 
 // 8e 审查：悬浮窗里的卡片一律只有名字和一句摘要、不放页面（ADR 066；清单的 `[[cards]] floating` 删了，开局战绩也不例外），
+// 第 11b 期（玩家 2026-12-05 定）：带页面的卡片带了 `tone`（记录里的 `tone`），悬浮窗的小窗里那一句摘要按语义色上色（断言 class
+// 和 data-tone，不比像素）；没带的照旧是普通的字色。
+test("mini chat: a toned card's summary is colored; an untoned one is not", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => window.floatingTest.view({
+    revision: 10, maxHeight: 360, ring: { totalMs: 10_000, leftMs: 10_000, running: true, atMs: Date.now() },
+    mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
+  }));
+  const summary = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"]').getByTestId("plugin-card-summary");
+  await expect(summary).toHaveText("对面：寒冰 5 连败。还在查 1 人");
+  await expect(summary).toHaveAttribute("data-tone", "");
+  await expect(summary).not.toHaveClass(/text-(success|warning|info)/);
+  await page.evaluate(async (OPENING) => {
+    const t = window.floatingTest;
+    const message = t.opening("改过的名字") as { push: Record<string, unknown> }; // i18n-ignore
+    message.push.tone = "good";
+    await t.push({ kind: "updated", conversationId: "c1", plugin: "lol", trigger: "opening", key: OPENING, held: false, alert: false, message });
+  }, OPENING);
+  await expect(summary).toHaveText("我方：改过的名字 3 连胜");
+  await expect(summary).toHaveAttribute("data-tone", "good");
+  await expect(summary).toHaveClass(/text-success/);
+});
+
 // 以前这里量“卡片里的 App 不在 iframe 里滚、外面那一块不超过列表”，现在改成量摘要、没有 iframe，点开照旧去完整的「这局」
 test("mini chat: a popped card shows recent turns, is only its summary (no page), keeps its place on update, and opens the full match", async ({ page }) => {
   await open(page);

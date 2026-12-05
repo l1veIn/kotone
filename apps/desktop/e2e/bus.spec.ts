@@ -52,7 +52,7 @@ async function openNative(page: Page) {
 const count = (page: Page, command: string) =>
   page.evaluate((c) => window.busTest.calls.filter((x) => x === c).length, command);
 
-// 「游戏列表」收到游戏的事就刷新那一条删了（ADR 069 第 4 期）：那一页成了游戏库插件的页面（MCP App），自己每 5 秒问游戏库在玩什么，
+// 「游戏列表」（现在叫「游戏库」）收到游戏的事就刷新那一条删了（ADR 069 第 4 期）：那一页成了游戏库插件的页面（MCP App），自己每 5 秒问游戏库在玩什么，
 // 宿主不再替它听总线。
 
 test("the automation page reloads when the bus says an automation was saved or deleted", async ({ page }) => {

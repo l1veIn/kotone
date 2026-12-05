@@ -21,7 +21,14 @@ elseif args.ours == false then
 else
   ways = { args.team .. " 赛点了" }
 end
-line("赛点 · " .. score)
+-- 一行字的颜色（和以前推送的一样）：我们赛点是 good（绿），对面赛点是 bad；不知道你在哪边时不上色
+local tone = nil
+if args.ours == true then
+  tone = "good"
+elseif args.ours == false then
+  tone = "bad"
+end
+line("赛点 · " .. score, { tone = tone })
 -- 几种说法轮着用：照这是插件这次收到的第几张图（match_number）加上比分挑，下一张图、下一次赛点换一种
 local turn = (args.match_number or 0) + args.ct_score + args.t_score
 say(ways[(turn % #ways) + 1], { urgency = 1, expires = 5, fallback = false })

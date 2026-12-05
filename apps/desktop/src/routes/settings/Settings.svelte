@@ -346,7 +346,7 @@
     {:else if page === "automation"}
       <AutomationPage onOpenHotkeys={() => openAdvanced("system", "system-stop")} />
     {:else if page === "game"}
-      <!-- 左侧栏的「游戏列表」：游戏库插件的页面（ADR 069 第 4 期） -->
+      <!-- 左侧栏的「游戏库」：游戏库插件的页面（ADR 069 第 4 期） -->
       <GameLibraryPage onOpenPlugins={() => navigate("plugins")} />
     {:else if page === "character"}
       <CharacterPage onBack={() => (page = "about")} />

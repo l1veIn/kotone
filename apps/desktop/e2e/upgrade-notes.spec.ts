@@ -127,14 +127,13 @@ test("升级以后第一次打开：各节都在，逐条记下的按 kind 进�
   await expect(rollback).toContainText("装完先别打开它");
   await expect(rollback).toContainText("upgrade-notes-seen.json");
   await expect(rollback).not.toContainText("恢复默认");
-  // 0.2.0 还有这些变化：7 条全文、照这个先后
+  // 0.2.0 还有这些变化：6 条全文、照这个先后（第 11b 期：CS2 赛点那一行的颜色恢复了，“不再分颜色”那一条跟着删掉）
   await expect(dialog.getByTestId("upgrade-more").getByRole("listitem")).toHaveText([
     zh.system_upgrade_more_welcome,
     zh.system_upgrade_more_stop,
     zh.system_upgrade_more_asr,
     zh.system_upgrade_more_hotkeys.replace("{name}", "琴音"),
     zh.system_upgrade_more_lua,
-    zh.system_upgrade_more_cs2,
     zh.system_upgrade_more_agent,
   ]);
   // 没有改写过的自动化：读完了以后这一节不出来

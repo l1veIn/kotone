@@ -33,7 +33,7 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
   // 语音输入搬进了插件（ADR 038）：左侧栏没有单独一项、也没有“语音输入”一组，从「插件」进
   await expect(sidebar.getByTestId("sidebar-group-1")).toHaveCount(0);
   await expect(sidebar.getByTestId("settings-nav-assistant")).toHaveText("琴音");
-  await expect(sidebar.getByTestId("settings-nav-game")).toHaveText("游戏列表");
+  await expect(sidebar.getByTestId("settings-nav-game")).toHaveText("游戏库");
   await expect(sidebar.getByTestId("settings-nav-automation")).toHaveText("自动化");
   await expect(sidebar.getByTestId("settings-nav-general")).toHaveCount(0);
   await expect(sidebar.getByTestId("settings-nav-plugins")).toHaveText("插件");

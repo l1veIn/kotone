@@ -392,6 +392,48 @@ test("an automation's push() is a line from 自动化, not from a plugin (ADR 04
   await expect(row.getByTestId("push-cell")).toHaveText(["记得买真眼"]);
 });
 
+// 第 11b 期（玩家 2026-12-05 定）：`line` / `card` 的 `tone`。后端记成的样子（`companion/agent/cards.rs` 的 card_push）：一行字的
+// 写在那一格里，带页面的卡片写在记录的 `tone`。聊天里按语义色上色：好 success、不好 warning（断言 class 和 data-tone，不比像素）；
+// 没带的和以前一样（普通的底色）。
+test("a toned line and a toned card are colored by the semantic colors; without tone nothing changes", async ({ page }) => {
+  await open(page);
+  // i18n-ignore-start：示例（CS2 自带的自动化“赛点”放的一行字、英雄联盟带页面的卡片）
+  const line = (key: string, text: string, tone?: string) => ({
+    role: "notice", text: "CS2 · 赛点", atMs: T + 10_000,
+    push: { plugin: "cs2", pluginName: "CS2 · 赛点", trigger: "cs2.match-point", title: "赛点", key,
+      line: { cells: [tone ? { text, tone } : { text }] } },
+  });
+  for (const [key, text, tone] of [["ours", "赛点 · 我们 12 : 5 对面", "good"], ["theirs", "赛点 · 我们 9 : 12 对面", "bad"], ["plain", "赛点 · CT 12 : 9 T", undefined]] as const) {
+    await page.evaluate(async ({ key, message }) => {
+      await window.pushTest.push({ kind: "posted", conversationId: "c-old", plugin: "cs2", trigger: "cs2.match-point", key, held: false, alert: false, message });
+    }, { key, message: line(key, text, tone) });
+  }
+  // i18n-ignore-end
+  await page.evaluate(async () => {
+    const t = window.pushTest;
+    const message = { ...t.opening, atMs: t.opening.atMs + 70_000, push: { ...t.opening.push, key: "summary:toned", tone: "bad" } };
+    await t.push({ kind: "posted", conversationId: "c-old", plugin: "lol", trigger: "summary", key: "summary:toned", held: false, alert: false, message });
+  });
+  const ours = pushAt(page, "ours").getByTestId("push-cell");
+  await expect(ours).toHaveAttribute("data-tone", "good");
+  await expect(ours).toHaveClass(/text-success/);
+  const theirs = pushAt(page, "theirs").getByTestId("push-cell");
+  await expect(theirs).toHaveAttribute("data-tone", "bad");
+  await expect(theirs).toHaveClass(/text-warning/);
+  const plain = pushAt(page, "plain").getByTestId("push-cell");
+  await expect(plain).toHaveAttribute("data-tone", "");
+  await expect(plain).not.toHaveClass(/text-(success|warning|info)/);
+  // 带页面的卡片：卡片左边一道按 tone 上色；以前那张没带的不变
+  const toned = pushAt(page, "summary:toned").getByTestId("plugin-card");
+  await expect(toned).toHaveAttribute("data-tone", "bad");
+  await expect(toned).toHaveClass(/border-l-warning/);
+  const before = pushAt(page, KEY).getByTestId("plugin-card");
+  await expect(before).toHaveAttribute("data-tone", "");
+  await expect(before).not.toHaveClass(/border-l-/);
+  await pushAt(page, "theirs").scrollIntoViewIfNeeded();
+  await screenshot(page, { path: shot("chat-toned-lines") });
+});
+
 test("clicking a card in the floating window opens the chat at the pushed card", async ({ page }) => {
   await open(page);
   // 玩家在别的页面（交互设置）

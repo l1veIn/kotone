@@ -19,14 +19,14 @@
   import { getContext } from "svelte";
   import { Maximize2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
-  import type { ToolDisplay } from "../agent";
+  import type { PushTone, ToolDisplay } from "../agent";
   import { listPlugins, pluginEnabled, pluginsStore } from "../plugins";
   import { settingsStore } from "../stores/ui";
   import PluginView from "../components/plugins/PluginView.svelte";
   import { FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
   import { openPluginPage } from "../stores/pluginPages";
 
-  let { display, onOpen, summary = "", title = "", plugin = null }: {
+  let { display, onOpen, summary = "", title = "", plugin = null, tone }: {
     display: ToolDisplay;
     onOpen?: (uri: string) => void;
     /** 卡片的一句摘要（推送、卡片输出带的；工具结果是给她的那句文字的第一行）：悬浮窗里只显示它。 */
@@ -36,7 +36,13 @@
     /** 哪个插件的卡片（推送的 `plugin`；她调工具的是工具名的前缀）：走插件桥的插件一路交给 PluginView / McpAppFrame、右侧栏，
      * 两个服务器给了同一个 `ui://` 地址时不出错。 */
     plugin?: string | null;
+    /** 卡片的好坏（第 11b 期，`card` 的 `tone`）：摘要的字、卡片左边一道按它上色（和一行字的格同一套语义色）；没有 = 普通。 */
+    tone?: PushTone;
   } = $props();
+  /** 好坏 → 摘要的字色、卡片左边那一道的颜色（语义色：好 success、可以 info、不好 warning，和一行字的格一样）。 */
+  const TONE_TEXT: Record<PushTone, string> = { good: "text-success", ok: "text-info", bad: "text-warning" };
+  const TONE_EDGE: Record<PushTone, string> = { good: "border-l-success", ok: "border-l-info", bad: "border-l-warning" };
+  const summaryColor = $derived(tone ? TONE_TEXT[tone] : "text-foreground/85");
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
   /** 旧地址搬到了哪个插件的哪个地址（不是旧地址时 null）。 */
   const moved = $derived(movedPage(display.ui.uri, $pluginsStore));
@@ -79,8 +85,8 @@
 </script>
 
 {#if bridged}
-  <div class="my-1.5 max-w-[34rem] overflow-hidden rounded-xl border border-hairline bg-card/60"
-    data-testid="plugin-card" data-uri={uri} data-app="true" data-bridge="true">
+  <div class="my-1.5 max-w-[34rem] overflow-hidden rounded-xl border border-hairline bg-card/60 {tone ? `border-l-[3px] ${TONE_EDGE[tone]}` : ''}"
+    data-testid="plugin-card" data-uri={uri} data-app="true" data-bridge="true" data-tone={tone ?? ""}>
     <button type="button" class="flex h-8 w-full items-center gap-2 border-b border-hairline px-3 text-left text-xs text-muted-foreground hover:text-foreground"
       data-testid="plugin-card-open" onclick={open}>
       <span class="min-w-0 flex-1 truncate font-medium text-foreground/85">{bridgedTitle}</span>
@@ -90,12 +96,12 @@
     {#if inFloating}
       <!-- 悬浮窗、游戏里：只有一句摘要，不放 iframe（ADR 066） -->
       {#if summary}
-        <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary">{summary}</p>
+        <p class="summary m-0 px-3 py-2 text-[13px] {summaryColor}" data-testid="plugin-card-summary" data-tone={tone ?? ""}>{summary}</p>
       {/if}
     {:else}
       {#if showSummary}
         <!-- 页面拿不到（例如插件关着）：存下的摘要 -->
-        <p class="summary m-0 px-3 py-2 text-[13px] text-foreground/85" data-testid="plugin-card-summary" data-fallback="true"
+        <p class="summary m-0 px-3 py-2 text-[13px] {summaryColor}" data-testid="plugin-card-summary" data-fallback="true" data-tone={tone ?? ""}
           data-off={offLine ? "true" : undefined}>{summary || offLine}</p>
       {/if}
       <div data-testid="plugin-card-body" hidden={showSummary}>
@@ -105,8 +111,8 @@
     {/if}
   </div>
 {:else if found?.view.card}
-  <div class="my-1.5 max-w-[34rem] overflow-hidden rounded-xl border border-hairline bg-card/60 transition-colors hover:border-primary/40"
-    data-testid="plugin-card" data-uri={uri}>
+  <div class="my-1.5 max-w-[34rem] overflow-hidden rounded-xl border border-hairline bg-card/60 transition-colors hover:border-primary/40 {tone ? `border-l-[3px] ${TONE_EDGE[tone]}` : ''}"
+    data-testid="plugin-card" data-uri={uri} data-tone={tone ?? ""}>
     <button type="button" class="flex h-8 w-full items-center gap-2 border-b border-hairline px-3 text-left text-xs text-muted-foreground hover:text-foreground"
       data-testid="plugin-card-open" onclick={open}>
       <span class="min-w-0 flex-1 truncate font-medium text-foreground/85" data-testid="plugin-card-title">{cardTitle || found.view.title()}</span>

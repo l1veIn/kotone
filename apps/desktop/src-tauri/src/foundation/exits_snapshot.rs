@@ -2286,7 +2286,9 @@ fn the_outputs_are_listed_as_written() {
             "detail": {"type": "string", "maxLength": 300, "description": "正文下面一行小字（可选）"}
         }},
         "floating": {"type": "boolean", "description": "false：不在悬浮窗显示，只记进聊天；缺省 true"},
-        "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
+        "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"},
+        // 第 11b 期（玩家 2026-12-05 定，ADR 061 施工后修订）：好坏上色——只加了可选的这一项
+        "tone": {"type": "string", "enum": ["good", "ok", "bad"], "description": "可选：这一行的好坏（上色）：good 好、ok 可以、bad 不好；缺省不上色"}
     }});
     // 她：say、danmaku（卡片不给她），say 的 text 排第一
     let her = crate::companion::agent::her_catalog(

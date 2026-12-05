@@ -1369,6 +1369,55 @@ fn cards_are_spaced_at_least_a_second_apart() {
     );
 }
 
+/// 第 11b 期（玩家 2026-12-05 定）：`line` / `card` 可选 `tone`（good / ok / bad），`line` 两种写法都行；不写和以前一样（没有好坏）；
+/// 不认识的值是程序出错，原因照地基说。
+#[test]
+fn line_and_card_take_an_optional_tone() {
+    use kotone_core::output::card::Tone;
+    let host = Fake::new();
+    let report = go(
+        r#"
+        line("赛点 · 我们 12 : 10 对面", { tone = "good" })
+        line{ text = "赛点 · 我们 10 : 12 对面", tone = "bad" }
+        card{ summary = "小龙 5:00 刷新", tone = "ok" }
+        line("买眼")
+        card{ summary = "没有好坏" }
+        "#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let cards: Vec<(String, Option<Tone>)> = host
+        .carded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, c)| (c.summary.clone(), c.tone))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("赛点 · 我们 12 : 10 对面".to_string(), Some(Tone::Good)),
+            ("赛点 · 我们 10 : 12 对面".to_string(), Some(Tone::Bad)),
+            ("小龙 5:00 刷新".to_string(), Some(Tone::Ok)),
+            ("买眼".to_string(), None),
+            ("没有好坏".to_string(), None),
+        ]
+    );
+    for bad in [
+        r#"line("x", { tone = "red" })"#,
+        r#"card{ summary = "x", tone = "green" }"#,
+        r#"line{ tone = "good" }"#,
+    ] {
+        let host = Fake::new();
+        let report = go(bad, &host);
+        assert!(
+            matches!(report.outcome, Outcome::Error(_)),
+            "{bad}：{report:?}"
+        );
+        assert!(host.carded.lock().unwrap().is_empty(), "{bad}");
+    }
+}
+
 /// ADR 061：`say` 统一参数（urgency、expires、fallback），两种写法；`card{summary, key, tell_her}`，`line(text)` 是只有 summary
 /// 的卡片；`ask_player` 返回选中的那一项、超时 nil；旧名字 `toast`、`push` 没有了。
 #[test]
@@ -1418,6 +1467,7 @@ fn outputs_take_the_catalog_parameters() {
                 ui: None,
                 append: None,
                 hide_floating: false,
+                tone: None,
             },
             Card {
                 summary: "买眼".into(),
@@ -1426,6 +1476,7 @@ fn outputs_take_the_catalog_parameters() {
                 ui: None,
                 append: None,
                 hide_floating: false,
+                tone: None,
             }
         ]
     );

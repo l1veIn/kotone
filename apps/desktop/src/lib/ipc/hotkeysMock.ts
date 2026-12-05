@@ -420,7 +420,7 @@ function gameKeys(profiles: MockGame[]): KeyUse[] {
       if (!key || seen.includes(combo || key)) continue;
       seen.push(combo || key);
       const label = { "open-chat": "打开聊天框键", channel: `「${detail}」频道的开聊天框键`, send: "发送键", console: "控制台触发键" }[gameKey];
-      out.push(entry(id, key, "game", label, "游戏列表", "", {
+      out.push(entry(id, key, "game", label, "游戏库", "", {
         owner: profile.id, ownerName: profile.displayName, gameKey, when: `game:${profile.id}`, ...(detail ? { detail } : {}),
       }));
     }

@@ -25,7 +25,8 @@ if n < at or (args.recent_max_long_count or 0) >= at then
   return
 end
 local soonest = args.soonest_long_respawn_seconds or 0
-line("对面死了 " .. n .. " 个 · 最快 " .. soonest .. " 秒复活")
+-- 一行字的颜色（和以前推送的一格一样）：对面倒了是好事，good
+line("对面死了 " .. n .. " 个 · 最快 " .. soonest .. " 秒复活", { tone = "good" })
 local ways = {
   "对面死了 " .. n .. " 个，最快 " .. soonest .. " 秒复活",
   "对面倒了 " .. n .. " 个，最快 " .. soonest .. " 秒回来",

@@ -245,7 +245,6 @@
           <li>{m.system_upgrade_more_asr()}</li>
           <li>{m.system_upgrade_more_hotkeys({ name: $companionName })}</li>
           <li>{m.system_upgrade_more_lua()}</li>
-          <li>{m.system_upgrade_more_cs2()}</li>
           <li>{m.system_upgrade_more_agent()}</li>
         </ul>
       </section>

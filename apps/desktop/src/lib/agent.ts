@@ -60,6 +60,8 @@ export interface PushRecord {
   said?: string;
   /** 卡片的一句摘要（ADR 061 / 066）：悬浮窗、游戏里显示它（走插件桥的插件的卡片不在那里放页面）。有才写。 */
   summary?: string;
+  /** 带页面的卡片的好坏（第 11b 期，`card` 的 `tone`）：摘要和卡片边上按它上色。带了才写；一行字的好坏在格里（`PushCell.tone`）。 */
+  tone?: PushTone;
   /** 更新过才有。 */
   updatedAtMs?: number;
   /** 配置改动的回执（ADR 073 第 2 期，插件 id 是 `config`）：聊天里画成摘要 + 「撤销」，撤销以后原地变成“已撤销”。 */

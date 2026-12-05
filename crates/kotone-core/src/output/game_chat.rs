@@ -333,7 +333,7 @@ impl std::fmt::Display for ChatFailure {
             }
             Self::NoSuchChannel { channel, game } => write!(
                 f,
-                "「{game}」的聊天设置里没有「{channel}」频道，这次没发：可以在游戏列表里给它加一个"
+                "「{game}」的聊天设置里没有「{channel}」频道，这次没发：可以在「游戏库」里给它加一个"
             ),
             Self::ModifiersHeld => write!(
                 f,

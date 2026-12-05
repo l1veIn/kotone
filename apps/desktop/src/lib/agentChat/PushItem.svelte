@@ -75,7 +75,7 @@
     </p>
   {/if}
   {#if display}
-    <PluginCard {display} {onOpen} summary={push.summary ?? ""} title={push.card?.title ?? ""} plugin={push.plugin} />
+    <PluginCard {display} {onOpen} summary={push.summary ?? ""} title={push.card?.title ?? ""} plugin={push.plugin} tone={push.tone} />
   {/if}
   {/if}
 </div>

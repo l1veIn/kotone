@@ -10,7 +10,8 @@ default_enabled = true
 local POSITIONS = { TOP = "上单", JUNGLE = "打野", MIDDLE = "中单", BOTTOM = "下路", UTILITY = "辅助" }
 local who = POSITIONS[string.upper(args.position or "")] or args.champion or ""
 local spell = args.spell or ""
-line(who .. spell .. " · 好了")
+-- 一行字的颜色（和以前推送的一格一样）：ok
+line(who .. spell .. " · 好了", { tone = "ok" })
 local ways = { who .. spell .. "好了", who .. "的" .. spell .. "好了", who .. spell .. "转好了" }
 local fit = {}
 for _, way in ipairs(ways) do

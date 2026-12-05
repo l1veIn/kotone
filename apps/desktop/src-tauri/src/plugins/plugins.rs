@@ -2108,6 +2108,12 @@ visible_to = ["page"]
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// 第 11b 期改了的提示词（现在的，以前的）：`kotone-agent` 的做事的规矩里讲 `line` / `card` 那一句补了 `tone`。
+    const PROMPT_REWORDED_IN_11B: &[(&str, &str)] = &[(
+        "还会让你下一轮看到这句；好坏分明的加 tone = \"good\" / \"ok\" / \"bad\" 上色，例如 line(话, { tone = \"bad\" })）、",
+        "还会让你下一轮看到这句）、",
+    )];
+
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
     #[test]
@@ -2130,7 +2136,14 @@ visible_to = ["page"]
             );
             assert_eq!(real, among);
         }
-        let now = prompt_with_plugins();
+        // 第 11b 期（玩家 2026-12-05 定，ADR 061 施工后修订）：做事的规矩里讲 line / card 那一句补了半句 tone，比之前换回去，
+        // 夹具不重新生成
+        let mut now = prompt_with_plugins();
+        for (after, before) in PROMPT_REWORDED_IN_11B {
+            // 夹具里几份提示词（主会话、后台）都有这一句
+            assert!(now.contains(after), "{after}");
+            now = now.replace(after, before);
+        }
         // 检出时可能是 CRLF（core.autocrlf）
         let before = std::fs::read_to_string(&path)
             .unwrap()

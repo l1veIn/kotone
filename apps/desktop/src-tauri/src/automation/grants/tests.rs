@@ -510,6 +510,7 @@ fn only_a_plugins_own_automation_can_show_its_page() {
         ui: Some(kotone_core::output::args::card_ui(uri, Value::Null, Value::Null).unwrap()),
         append: None,
         hide_floating: false,
+        tone: None,
     };
     let from = |caller: &Caller, card: &Card| {
         crate::automation::program::card_from(caller, None, "名字", "run", 1, card)

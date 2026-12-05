@@ -853,6 +853,13 @@ fn line_text(text: &str) -> mlua::Result<String> {
     Ok(text)
 }
 
+/// 卡片 / 一行字的 `tone`（第 11b 期）：`"good"` / `"ok"` / `"bad"`，不写 = 普通（规矩在地基 `kotone_core::output::args::tone`）。
+fn tone_of(opts: &Option<Table>) -> mlua::Result<Option<kotone_core::output::card::Tone>> {
+    opt::<String>(opts, "tone")?
+        .map(|t| output_arg(kotone_core::output::args::tone(&t)))
+        .transpose()
+}
+
 /// `f(text, {…})` 和 `f{text = …, …}` 两种写法：返回那句话和选项表。
 fn text_and_options(
     first: Value,
@@ -1352,8 +1359,8 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             s.host_result(s.host.danmaku(&text))
         })?,
     )?;
-    // card{summary = …, key = …, tell_her = true, ui = {uri = "ui://<插件>/<页面>", params = {…}, data = {…}}}：落进当前会话、
-    // 悬浮窗显示一行；不调用模型、不出声（ADR 061 的 `card`）。带 `ui` 的是插件的页面（聊天里 inline 显示，悬浮窗只显示摘要，
+    // card{summary = …, key = …, tell_her = true, tone = "good", ui = {uri = "ui://<插件>/<页面>", params = {…}, data = {…}}}：落进当前会话、
+    // 悬浮窗显示一行；不调用模型、不出声（ADR 061 的 `card`）。`tone`（第 11b 期）：这一行按好 / 可以 / 不好上色，不写不上色。带 `ui` 的是插件的页面（聊天里 inline 显示，悬浮窗只显示摘要，
     // ADR 066）：只有插件带的自动化能带、只能是它自己插件的页面（宿主核对，ADR 067 第 3 期）。
     let s = state.clone();
     g.set(
@@ -1384,15 +1391,18 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 // 追加一行、不在悬浮窗显示只给她和外部 Agent（`card` 工具的 append / floating）；程序里的 card{} 照旧
                 append: None,
                 hide_floating: false,
+                tone: tone_of(&opts)?,
             };
             s.post_card(&card)
         })?,
     )?;
-    // line(text)：只有 summary 的卡片（以前的 `push(text)`）。
+    // line(text) / line(text, {tone = "good"}) / line{text = …, tone = …}：只有 summary 的卡片（以前的 `push(text)`）。`tone`
+    // （第 11b 期）：这一行按好 / 可以 / 不好上色，不写不上色。
     let s = state.clone();
     g.set(
         "line",
-        lua.create_function(move |_, text: String| {
+        lua.create_function(move |_, (first, opts): (Value, Option<Table>)| {
+            let (text, opts) = text_and_options(first, opts, "line", "一行字")?;
             let card = Card {
                 summary: line_text(&text)?,
                 key: None,
@@ -1400,6 +1410,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 ui: None,
                 append: None,
                 hide_floating: false,
+                tone: tone_of(&opts)?,
             };
             s.post_card(&card)
         })?,

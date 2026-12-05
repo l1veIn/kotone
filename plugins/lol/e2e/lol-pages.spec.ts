@@ -379,7 +379,7 @@ test("the opening card: at mini-window width each player is a row that opens in 
 
 test("ui.open with parameters opens that page of the App in the right sidebar; old settings addresses still land", async ({ page }) => {
   await open(page);
-  // 玩家在别的页面（游戏列表）：不切过去，放在右侧栏等玩家点（共享资源评估第二节第 6 条）；点提示上的“打开”才回到聊天页的右侧栏
+  // 玩家在别的页面（游戏库）：不切过去，放在右侧栏等玩家点（共享资源评估第二节第 6 条）；点提示上的“打开”才回到聊天页的右侧栏
   await page.getByTestId("settings-nav-game").click();
   const opened = await page.evaluate("window.kotoneUiOpen({ uri: 'ui://kotone/lol/player', params: { puuid: 'sample-puuid-7' }, plugin: 'lol' })");
   expect(opened).toBe("waiting");

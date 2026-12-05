@@ -754,7 +754,7 @@ pub fn find(plugin: &str) -> Option<&'static Builtin> {
 }
 
 /// 插件页要的、走插件桥的内置插件多出来的那些（`plugins_list` 的 `bridge`）：翻译、清单里的页面（MCP App）和卡片（第 4 步 7b：
-/// 她调工具的结果用插件的卡片显示时，卡片头上一行写它的名字，[`result_card`]），和它是不是声明了游戏信号的那个（游戏库：侧栏「游戏列表」显示它的页面，ADR 069 第 4 期）；页面搬进插件以前的旧地址（[`Builtin::old_pages`]，
+/// 她调工具的结果用插件的卡片显示时，卡片头上一行写它的名字，[`result_card`]），和它是不是声明了游戏信号的那个（游戏库：侧栏「游戏库」显示它的页面，ADR 069 第 4 期）；页面搬进插件以前的旧地址（[`Builtin::old_pages`]，
 /// 没有就不写）。
 pub fn describe(builtin: &Builtin) -> Value {
     let manifest = parse(builtin);

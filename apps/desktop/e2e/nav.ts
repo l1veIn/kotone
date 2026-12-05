@@ -23,7 +23,7 @@ export async function openCompanionTab(page: Page, tab: string) {
 }
 
 /**
- * 离开当前页、去一个和设置无关的页（左侧栏「游戏列表」）：测“换页再回来”的地方用。
+ * 离开当前页、去一个和设置无关的页（左侧栏「游戏库」）：测“换页再回来”的地方用。
  * （以前拿语音输入页的分页当这一页，语音输入随 ADR 056 删掉了。）
  */
 export async function openElsewhere(page: Page) {

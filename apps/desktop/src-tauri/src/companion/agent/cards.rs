@@ -351,8 +351,14 @@ fn card_push(
             data: ui.data.clone(),
         }),
     };
-    // 带页面的（一行一行的那种除外）不另写一行：悬浮窗只显示摘要
-    let line = (rows || page.is_none()).then(|| Line::sentence(card.summary.clone()));
+    // 带页面的（一行一行的那种除外）不另写一行：悬浮窗只显示摘要。好坏（`tone`，第 11b 期）：一行字的写在那一格里（和以前推送
+    // 一格的颜色同一个存盘格式），带页面的卡片写在记录的 `tone`（摘要上色）；没带就都不写
+    let line = (rows || page.is_none()).then(|| {
+        let mut line = Line::sentence(card.summary.clone());
+        line.cells[0].tone = card.tone;
+        line
+    });
+    let tone = if line.is_some() { None } else { card.tone };
     Post {
         trigger: id,
         title,
@@ -362,6 +368,7 @@ fn card_push(
         summary: card.summary.clone(),
         tell_her: card.tell_her,
         alert: false,
+        tone,
     }
     .shaped()
 }
@@ -877,6 +884,7 @@ mod tests {
             ui: None,
             append: None,
             hide_floating: false,
+            tone: None,
         }
     }
 
@@ -1055,6 +1063,78 @@ mod tests {
             cell.chars().count(),
             kotone_core::output::card::Cell::ONE_CELL_MAX_CHARS
         );
+    }
+
+    /// 第 11b 期（玩家 2026-12-05 定）：`line` / `card` 的 `tone` 记进对话的样子——一行字的写在那一格里（和以前推送一格的颜色
+    /// 同一个存盘格式 `{"text", "tone"}`），带页面的卡片写在记录的 `tone`；没带的一个字节都不变。程序里的（自动化、插件带的
+    /// 自动化）、外部 Agent 的、她的后台的四种来源同一条路（参数照地基 `parse_card` 认）。
+    #[test]
+    fn a_toned_line_is_recorded_like_a_toned_cell_of_an_old_push() {
+        use kotone_core::output::args::parse_card;
+        use kotone_core::output::card::Tone;
+        let senders = [
+            automation(Some("a-1"), "赛点", "run-7", 1),
+            CardFrom::PluginAutomation {
+                plugin: "cs2".into(),
+                plugin_name: "CS2".into(),
+                id: "cs2.match-point".into(),
+                name: "赛点".into(),
+                run: "run-8".into(),
+                n: 1,
+            },
+            CardFrom::ExternalAgent {
+                name: "Claude".into(),
+                connection: Some("c-1".into()),
+            },
+            CardFrom::Companion {
+                task: "c-task-1".into(),
+                label: "盯着比分".into(),
+            },
+        ];
+        for from in &senders {
+            let (plugin, plugin_name, _, _) = from.shape();
+            let plain = parse_card(&json!({"summary": "赛点 · 我们 12 : 10 对面"})).unwrap();
+            let toned = parse_card(&json!({"summary": "赛点 · 我们 12 : 10 对面", "tone": "good"}))
+                .unwrap();
+            let record = |card| {
+                serde_json::to_string(
+                    &card_push(from, "k", card, None).record(&plugin, &plugin_name),
+                )
+                .unwrap()
+            };
+            let before = record(&plain);
+            let after = record(&toned);
+            assert!(
+                before.ends_with(r#""line":{"cells":[{"text":"赛点 · 我们 12 : 10 对面"}]}}"#),
+                "{before}"
+            );
+            assert_eq!(
+                after,
+                before.replace(
+                    r#"{"text":"赛点 · 我们 12 : 10 对面"}"#,
+                    r#"{"text":"赛点 · 我们 12 : 10 对面","tone":"good"}"#
+                ),
+                "只多了那一格的 tone"
+            );
+        }
+        // 带页面的卡片（插件带的自动化）：摘要上色，记录里多一个 tone；没带的不写
+        let from = &senders[1];
+        let (plugin, plugin_name, _, _) = from.shape();
+        let mut card = parse_card(&json!({"summary": "对面下包了", "tone": "bad"})).unwrap();
+        card.ui = Some(
+            kotone_core::output::args::card_ui("ui://cs2/cards/bomb", json!(null), json!({"a": 1}))
+                .unwrap(),
+        );
+        let post = card_push(from, "k", &card, None);
+        assert_eq!(post.tone, Some(Tone::Bad));
+        let record = post.record(&plugin, &plugin_name);
+        assert_eq!(record["tone"], "bad");
+        assert!(record.get("line").is_none());
+        card.tone = None;
+        assert!(card_push(from, "k", &card, None)
+            .record(&plugin, &plugin_name)
+            .get("tone")
+            .is_none());
     }
 
     /// ADR 061 验收：自动化的 `card{summary = "对面打野 6 级了", tell_her = true}` 记进对话的是卡片（`Notice`，标“自动化 ·

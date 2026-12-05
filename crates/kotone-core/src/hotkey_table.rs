@@ -561,7 +561,7 @@ pub fn game_keys(games: &[GameChatKeys]) -> Vec<KeyUse> {
                 game_key: Some(game_key),
                 label,
                 detail,
-                page: "游戏列表".into(),
+                page: "游戏库".into(),
                 field: String::new(),
                 enabled: true,
                 conflicts: Vec::new(),

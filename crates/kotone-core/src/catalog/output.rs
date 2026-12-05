@@ -27,7 +27,7 @@ use crate::output::args::{
     CARD_LINES_KEPT, DEFAULT_ASK_TIMEOUT_SECS, DEFAULT_EXPIRES_SECS, MAX_ASK_CHARS,
     MAX_ASK_PLAYER_CHARS, MAX_ASK_TIMEOUT_SECS, MAX_CARD_DETAIL_CHARS, MAX_CARD_KEY_CHARS,
     MAX_CARD_LINE_CHARS, MAX_CHOICES, MAX_CHOICE_CHARS, MAX_EXPIRES_SECS, MAX_SAY_CHARS,
-    MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS,
+    MAX_SUMMARY_CHARS, MAX_WRITTEN_CHARS, MIN_ASK_TIMEOUT_SECS, TONES,
 };
 use crate::output::game_chat::{
     CHANNEL_ALL, CHANNEL_TEAM, MAX_LINES, MAX_LINE_CHARS, MAX_TEXT_CHARS,
@@ -104,7 +104,7 @@ pub fn danmaku() -> Capability {
 pub fn card() -> Capability {
     Capability::new(
         CARD,
-        format!("在当前会话里放一张卡片：玩家在 Kotone 的聊天里看得到，悬浮窗显示一行；不出声、不叫伙伴。summary 是一句文字摘要（一行，最多 {MAX_SUMMARY_CHARS} 字）；同一个 key 再发一次是原地更新那一张，不另发；append = {{text, detail}} 往这张卡片里追加一行（text 一行正文，detail 下面一行小字，要带 key；卡片里留最近 {CARD_LINES_KEPT} 行；上一行追加后 10 分钟没有新的，下一行另起一张）；floating = false 时不在悬浮窗显示、只记进聊天；tell_her = true 时这句摘要也作为一条消息进伙伴的上下文（她下一轮看得到），缺省不进。卡片上写明是谁发的。"),
+        format!("在当前会话里放一张卡片：玩家在 Kotone 的聊天里看得到，悬浮窗显示一行；不出声、不叫伙伴。summary 是一句文字摘要（一行，最多 {MAX_SUMMARY_CHARS} 字）；同一个 key 再发一次是原地更新那一张，不另发；append = {{text, detail}} 往这张卡片里追加一行（text 一行正文，detail 下面一行小字，要带 key；卡片里留最近 {CARD_LINES_KEPT} 行；上一行追加后 10 分钟没有新的，下一行另起一张）；floating = false 时不在悬浮窗显示、只记进聊天；tell_her = true 时这句摘要也作为一条消息进伙伴的上下文（她下一轮看得到），缺省不进；tone = good / ok / bad 时这一行按好 / 可以 / 不好上色（例如“我们赛点”是 good、“对面赛点”是 bad），缺省不上色。卡片上写明是谁发的。"),
         json!({"type": "object", "additionalProperties": false, "required": ["summary"], "properties": {
             "summary": {"type": "string", "minLength": 1, "maxLength": MAX_SUMMARY_CHARS, "description": "一句文字摘要（一行）"},
             "key": {"type": "string", "minLength": 1, "maxLength": MAX_CARD_KEY_CHARS, "description": "同一个 key 再发是原地更新；缺省每次都是新的一张"},
@@ -113,7 +113,8 @@ pub fn card() -> Capability {
                 "detail": {"type": "string", "maxLength": MAX_CARD_DETAIL_CHARS, "description": "正文下面一行小字（可选）"}
             }},
             "floating": {"type": "boolean", "description": "false：不在悬浮窗显示，只记进聊天；缺省 true"},
-            "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"}
+            "tell_her": {"type": "boolean", "description": "true：摘要也进伙伴的上下文；缺省 false"},
+            "tone": {"type": "string", "enum": TONES, "description": "可选：这一行的好坏（上色）：good 好、ok 可以、bad 不好；缺省不上色"}
         }}),
         &["speaks-or-shows-text"],
         Route::Output,

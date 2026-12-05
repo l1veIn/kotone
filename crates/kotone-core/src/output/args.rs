@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::card::Tone;
 use super::queue::{DEFAULT_EXPIRES, DEFAULT_URGENCY, MAX_URGENCY};
 
 /// 说一句、弹幕一次最多几个字（和提醒一样）。
@@ -81,6 +82,9 @@ pub struct Card {
     pub append: Option<CardLine>,
     /// 不在悬浮窗显示（只记进聊天；例如玩家选了弹幕，这一句已经用弹幕显示过了）。缺省 false。
     pub hide_floating: bool,
+    /// 好坏（第 11b 期，玩家 2026-12-05 定）：一行字 / 卡片的摘要按它上色（好 / 可以 / 不好，和以前推送一格的 `tone` 同一套，
+    /// [`Tone`]）。没有 = 普通，和加它以前一模一样。
+    pub tone: Option<Tone>,
 }
 
 /// 卡片里追加的一行：正文、下面一行小字（可选）。
@@ -194,6 +198,19 @@ pub fn card_key(key: &str) -> Result<String, String> {
     Ok(key.to_string())
 }
 
+/// `tone` 的几个值（和存盘的一样：[`Tone`] 小写）。
+pub const TONES: [&str; 3] = ["good", "ok", "bad"];
+
+/// `tone`：`good`（好）/ `ok`（可以）/ `bad`（不好）。
+pub fn tone(value: &str) -> Result<Tone, String> {
+    match value.trim() {
+        "good" => Ok(Tone::Good),
+        "ok" => Ok(Tone::Ok),
+        "bad" => Ok(Tone::Bad),
+        _ => Err("tone 只能是 good（好）、ok（可以）、bad（不好）".into()),
+    }
+}
+
 /// 卡片的 `summary`：1–40 个字、一行。
 pub fn summary(text: &str) -> Result<String, String> {
     let text = words(text, MAX_SUMMARY_CHARS, "summary ")?;
@@ -298,10 +315,14 @@ pub fn parse_danmaku(args: &Value) -> Result<String, String> {
     words(string(args, "text")?.unwrap_or(""), MAX_SAY_CHARS, "text ")
 }
 
-/// 卡片的 JSON 参数：`summary`、`key`、`tell_her`、`append`（`{text, detail}`，要带 `key`）、`floating`（false = 不在悬浮窗显示）。
+/// 卡片的 JSON 参数：`summary`、`key`、`tell_her`、`append`（`{text, detail}`，要带 `key`）、`floating`（false = 不在悬浮窗显示）、
+/// `tone`（`good` / `ok` / `bad`，第 11b 期）。
 pub fn parse_card(args: &Value) -> Result<Card, String> {
     let args = object(args)?;
-    only(args, &["summary", "key", "tell_her", "append", "floating"])?;
+    only(
+        args,
+        &["summary", "key", "tell_her", "append", "floating", "tone"],
+    )?;
     let key = string(args, "key")?.map(card_key).transpose()?;
     let append = match args.get("append") {
         None | Some(Value::Null) => None,
@@ -324,6 +345,7 @@ pub fn parse_card(args: &Value) -> Result<Card, String> {
         ui: None,
         append,
         hide_floating: !boolean(args, "floating")?.unwrap_or(true),
+        tone: string(args, "tone")?.map(tone).transpose()?,
     })
 }
 
@@ -436,7 +458,23 @@ mod tests {
                 ui: None,
                 append: None,
                 hide_floating: false,
+                tone: None,
             }
+        );
+        // 第 11b 期：tone 可选，三个值；不认识的报错
+        for (value, want) in [("good", Tone::Good), ("ok", Tone::Ok), ("bad", Tone::Bad)] {
+            assert_eq!(
+                parse_card(&json!({"summary": "我们赛点了", "tone": value}))
+                    .unwrap()
+                    .tone,
+                Some(want)
+            );
+        }
+        assert_eq!(
+            parse_card(&json!({"summary": "x", "tone": null}))
+                .unwrap()
+                .tone,
+            None
         );
         // 第 4 步 6b 审查：追加一行（要带 key）、不在悬浮窗显示
         let card = parse_card(&json!({
@@ -479,6 +517,8 @@ mod tests {
             json!({"summary": "x", "key": "k", "append": {"text": "y", "who": "多的"}}),
             json!({"summary": "x", "key": "k", "append": {"text": "长".repeat(201)}}),
             json!({"summary": "x", "floating": "no"}),
+            json!({"summary": "x", "tone": "red"}),
+            json!({"summary": "x", "tone": 1}),
         ] {
             assert!(parse_card(&bad).is_err(), "{bad}");
         }
