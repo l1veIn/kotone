@@ -10,10 +10,11 @@
 //! **短窗帧复用**（收尾小修 11g，锚点第二层“听和看”的“OCR 统一调度”）：Kotone 自己的取景（[`view`]）经 [`FrameCache`]。
 //! 同一个前台窗口、客户区和所在显示器都没变、离上一次截不到 [`FRAME_REUSE`]，就不再截，直接给上一帧的副本（各自裁自己要的
 //! 那块）；窗口换了、尺寸或位置变了、不在前台了、超过时窗、Kotone 自己发了按键鼠标（[`input_sent`]）就重新截。
-//! 截的这一下拿着锁，同时来的几个只截一次。没人截的时候什么都不做：没有常驻线程、没有循环；一帧留着最多
+//! 同时来的几个只截一次（排在截屏那把锁后面，轮到时先看前一个刚截的）；截屏时不拿着放帧的那把锁，Kotone 发按键鼠标
+//! 只给锁外的代数加一，不会被正在进行的截屏挡住（第三批审查）。没人截的时候什么都不做：没有常驻线程、没有循环；一帧留着最多
 //! [`FRAME_REUSE`]，到点由一个一次性的小线程放掉（不留大图）。外部 Agent 的 `screen.capture`（[`ScreenCapturer`]）不经它。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -57,20 +58,32 @@ impl FrameSource for Gdi {
     }
 }
 
-/// 一帧是谁的、截的时候窗口什么样：都一样才能复用。
+/// 一帧是谁的、截到的取景什么样：窗口现在还是这样才能复用。存的时候用截到的那一帧自己的几何（客户区、取景），
+/// 比的时候用窗口现在的样子（[`FrameKey::now`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FrameKey {
     identity: WindowIdentity,
-    client: Option<PhysicalRect>,
-    monitor: Option<PhysicalRect>,
+    client: PhysicalRect,
+    view: PhysicalRect,
 }
 
 impl FrameKey {
-    fn of(info: &WindowInfo) -> Self {
-        Self {
+    /// 窗口现在的样子：要在前台、能截（和真截时同一个判断），不然不复用。
+    fn now(info: &WindowInfo) -> Option<Self> {
+        let view = kotone_platform_windows::window_tools::view_rect(info).ok()?;
+        Some(Self {
             identity: info.identity,
-            client: info.client_rect,
-            monitor: info.monitor_rect,
+            client: info.client_rect?,
+            view,
+        })
+    }
+
+    /// 截到的这一帧自己的几何。
+    fn of(identity: &WindowIdentity, capture: &ViewCapture) -> Self {
+        Self {
+            identity: *identity,
+            client: capture.image.client_rect,
+            view: capture.view,
         }
     }
 }
@@ -78,23 +91,30 @@ impl FrameKey {
 struct Frame {
     key: FrameKey,
     at: Instant,
+    /// 截之前读到的代数（[`FrameCache::generation`]）：和现在的不一样就作废。
+    generation: u64,
     capture: ViewCapture,
 }
 
 #[derive(Default)]
 struct Slot {
     frame: Option<Frame>,
-    /// 第几代：Kotone 发了按键鼠标就换一代，之前截的（包括正在截的）都不留。
-    generation: u64,
     /// 放帧的小线程已经在等了。
     janitor: bool,
 }
 
 /// 短窗帧复用（见模块说明）。
+///
+/// 两把锁、一个计数：`slot` 只在看 / 换留着的那一帧时拿一下，截屏时不拿；`capturing` 在截屏的整个过程里拿着，同时来的
+/// 几个排在它后面、轮到时先看看前一个刚截的能不能用（只截一次）；`generation` 是锁外的计数，Kotone 发按键鼠标
+/// （[`input_sent`]）只给它加一，不等任何锁，所以不会被正在进行的截屏挡住。复用前、存帧前各比一次代数。
 pub(crate) struct FrameCache {
     source: Arc<dyn FrameSource>,
     reuse: Duration,
     slot: Arc<Mutex<Slot>>,
+    capturing: Mutex<()>,
+    /// 第几代：Kotone 发了按键鼠标就加一，之前截的（包括正在截的）都不留、不复用。
+    generation: AtomicU64,
     /// 真的截了几次（测试和粗测用）。
     captures: AtomicUsize,
 }
@@ -105,47 +125,68 @@ impl FrameCache {
             source,
             reuse,
             slot: Arc::new(Mutex::new(Slot::default())),
+            capturing: Mutex::new(()),
+            generation: AtomicU64::new(0),
             captures: AtomicUsize::new(0),
         }
     }
 
-    /// 取这个窗口的一帧：能复用就给上一帧的副本，不能就截一次（截的时候拿着锁：同时来的只截一次）。
+    /// 取这个窗口的一帧：能复用就给上一帧的副本，不能就截一次（同时来的只截一次）。
     /// 结果和直接截一模一样（同一个取景，错也是同样的错）；截失败的不留。
     pub(crate) fn view(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
-        // 窗口现在的样子：要在前台、能截（和真截时同一个判断），客户区和显示器都没变才复用
         let key = self
             .source
             .inspect(identity)
             .ok()
-            .filter(|info| kotone_platform_windows::window_tools::view_rect(info).is_ok())
-            .map(|info| FrameKey::of(&info));
-        let mut slot = self.slot.lock().unwrap();
-        if let (Some(key), Some(frame)) = (key, slot.frame.as_ref()) {
-            if frame.key == key && frame.at.elapsed() < self.reuse {
-                return Ok(frame.capture.clone());
-            }
+            .and_then(|info| FrameKey::now(&info));
+        if let Some(hit) = self.reusable(key) {
+            return Ok(hit);
         }
-        // 旧的不要了（换了窗口、过了时窗）：先放掉再截，不同时拿着两张大图
-        slot.frame = None;
-        let generation = slot.generation;
+        let _capturing = self.capturing.lock().unwrap();
+        // 排在别人后面的：前一个刚截的也许就能用
+        if let Some(hit) = self.reusable(key) {
+            return Ok(hit);
+        }
+        // 旧的不要了（换了窗口、过了时窗、作废了）：先放掉再截，不同时拿着两张大图
+        self.slot.lock().unwrap().frame = None;
+        let generation = self.generation.load(Ordering::SeqCst);
         self.captures.fetch_add(1, Ordering::SeqCst);
+        // 截的时候不拿 slot：发按键（invalidate）、放帧的小线程都不用等它
         let capture = self.source.capture(identity)?;
-        if let Some(key) = key.filter(|_| slot.generation == generation) {
-            slot.frame = Some(Frame {
-                key,
-                at: Instant::now(),
-                capture: capture.clone(),
-            });
-            self.release_later(&mut slot);
+        if key.is_some() {
+            let mut slot = self.slot.lock().unwrap();
+            // 存帧前再比一次代数：截的过程中 Kotone 发了按键鼠标，这一帧不留
+            if self.generation.load(Ordering::SeqCst) == generation {
+                slot.frame = Some(Frame {
+                    key: FrameKey::of(identity, &capture),
+                    at: Instant::now(),
+                    generation,
+                    capture: capture.clone(),
+                });
+                self.release_later(&mut slot);
+            }
         }
         Ok(capture)
     }
 
-    /// Kotone 自己发了按键鼠标：之前截的都作废、马上放掉。
+    /// 留着的那一帧能不能给：窗口还是截到时的样子、没过时窗、代数没变。
+    fn reusable(&self, key: Option<FrameKey>) -> Option<ViewCapture> {
+        let key = key?;
+        let slot = self.slot.lock().unwrap();
+        let frame = slot.frame.as_ref()?;
+        let fresh = frame.key == key
+            && frame.at.elapsed() < self.reuse
+            && frame.generation == self.generation.load(Ordering::SeqCst);
+        fresh.then(|| frame.capture.clone())
+    }
+
+    /// Kotone 自己发了按键鼠标：之前截的（包括正在截的）都作废。只给代数加一，不等锁；`slot` 这会儿空着就顺手把帧放掉，
+    /// 正被别人拿着就不等（那一帧代数不对，不会再给出去，到点由放帧的小线程放掉）。
     pub(crate) fn invalidate(&self) {
-        let mut slot = self.slot.lock().unwrap();
-        slot.generation += 1;
-        slot.frame = None;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut slot) = self.slot.try_lock() {
+            slot.frame = None;
+        }
     }
 
     /// 到点放掉留着的帧：一个一次性的小线程（已经有一个在等就不再开），放完就退出。

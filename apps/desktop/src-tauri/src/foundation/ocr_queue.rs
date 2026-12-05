@@ -11,8 +11,10 @@
 //!   做完改回来。ONNX Runtime 自己线程池里的线程不归这里管（见报告里的建议）。
 //! - **排太长**：等着的最多 [`MAX_WAITING`] 个，再来一个就**丢掉等得最久的那个**（它拿到 `OcrError::Busy`，错误里写清楚）。
 //!   排在后面的都是刚截的画面，等得最久的那张图最旧、最可能已经过时；会一直查的（三选一每秒查一次）下一轮自然再来。
-//! - **调用方不等了就出队**：取消（[`OcrCancel`]，插件那一次调用被丢下、她的这一轮被停）或者过了截止时间，排着的当场从队里拿掉，
-//!   不占后面的位置；已经在跑的照引擎原来的取消（ONNX 中断）。
+//! - **调用方不等了就出队**：取消或者过了截止时间，排着的当场从队里拿掉，不占后面的位置；已经在跑的照引擎原来的取消
+//!   （ONNX 中断）。能取消的几路（第三批审查后接齐）：插件截字（那一次调用被丢下）、外部 Agent 的 `ocr.recognize`、
+//!   `game.look` 和读游戏聊天（她的这一轮被停、这次调用被丢下）、开口那一刻的预识别（那次读被丢下）、自动化的 `ocr()`
+//!   （程序被停：[`OcrCancel::linked`]，排着时每 [`LINKED_POLL`] 查一次）。
 //! - **没人识别时什么都不做**：没有常驻线程、没有循环，只是一把锁和一个条件变量。
 //! - 在线识别（DeepSeek）不排这个队：不占本机的 CPU，等网络的时间排进来反而挡住本地的。
 
@@ -29,6 +31,19 @@ pub const MAX_RUNNING: usize = 1;
 /// 等着的最多几个；再来就丢掉等得最久的。4 个：三选一（1 个）、自动化（1–2 个）、她或外部 Agent（1 个）同时来也放得下，
 /// 再多就是有谁在狂刷。
 pub const MAX_WAITING: usize = 4;
+
+/// 放下时取消（等结果的那一方不等了：插件那一次调用、她的 `game.look` / 读游戏聊天被丢下）；做完了再取消没有影响。
+pub(crate) struct CancelOnDrop(pub(crate) OcrCancel);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+/// 跟着别的停止标记的（[`OcrCancel::linked`]，自动化程序的停止）排着时多久查一次：50 毫秒，停下以后很快出队，
+/// 排着的时候才查（没在排就什么都不做）。
+pub const LINKED_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// 在这个线程上临时用“低于正常”的优先级，离开作用域时改回来（以前在插件桥那边，11g 挪到这里大家共用）。
 pub(crate) struct BelowNormalThread(#[cfg(windows)] i32);
@@ -157,7 +172,11 @@ impl OcrQueue {
                 state.running += 1;
                 break;
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let mut left = deadline.saturating_duration_since(Instant::now());
+            if cancel.is_linked() {
+                // 跟着别的停止标记（自动化程序的停止）：那边停了不会叫醒这里，隔一会儿自己查一次
+                left = left.min(LINKED_POLL);
+            }
             state = inner.turn.wait_timeout(state, left).unwrap().0;
         }
         drop(state);
@@ -280,6 +299,42 @@ mod tests {
         second.join().unwrap().unwrap();
         assert_eq!(*order.lock().unwrap(), ["first done", "second"]);
         assert_eq!(peak.load(Ordering::SeqCst), 1);
+        assert_eq!(queue.load(), (0, 0));
+    }
+
+    /// 自动化被停（第三批审查）：程序里 `ocr()` 排着的那一次跟着程序的停止标记（`program.rs` 接的是程序的
+    /// `Cancel::token()`，就是这个 `CancelToken`；地基不引用脚本引擎，这里直接用它），停下以后很快出队、不做，不挡后面的；
+    /// 没人叫醒它也走得了。
+    #[test]
+    fn a_stopped_automation_leaves_the_queue() {
+        let queue = OcrQueue::new();
+        let (release, first) = occupy(&queue);
+        let ran = Arc::new(AtomicUsize::new(0));
+        let program = kotone_core::inject::CancelToken::default();
+        let waiting = {
+            let (q, ran) = (queue.clone(), ran.clone());
+            let token = program.clone();
+            std::thread::spawn(move || {
+                let cancel = OcrCancel::linked(move || token.is_cancelled());
+                q.run(&cancel, Instant::now() + LONG, || {
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            })
+        };
+        wait_for_waiting(&queue, 1);
+        let stopped = Instant::now();
+        program.cancel();
+        assert!(matches!(waiting.join().unwrap(), Err(OcrError::Cancelled)));
+        assert!(
+            stopped.elapsed() < LONG / 2,
+            "停下以后没等到截止时间就出队了：{:?}",
+            stopped.elapsed()
+        );
+        assert_eq!(queue.load(), (0, 1), "停下的那个出队了");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "出队的没做");
+        release.send(()).unwrap();
+        first.join().unwrap();
         assert_eq!(queue.load(), (0, 0));
     }
 

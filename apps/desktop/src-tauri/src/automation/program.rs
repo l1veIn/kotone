@@ -19,7 +19,7 @@ use super::{images_dir, Confirmed, ToolRules, MAX_IMAGE_SIDE};
 use crate::foundation::catalog::{self, By};
 use crate::foundation::computer::session::GameSession;
 use crate::foundation::computer::ProgramHands;
-use crate::foundation::ocr_engines::ocr_image;
+use crate::foundation::ocr_engines::ocr_image_with;
 
 /// `say()` 最长多久（排说话队列等着也算在里面；以前播报循环的投递上限，ADR 045 D3）。超过就停下这句、记失败。
 pub(super) const SAY_LIMIT: Duration = Duration::from_secs(240);
@@ -893,9 +893,13 @@ impl ScriptHost for DesktopHost {
     }
 
     fn ocr(&self, region: Region) -> Result<Vec<TextLine>, String> {
-        // 在线识别的费用记给这条自动化（ADR 067）
+        // 在线识别的费用记给这条自动化（ADR 067）；程序被停时排着的那一次出队（地基的识别队列，第三批审查）
+        let token = self.cancel.token();
+        let cancel = kotone_core::ocr::OcrCancel::linked(move || token.is_cancelled());
         self.win.ocr(region, |crop| {
-            kotone_core::usage::with_source(&self.caller, || ocr_image(&self.app, crop))
+            kotone_core::usage::with_source(&self.caller, || {
+                ocr_image_with(&self.app, crop, &cancel)
+            })
         })
     }
 

@@ -452,7 +452,8 @@ impl Tracker {
 /// 截图识别为什么没成。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
-    /// 游戏不在前台、最小化了：不截，等它回来（不算用不了）。
+    /// 游戏不在前台、最小化了：不截，等它回来（不算用不了）。本机文字识别正忙（地基的识别队列排太长，这一次让给了
+    /// 后来的）、这一次被取消了：也只是这一轮没看成，静默等下一轮（第三批审查）。
     Away,
     /// 截到纯色画面：游戏是独占全屏。
     Fullscreen,
@@ -462,12 +463,18 @@ pub enum Trouble {
     Failed,
 }
 
+/// 本机文字识别正忙（地基识别队列的 `OcrError::Busy`）、这一次识别被取消（`OcrError::Cancelled`）时宿主的错里带的字。
+const QUEUE_BUSY: &str = "本机文字识别正忙";
+const CANCELLED: &str = "识别已取消";
+
 /// 宿主 `screen_text` 的错 → 为什么没成。
 pub fn trouble(error: &str) -> Trouble {
     if error.starts_with("前台")
         || error.contains("前台窗口")
         || error.starts_with("游戏窗口")
         || error.starts_with("拿不到游戏窗口")
+        || error.contains(QUEUE_BUSY)
+        || error.contains(CANCELLED)
     {
         Trouble::Away
     } else if error.contains("纯色画面") {
@@ -1551,6 +1558,17 @@ pub(crate) mod tests {
         assert_eq!(fake.events().len(), 1);
     }
 
+    /// 地基的识别队列正忙、这一次被取消（第三批审查）：宿主原样给的错（`文字识别失败：` + `OcrError` 的说法，
+    /// kotone-core 的 `queue_errors_keep_the_words_plugins_match` 锁住这几个字）算这一轮没看成，静默等下一轮。
+    #[test]
+    fn a_busy_or_cancelled_recognition_just_waits_for_the_next_round() {
+        assert_eq!(
+            trouble("文字识别失败：本机文字识别正忙: 排着的文字识别太多（超过 4 个），这一次等得最久，让给了后来的"),
+            Trouble::Away
+        );
+        assert_eq!(trouble("文字识别失败：识别已取消"), Trouble::Away);
+    }
+
     #[test]
     fn screen_errors_are_sorted_out() {
         assert_eq!(trouble("前台不是 League of Legends.exe"), Trouble::Away);
@@ -1569,6 +1587,7 @@ pub(crate) mod tests {
         );
         assert_eq!(trouble("没有装好的本地文字识别模型"), Trouble::NoModel);
         assert_eq!(trouble("文字识别失败：onnx"), Trouble::Failed);
+        assert_eq!(trouble("文字识别失败：识别超过截止时间"), Trouble::Failed);
         // 用不了的原因 → 事件里的 reason（自带的自动化照它写那一行）
         let codes: Vec<&str> = [
             Reason::NoModel,

@@ -234,9 +234,13 @@ type CancelHook = Box<dyn Fn() + Send + Sync>;
 
 /// 协作式取消：调用方在期限到达或服务关闭时 `cancel()`；后端可注册钩子
 /// （例如 ONNX Runtime 的 RunOptionsSetTerminate）以中断正在进行的推理。
+///
+/// 调用方自己已经有一个只能查的停止标记（例如自动化程序的停止）时用 [`OcrCancel::linked`]：那个标记成立也算取消。
+/// 这种取消不会触发钩子（没有人通知），等着的一方要自己隔一会儿查一次（[`OcrCancel::is_linked`]）。
 #[derive(Clone, Default)]
 pub struct OcrCancel {
     inner: Arc<CancelInner>,
+    also: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -276,8 +280,22 @@ impl OcrCancel {
         }
     }
 
+    /// 另外跟着一个停止标记：`stopped()` 成立也算取消（收尾小修 11g 第三批审查：自动化被停时排着的识别出队）。
+    pub fn linked(stopped: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            inner: Arc::default(),
+            also: Some(Arc::new(stopped)),
+        }
+    }
+
+    /// 跟着别的停止标记（[`OcrCancel::linked`]）：那边停了不会触发钩子，等着的要自己隔一会儿查一次。
+    pub fn is_linked(&self) -> bool {
+        self.also.is_some()
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.inner.cancelled.load(Ordering::SeqCst)
+            || self.also.as_ref().is_some_and(|stopped| stopped())
     }
 
     /// 注册取消钩子；若已取消则立即执行。钩子必须短小、线程安全。
@@ -331,6 +349,15 @@ pub trait OcrBackend: Send + Sync {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    /// 插件照这几个字认“这一轮没看成，等下一轮”（英雄联盟 `augment_pick::trouble`，第三批审查）：改说法要一起改。
+    #[test]
+    fn queue_errors_keep_the_words_plugins_match() {
+        assert!(OcrError::Busy("排太长".into())
+            .to_string()
+            .starts_with("本机文字识别正忙"));
+        assert_eq!(OcrError::Cancelled.to_string(), "识别已取消");
+    }
 
     #[test]
     fn cancel_runs_hooks_once_and_late_registration_fires_immediately() {

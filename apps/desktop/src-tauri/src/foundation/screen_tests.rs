@@ -40,6 +40,10 @@ struct Fake {
     takes: Duration,
     /// 下一次截失败。
     fail_next: AtomicBool,
+    /// 拦着：截到一半停住，直到放开（测“截屏正在进行时”）。
+    held: AtomicBool,
+    /// 正在截。
+    in_capture: AtomicBool,
 }
 
 impl Fake {
@@ -55,6 +59,8 @@ impl Fake {
             captures: AtomicUsize::new(0),
             takes,
             fail_next: AtomicBool::new(false),
+            held: AtomicBool::new(false),
+            in_capture: AtomicBool::new(false),
         })
     }
 
@@ -82,7 +88,12 @@ impl FrameSource for Fake {
     }
 
     fn capture(&self, _identity: &WindowIdentity) -> Result<ViewCapture, String> {
+        self.in_capture.store(true, Ordering::SeqCst);
         std::thread::sleep(self.takes);
+        while self.held.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.in_capture.store(false, Ordering::SeqCst);
         let n = self.captures.fetch_add(1, Ordering::SeqCst) + 1;
         if self.fail_next.swap(false, Ordering::SeqCst) {
             return Err("截图失败：目标窗口不在前台".into());
@@ -174,6 +185,102 @@ fn own_input_invalidates_the_frame() {
     frames.invalidate();
     assert!(!frames.holding(), "作废的当场放掉");
     assert_eq!(shot(&frames.view(&game()).unwrap()), 2);
+}
+
+/// 等到 `done` 成立（最多 10 秒）。
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < until, "等不到：{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// 在别的线程里调 `call`，它要在 2 秒内回来（被锁挡住就回不来）。
+fn returns_at_once(call: impl FnOnce() + Send + 'static) {
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        call();
+        let _ = done.send(());
+    });
+    wait.recv_timeout(Duration::from_secs(2))
+        .expect("被正在进行的截屏挡住了");
+}
+
+/// 截屏正在进行时 Kotone 发了按键鼠标（第三批审查）：作废立刻返回，不等截屏；截完的那一帧不留，下一次重新截。
+#[test]
+fn invalidating_during_a_capture_returns_at_once_and_drops_that_frame() {
+    let fake = Fake::new(Duration::ZERO);
+    let frames = Arc::new(cache(&fake, FRAME_REUSE));
+    fake.held.store(true, Ordering::SeqCst);
+    let caller = {
+        let frames = frames.clone();
+        std::thread::spawn(move || shot(&frames.view(&game()).unwrap()))
+    };
+    wait_until("开始截", || fake.in_capture.load(Ordering::SeqCst));
+    {
+        let frames = frames.clone();
+        returns_at_once(move || frames.invalidate());
+    }
+    assert!(
+        fake.in_capture.load(Ordering::SeqCst),
+        "作废的时候截屏还没完"
+    );
+    fake.held.store(false, Ordering::SeqCst);
+    assert_eq!(caller.join().unwrap(), 1, "正在截的照样把这一帧给它");
+    assert!(!frames.holding(), "按键以前开始截的那一帧不留");
+    assert_eq!(shot(&frames.view(&game()).unwrap()), 2, "下一次重新截");
+}
+
+/// 放帧的那把锁正被别人拿着时作废也不等：代数换了，留着的那一帧不再给出去。
+#[test]
+fn invalidating_never_waits_for_the_frame_lock() {
+    let fake = Fake::new(Duration::ZERO);
+    let frames = Arc::new(cache(&fake, FRAME_REUSE));
+    frames.view(&game()).unwrap();
+    let slot = frames.slot.lock().unwrap();
+    {
+        let frames = frames.clone();
+        returns_at_once(move || frames.invalidate());
+    }
+    drop(slot);
+    assert_eq!(
+        shot(&frames.view(&game()).unwrap()),
+        2,
+        "作废了的那一帧不复用"
+    );
+}
+
+/// 真入口 `input_sent`（`WindowsInject::send` 调它）：全进程那一份正在截屏（两把锁都被拿着）时照样立刻返回。
+/// 不真截：只建全进程那一份、拿住它的锁。
+#[test]
+fn input_sent_is_not_blocked_by_a_capture_in_progress() {
+    let frames = super::frames();
+    let capturing = frames.capturing.lock().unwrap();
+    let slot = frames.slot.lock().unwrap();
+    let before = frames.generation.load(Ordering::SeqCst);
+    returns_at_once(super::input_sent);
+    assert!(frames.generation.load(Ordering::SeqCst) > before);
+    drop(slot);
+    drop(capturing);
+}
+
+/// 真入口（第三批审查）：全仓库唯一发按键鼠标的 `WindowsInject::send` 发完就调 `input_sent`（留着的帧作废）。
+/// 要真发按键才测得到调用，照源码锁住。
+#[test]
+fn the_only_input_path_invalidates_frames() {
+    let session = include_str!("computer/session.rs");
+    let start = session
+        .find("impl Inject for WindowsInject {")
+        .expect("找不到 WindowsInject 的 Inject 实现");
+    let send = &session[start..];
+    let send = &send[send.find("    fn send(").expect("找不到 send")..];
+    let send = &send[..send.find("\n    }\n").expect("send 没收尾")];
+    assert!(
+        send.contains("Self::send_now(input)")
+            && send.contains("crate::foundation::screen::input_sent()"),
+        "WindowsInject::send 发完不作废留着的帧了"
+    );
 }
 
 /// 截失败的不留：下一次照样真截（错和直接截时一样）。

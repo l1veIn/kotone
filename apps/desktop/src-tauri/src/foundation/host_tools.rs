@@ -599,8 +599,13 @@ pub(crate) async fn invoke(
             let app = app.clone();
             // 在线读屏的费用记给看的那一方（ADR 067）
             let by = caller.clone();
-            blocking(move || kotone_core::usage::with_source(&by, || computer::look(&app, zoom)))
-                .await
+            // 这次调用被丢下（本轮停止、超时）时排着的识别出队（地基的识别队列，第三批审查）
+            let cancel = kotone_core::ocr::OcrCancel::new();
+            let _dropped = crate::foundation::ocr_queue::CancelOnDrop(cancel.clone());
+            blocking(move || {
+                kotone_core::usage::with_source(&by, || computer::look(&app, zoom, &cancel))
+            })
+            .await
         }
         c::TOOL_GAME_ACT => {
             let a: GameActArgs = parse(tool, args)?;

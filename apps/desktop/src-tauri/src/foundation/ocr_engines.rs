@@ -171,16 +171,9 @@ pub fn ocr_image_local(
     recognize(backend.as_ref(), image, cancel)
 }
 
-/// 用陪玩选定的 OCR 模型识别一张图：返回每行文字与它在图里的比例框 `[x, y, w, h]`（0–1）。
-/// 自动化的 `ocr()` 与 `game.look` 共用。
-pub fn ocr_image(
-    app: &AppHandle,
-    image: &kotone_tools::image::RgbaImage,
-) -> Result<Vec<OcrLine>, String> {
-    ocr_image_with(app, image, &OcrCancel::new())
-}
-
-/// [`ocr_image`]，调用方不等了能取消（排着的当场出队，收尾小修 11g；插件那一次调用被丢下时用）。
+/// 用陪玩选定的 OCR 模型识别一张图：返回每行文字与它在图里的比例框 `[x, y, w, h]`（0–1）。自动化的 `ocr()`（程序的停止，
+/// [`OcrCancel::linked`]）、`game.look`（这次调用被丢下）、插件截字共用；调用方不等了就取消，排着的当场出队（收尾小修 11g，
+/// 第三批审查后每一路都带自己的取消）。
 pub fn ocr_image_with(
     app: &AppHandle,
     image: &kotone_tools::image::RgbaImage,

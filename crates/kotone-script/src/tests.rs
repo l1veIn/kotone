@@ -1012,7 +1012,7 @@ fn a_refused_chat_says_why_without_the_code() {
     let refused = || {
         Fake::with(|f| {
             f.chat_fails = Some(
-                "PERMISSION_DENIED：她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改".into(),
+                "PERMISSION_DENIED：权限里没允许她运行的自动化发到游戏聊天，可以在「设置 → 权限」里改".into(),
             )
         })
     };
@@ -1025,7 +1025,7 @@ fn a_refused_chat_says_why_without_the_code() {
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
     assert!(
         report.log.iter().any(|l| l
-            .ends_with("她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改")
+            .ends_with("权限里没允许她运行的自动化发到游戏聊天，可以在「设置 → 权限」里改")
             && !l.contains("PERMISSION_DENIED")),
         "{:?}",
         report.log

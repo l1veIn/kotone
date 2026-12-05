@@ -1520,3 +1520,40 @@ fn draft_of(a: &kotone_script::library::Automation) -> kotone_script::library::A
         on: a.on.clone(),
     }
 }
+
+/// 11f 的真入口（第三批审查）：自带的自动化开关会变的每一处（「自动化」页改实例、存、删、确认工具、忘掉确认、卸插件、
+/// 自带的自动化刷新）存完都把全量开关交给插件（`switches_follow`）。这些入口要 `AppHandle`，测不了真的调用，照源码锁住。
+#[test]
+fn every_real_entry_tells_plugins_their_switches() {
+    fn body<'a>(source: &'a str, signature: &str) -> &'a str {
+        let start = source
+            .find(signature)
+            .unwrap_or_else(|| panic!("找不到 {signature}"));
+        let rest = &source[start + signature.len()..];
+        let end = ["\n    fn ", "\nfn ", "\npub fn ", "\npub(crate) fn "]
+            .iter()
+            .filter_map(|next| rest.find(next))
+            .min()
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let automation = include_str!("mod.rs");
+    for signature in [
+        "\npub fn set_instance(",
+        "\nfn store(",
+        "\npub fn delete(",
+        "\nfn confirm_tools(",
+        "\npub fn forget_confirmations(",
+        "\npub(crate) fn plugin_removed(",
+    ] {
+        assert!(
+            body(automation, signature).contains("switches_follow(app)"),
+            "{} 不把开关交给插件了",
+            signature.trim()
+        );
+    }
+    assert!(
+        body(include_str!("bundled.rs"), "\npub fn refresh(").contains("switches_follow(app)"),
+        "bundled::refresh 不把开关交给插件了"
+    );
+}

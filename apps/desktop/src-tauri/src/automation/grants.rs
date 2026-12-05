@@ -114,7 +114,7 @@ pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
 ///   分级“对外”，没设成完全信任的不叫）。
 ///
 /// 拒了的原因以 [`PERMISSION_DENIED`] 开头。跑的时候拒的（这里）后面是给玩家听、看的一句（第二批审查后：一键喊话把
-/// `raise = false` 回执里的原因念出来，执行记录里也是它）：“她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改”，不说
+/// `raise = false` 回执里的原因念出来，执行记录里也是它）：“权限里没允许她运行的自动化发到游戏聊天，可以在「设置 → 权限」里改”，不说
 /// “发起方”、不说“请玩家”；回执里代号另放（`code`）。安排前交回给她、外部 Agent 的（[`initiators_allow`]）照旧写明是发起方的权限。
 pub(crate) fn initiator_gate(
     table: &Table,
@@ -162,13 +162,13 @@ fn initiator_refusal(
                 Decision::Deny { .. } => (
                     2,
                     format!(
-                        "{PERMISSION_DENIED}：{name}那一行不允许{what}，可以在「设置 → 权限」里改"
+                        "{PERMISSION_DENIED}：权限里没允许{name}运行的自动化{what}，可以在「设置 → 权限」里改"
                     ),
                 ),
                 _ => (
                     1,
                     format!(
-                        "{PERMISSION_DENIED}：{name}那一行{what}要先问，这次没做，可以在「设置 → 权限」里改成允许"
+                        "{PERMISSION_DENIED}：权限里{name}运行的自动化{what}要先问，运行到一半没法问，这次没做，可以在「设置 → 权限」里改成允许"
                     ),
                 ),
             };

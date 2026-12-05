@@ -358,7 +358,7 @@ pub(crate) fn screen_text_task(
     let by = Caller::plugin(plugin);
     Box::pin(async move {
         let cancel = kotone_core::ocr::OcrCancel::new();
-        let _dropped = CancelOnDrop(cancel.clone());
+        let _dropped = crate::foundation::ocr_queue::CancelOnDrop(cancel.clone());
         tauri::async_runtime::spawn_blocking(move || {
             let _priority = crate::foundation::ocr_queue::BelowNormalThread::enter();
             kotone_core::usage::with_source(&by, || {
@@ -368,15 +368,6 @@ pub(crate) fn screen_text_task(
         .await
         .map_err(|e| e.to_string())?
     })
-}
-
-/// 放下时取消（等结果的那一方不等了）；做完了再取消没有影响。
-struct CancelOnDrop(kotone_core::ocr::OcrCancel);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
 }
 
 /// 用她现在的声音合成 PCM（调用方先查过能不能用：老宿主是 [`gate::HostGate::synthesize`]，新宿主只在入口回调里）。

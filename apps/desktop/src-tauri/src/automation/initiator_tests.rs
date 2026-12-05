@@ -371,7 +371,7 @@ fn the_run_carries_its_initiators() {
 
 /// 8b-3 待定 1 的口子：她那一行禁止“发到游戏聊天”，她用 `automation.run`（或 `saved.*`）跑一键喊话 → 安排前就拒、原因交回给她
 /// （“你那一行不允许……是发起方的权限，不是这条自动化坏了”，工具服务照 PERMISSION_DENIED 交回）；排上以后玩家才改的，跑到
-/// `chat()` 照样拒、一个字不发（喊话照它的规矩说一句原因：“她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改”）。同一条热键按（玩家）、事件
+/// `chat()` 照样拒、一个字不发（喊话照它的规矩说一句原因：“权限里没允许她运行的自动化发到游戏聊天，可以在「设置 → 权限」里改”）。同一条热键按（玩家）、事件
 /// 触发（地基）、页面上点的和 ▶（玩家）照旧发。
 #[test]
 fn her_row_stops_a_shout_she_runs_but_not_a_press_an_event_or_a_click() {
@@ -393,7 +393,7 @@ fn her_row_stops_a_shout_she_runs_but_not_a_press_an_event_or_a_click() {
     // 喊话念出来的那一句（第二批审查后）：给玩家听的，不带代号、不说“发起方”“请玩家”
     let why = said_why(&report, &did);
     assert!(
-        why.ends_with("没成：她那一行不允许发到游戏聊天，可以在「设置 → 权限」里改"),
+        why.ends_with("没成：权限里没允许她运行的自动化发到游戏聊天，可以在「设置 → 权限」里改"),
         "{why}"
     );
     for internal in [PERMISSION_DENIED, "发起方", "请玩家"] {
@@ -439,7 +439,7 @@ fn an_external_agents_row_counts_the_same_way() {
     let why = said_why(&report, &did);
     assert!(
         why.ends_with(
-            "没成：外部 Agent「Claude」那一行发到游戏聊天要先问，这次没做，可以在「设置 → 权限」里改成允许"
+            "没成：权限里外部 Agent「Claude」运行的自动化发到游戏聊天要先问，运行到一半没法问，这次没做，可以在「设置 → 权限」里改成允许"
         ),
         "{why}"
     );
@@ -474,7 +474,7 @@ fn a_shout_run_from_inside_her_run_is_still_hers() {
         refused.contains("发起这次运行的她那一行不允许"),
         "{refused}"
     );
-    assert!(said_why(&report, &did).contains("她那一行不允许"));
+    assert!(said_why(&report, &did).contains("权限里没允许她运行的自动化发到游戏聊天"));
     let pressed = [run(
         "run-1",
         Some("auto-outer"),
@@ -501,7 +501,7 @@ fn the_stricter_row_wins() {
     assert!(before.is_err());
     let why = said_why(&report, &did);
     assert!(
-        why.contains("她那一行发到游戏聊天要先问，这次没做"),
+        why.contains("权限里她运行的自动化发到游戏聊天要先问，运行到一半没法问，这次没做"),
         "{why}"
     );
     // 两个发起方：她禁止（2）、外部 Agent 先问（1）→ 照禁止的说，顺序不影响
@@ -510,7 +510,10 @@ fn the_stricter_row_wins() {
         [claude(), Caller::companion()],
     ] {
         let reason = initiator_gate(&she_may_not_chat(), &both, output::GAME_CHAT).unwrap_err();
-        assert!(reason.contains("她那一行不允许"), "{reason}");
+        assert!(
+            reason.contains("权限里没允许她运行的自动化发到游戏聊天"),
+            "{reason}"
+        );
     }
 }
 
@@ -550,7 +553,10 @@ fn first_tier_outputs_are_not_checked_against_the_initiator() {
 fn game_voice_and_ask_follow_the_initiator_too() {
     let her = [Caller::companion()];
     let reason = initiator_gate(&table_with(None, &[]), &her, output::GAME_VOICE).unwrap_err();
-    assert!(reason.contains("她那一行说到游戏语音里要先问"), "{reason}");
+    assert!(
+        reason.contains("权限里她运行的自动化说到游戏语音里要先问"),
+        "{reason}"
+    );
     initiator_gate(
         &table_with(None, &[(output::GAME_VOICE, Rule::Allow)]),
         &her,
@@ -564,14 +570,17 @@ fn game_voice_and_ask_follow_the_initiator_too() {
         output::ASK,
     )
     .unwrap_err();
-    assert!(reason.contains("她那一行不允许叫她"), "{reason}");
+    assert!(
+        reason.contains("权限里没允许她运行的自动化叫她"),
+        "{reason}"
+    );
     let reason = initiator_gate(&table_with(None, &[]), &[claude()], output::ASK).unwrap_err();
     assert!(
         !reason.contains("你那一行"),
         "跑的时候的原因不说“你”：{reason}"
     );
     assert!(
-        reason.contains("外部 Agent「Claude」那一行叫她要先问"),
+        reason.contains("权限里外部 Agent「Claude」运行的自动化叫她要先问"),
         "{reason}"
     );
     for output in kotone_core::permissions::SECOND_TIER_OUTPUTS {

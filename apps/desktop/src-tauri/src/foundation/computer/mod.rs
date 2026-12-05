@@ -31,6 +31,7 @@ use kotone_core::computer::{elements_json, report_json};
 use kotone_core::input_lock::{
     InputGuard, InputHolder, InputLock, InputUse, LockError, RevokeReason,
 };
+use kotone_core::ocr::OcrCancel;
 use kotone_core::tools::{WindowIdentity, WindowInfo, WindowObserver};
 use kotone_platform_windows::hotkey_ll;
 use kotone_platform_windows::window_tools::WindowsWindowObserver;
@@ -145,8 +146,12 @@ pub(crate) fn foreground_game_view() -> Result<kotone_core::tools::PhysicalRect,
 }
 
 /// OCR 结果 → 文字框（窗口比例）。识别不可用时返回原因，截图照常给出。
-fn recognize(app: &AppHandle, image: &RgbaImage) -> (Vec<TextBox>, Option<String>) {
-    match super::ocr_engines::ocr_image(app, image) {
+fn recognize(
+    app: &AppHandle,
+    image: &RgbaImage,
+    cancel: &OcrCancel,
+) -> (Vec<TextBox>, Option<String>) {
+    match super::ocr_engines::ocr_image_with(app, image, cancel) {
         Ok(lines) => (
             lines
                 .into_iter()
@@ -185,7 +190,7 @@ pub fn screen_text(
     process: &str,
     region: [f64; 4],
     local_only: bool,
-    cancel: &kotone_core::ocr::OcrCancel,
+    cancel: &OcrCancel,
 ) -> Result<Vec<kotone_plugin::bridge::ScreenText>, String> {
     if local_only {
         if let kotone_plugin::bridge::LocalOcr::Missing { .. } =
@@ -224,7 +229,7 @@ pub fn screen_text(
 }
 
 /// 看一眼：截图、识别、编号、记下 observation，返回给模型的结果（含 JPEG）。
-pub fn look(app: &AppHandle, zoom: Option<[f64; 4]>) -> Result<Value, String> {
+pub fn look(app: &AppHandle, zoom: Option<[f64; 4]>, cancel: &OcrCancel) -> Result<Value, String> {
     let window = foreground_game()?;
     let session = GameSession::new(window.identity);
     let (capture, view, capture_notes) = session.capture_view()?;
@@ -261,7 +266,7 @@ pub fn look(app: &AppHandle, zoom: Option<[f64; 4]>) -> Result<Value, String> {
                 observe::DEFAULT_MAX_PIXELS,
             );
             let shown = annotate::resize(&crop, scale.width, scale.height);
-            let (lines, note) = recognize(app, &crop);
+            let (lines, note) = recognize(app, &crop, cancel);
             // 识别框：裁剪图比例 → 整窗比例（元素用整张截图的坐标系）。
             let [rx, ry, rw, rh] = region;
             let full_lines: Vec<TextBox> = lines
@@ -315,7 +320,7 @@ pub fn look(app: &AppHandle, zoom: Option<[f64; 4]>) -> Result<Value, String> {
                 observe::DEFAULT_MAX_PIXELS,
             );
             let shown = annotate::resize(&capture, scale.width, scale.height);
-            let (lines, note) = recognize(app, &capture);
+            let (lines, note) = recognize(app, &capture, cancel);
             let elements = observe::elements_from_text(&lines, scale.width, scale.height);
             let boxes: Vec<(u32, [u32; 4])> = elements.iter().map(|e| (e.id, e.bbox)).collect();
             (
@@ -732,7 +737,8 @@ impl ActDesk for AppDesk<'_> {
 
     fn look_again(&self) -> Result<Value, String> {
         std::thread::sleep(SETTLE_BEFORE_LOOK);
-        look(self.0, None)
+        // 做完以后看一眼：操作已经做完了，这一眼不单独取消（最多排一次识别）
+        look(self.0, None, &OcrCancel::new())
     }
 }
 

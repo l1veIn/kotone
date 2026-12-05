@@ -236,6 +236,9 @@ pub async fn read_frame(
     let language = info.default_language.clone();
     let ocr_backend = backend.clone();
     let by = by.clone();
+    // 等结果的一方不等了（她的这一轮被停、这次读被丢下）：排着的识别出队（地基的识别队列，第三批审查）
+    let cancel = OcrCancel::new();
+    let _dropped = crate::foundation::ocr_queue::CancelOnDrop(cancel.clone());
     let output = tauri::async_runtime::spawn_blocking(move || {
         let png = if online {
             kotone_tools::image::encode_png(&target).map_err(|e| e.to_string())?
@@ -254,7 +257,7 @@ pub async fn read_frame(
                     language,
                     options: Value::Null,
                 },
-                &OcrCancel::new(),
+                &cancel,
                 Instant::now() + OCR_DEADLINE,
             )
         })
