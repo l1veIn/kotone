@@ -71,6 +71,12 @@ pub trait Store {
         let _ = params;
         Err(format!("这里存不了自动化 {automation} 的参数"))
     }
+    /// 开关一条插件带的自动化（实例 id `<插件>.<自动化>`；收尾小修 11c），和「自动化」页那个开关同一条路（库里存好、热更新、
+    /// 界面跟着变）。
+    fn apply_switch(&self, automation: &str, enabled: bool) -> Result<(), String> {
+        let _ = enabled;
+        Err(format!("这里开关不了自动化 {automation}"))
+    }
 }
 
 /// 补丁合进一份设置以后的样子（深合并、反序列化、照设置自己的规矩查：助手、输出的校验）。
@@ -169,6 +175,9 @@ pub struct Item {
     pub before: Value,
     /// 改之后（存好以后读回来的）。
     pub after: Value,
+    /// 这一项是插件带的自动化那一条的开关（收尾小修 11c；`label` 是那条自动化的名字）：界面照它写“关掉了 / 打开了”。
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub switch: bool,
 }
 
 /// 一次修改（`config.set` / `config.revert`）的结果。
@@ -671,6 +680,7 @@ struct Writes {
     expect: Vec<(String, Value)>,
     plugins: std::collections::BTreeMap<String, Map<String, Value>>,
     params: std::collections::BTreeMap<String, Map<String, Value>>,
+    switches: std::collections::BTreeMap<String, bool>,
 }
 
 impl Writes {
@@ -717,6 +727,12 @@ impl Writes {
                         .or_default()
                         .insert(p.entry.spec.short().to_string(), kept);
                 }
+                // 开关照实写（实例一直存着开没开，没有“不再存”）
+                Kept::AutomationSwitch { automation } => {
+                    writes
+                        .switches
+                        .insert(automation.clone(), value.as_bool().unwrap_or_default());
+                }
             }
         }
         writes
@@ -726,7 +742,7 @@ impl Writes {
         self.patch.as_object().is_some_and(|m| !m.is_empty())
     }
 
-    /// 一样一样写：自动化的参数 → 地基的（同一个保存事务）→ 每个插件。插件排最后：它的保存前测试可能联网、可能不过，前面的都
+    /// 一样一样写：自动化的参数 → 自动化的开关 → 地基的（同一个保存事务）→ 每个插件。插件排最后：它的保存前测试可能联网、可能不过，前面的都
     /// 写好了才试，不过就只退前面的。哪一步不成，已经写了的照改之前的值退回去（`undo`；插件的用 [`Store::restore_plugin`]，不再
     /// 跑测试）；退不回去的那几步交回来（[`Failure::stuck`]）。
     fn apply(&self, store: &dyn Store, undo: &Writes) -> Result<(), Failure> {
@@ -735,6 +751,10 @@ impl Writes {
             for (automation, params) in &self.params {
                 store.apply_params(automation, params)?;
                 done.push(Step::Params(automation.clone()));
+            }
+            for (automation, enabled) in &self.switches {
+                store.apply_switch(automation, *enabled)?;
+                done.push(Step::Switch(automation.clone()));
             }
             if self.has_settings() {
                 store.apply(&self.patch, &self.expect)?;
@@ -761,6 +781,10 @@ impl Writes {
                     .params
                     .get(id)
                     .map_or(Ok(()), |v| store.apply_params(id, v)),
+                Step::Switch(id) => undo
+                    .switches
+                    .get(id)
+                    .map_or(Ok(()), |on| store.apply_switch(id, *on)),
             };
             if let Err(e) = undone {
                 crate::log::log(&format!("config: 存到一半失败，往回退也没退成：{e}"));
@@ -782,6 +806,7 @@ enum Step {
     Settings,
     Plugin(String),
     Params(String),
+    Switch(String),
 }
 
 impl Step {
@@ -791,6 +816,7 @@ impl Step {
             Kept::Settings { .. } => Step::Settings,
             Kept::PluginSettings { plugin } => Step::Plugin(plugin.clone()),
             Kept::AutomationParams { automation } => Step::Params(automation.clone()),
+            Kept::AutomationSwitch { automation } => Step::Switch(automation.clone()),
         }
     }
 }
@@ -863,6 +889,7 @@ fn commit(
             label: p.entry.spec.label.clone(),
             before: redact(&p.entry.spec, p.before.clone()),
             after: redact(&p.entry.spec, p.after.clone()),
+            switch: p.entry.is_switch(),
         })
         .collect();
     let lines = changed
@@ -1177,6 +1204,7 @@ pub fn recorded(registry: &Registry, history: &History, change_id: &str) -> Opti
                 label,
                 before,
                 after,
+                switch: entry.is_some_and(Entry::is_switch),
             }
         })
         .collect();
@@ -1192,6 +1220,7 @@ pub fn recorded(registry: &Registry, history: &History, change_id: &str) -> Opti
 
 /// 回执的一句话：“把低紧急度提醒合并等待 300 → 800 毫秒”，几项用“；”连起来。
 /// 名字以字母、数字开头的（“DeepSeek 内容审核”）和“把”之间空一格。选项写名字（“上扬”），不写 id（`rise`）。
+/// 插件带的自动化那一条的开关（[`Item::switch`]）写“关掉了「出装提醒」”“打开了「出装提醒」”（收尾小修 11c）。
 /// 不知道目录（只有这几项）时用它；改的、撤销的回执用 [`summary_in`]（插件带的自动化的参数带上是哪条）。
 pub fn summary(items: &[Item]) -> String {
     summary_with(items, |_| None)
@@ -1216,6 +1245,14 @@ fn summary_with(items: &[Item], automation: impl Fn(&str) -> Option<String>) -> 
     items
         .iter()
         .map(|item| {
+            if item.switch {
+                let done = if item.after == Value::Bool(true) {
+                    "打开了"
+                } else {
+                    "关掉了"
+                };
+                return format!("{done}「{}」", item.label);
+            }
             let unit = unit_of(&item.key);
             let label = match automation(&item.key) {
                 Some(name) => format!("「{name}」的{}", item.label),

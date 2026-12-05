@@ -126,6 +126,8 @@ export interface ReceiptItem {
   label: string;
   before: unknown;
   after: unknown;
+  /** 插件带的自动化那一条的开关（收尾小修 11c）：`label` 是那条自动化的名字，写“关掉了 / 打开了”。 */
+  switch?: boolean;
 }
 
 /**
@@ -137,6 +139,10 @@ export function receiptSummary(summary: string, items: ReceiptItem[], locale: st
   return items.map((item) => {
     const i18n = pluginMessages(namespaceOf(item.key).plugin);
     const t = (v: unknown) => (i18n && typeof v === "string" ? thirdPartyText(i18n, v, locale) : v);
+    if (item.switch) {
+      const name = String(t(item.label));
+      return item.after === true ? m.chat_config_receipt_switch_on({ name }) : m.chat_config_receipt_switch_off({ name });
+    }
     return m.chat_config_receipt_item({
       label: String(t(item.label)),
       before: valueText(t(item.before)),

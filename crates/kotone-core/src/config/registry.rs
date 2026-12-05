@@ -68,6 +68,8 @@ pub enum Store {
     PluginSettings { plugin: String },
     /// 自动化实例的参数（`automations.json`）。
     AutomationParams { automation: String },
+    /// 插件带的自动化那一条开不开（实例的开关，`automations.json`；收尾小修 11c）：和「自动化」页、插件页那条的开关是同一个。
+    AutomationSwitch { automation: String },
 }
 
 impl Store {
@@ -75,9 +77,19 @@ impl Store {
         match self {
             Store::Settings { .. } => Namespace::Kotone,
             Store::PluginSettings { .. } => Namespace::Plugin,
-            Store::AutomationParams { .. } => Namespace::Automation,
+            Store::AutomationParams { .. } | Store::AutomationSwitch { .. } => {
+                Namespace::Automation
+            }
         }
     }
+}
+
+/// 插件带的自动化的开关在目录里的短名：键是 `automation.<插件>.<自动化>.enabled`（[`switch_key`]）。
+pub const SWITCH: &str = "enabled";
+
+/// 插件带的自动化（实例 id `<插件>.<自动化>`）的开关的键。
+pub fn switch_key(automation: &str) -> String {
+    format!("automation.{automation}.{SWITCH}")
 }
 
 /// 目录里的一项。
@@ -116,6 +128,56 @@ impl Entry {
             page,
             except: Vec::new(),
         }
+    }
+
+    /// 插件带的自动化那一条的开关（收尾小修 11c，玩家 2026-12-05 定的 #4）：键 [`switch_key`]，布尔，默认值是说明块的
+    /// `default_enabled`，名字就是那条自动化的名字（回执写“关掉了「出装提醒」”，英文界面照插件自己的文字换名字）。`page` 是
+    /// 「自动化」页的位置。参数里如果也有一个叫 `enabled` 的，参数先登记、这一项登记不上（跳过、写日志）。
+    pub fn automation_switch(
+        automation: &str,
+        name: &str,
+        about: &str,
+        default_enabled: bool,
+        page: Option<String>,
+    ) -> Self {
+        let about = about.trim();
+        let mut description = format!(
+            "「{name}」这一条开不开：关掉就整条不跑（参数留着，随时能再打开），和「自动化」页、插件页上那条的开关是同一个。"
+        );
+        if !about.is_empty() {
+            description.push_str(&format!("它管：{about}"));
+        }
+        Self {
+            spec: FieldSpec {
+                key: switch_key(automation),
+                kind: FieldKind::Boolean,
+                label: name.to_string(),
+                description,
+                options: Vec::new(),
+                default: Some(Value::Bool(default_enabled)),
+                required: false,
+                min: None,
+                max: None,
+                show_if: None,
+                group: None,
+                common: false,
+                tags: ["开关", "关掉", "打开", "停用", "不要了"]
+                    .iter()
+                    .map(|t| (*t).to_string())
+                    .collect(),
+                effect: Default::default(),
+            },
+            store: Store::AutomationSwitch {
+                automation: automation.into(),
+            },
+            page,
+            except: Vec::new(),
+        }
+    }
+
+    /// 是不是插件带的自动化那一条的开关（[`Entry::automation_switch`]）。
+    pub fn is_switch(&self) -> bool {
+        matches!(self.store, Store::AutomationSwitch { .. })
     }
 
     /// 地基的一项：键由路径拼（[`settings_key`]）。
@@ -215,6 +277,15 @@ impl Registry {
             }
             Store::PluginSettings { plugin } => format!("plugin.{plugin}."),
             Store::AutomationParams { automation } => format!("automation.{automation}."),
+            Store::AutomationSwitch { automation } => {
+                if *key != switch_key(automation) {
+                    return Err(format!(
+                        "{automation} 的开关的键应是 {}，不是 {key}",
+                        switch_key(automation)
+                    ));
+                }
+                format!("automation.{automation}.")
+            }
         };
         if !key.starts_with(&prefix) || key.len() == prefix.len() {
             return Err(format!("{key} 不在 {prefix}* 里"));
@@ -297,6 +368,11 @@ impl Registry {
                 .and_then(|p| p.get(entry.spec.short()))
                 .filter(|v| !v.is_null() && entry.spec.check(v).is_ok())
                 .cloned(),
+            Store::AutomationSwitch { automation } => settings
+                .get(SWITCHES)
+                .and_then(|s| s.get(automation))
+                .filter(|v| v.is_boolean())
+                .cloned(),
         };
         let value = stored.or_else(|| entry.spec.default.clone())?;
         let mut value = redact(&entry.spec, entry.without_excepted(value));
@@ -309,6 +385,17 @@ impl Registry {
 pub const PARAMS: &str = "automationParams";
 /// 快照里凭据库存着的插件 `secret` 那一块：`["plugin.<id>.<短名>", …]`（只有键）。
 pub const SECRETS_SET: &str = "secretsSet";
+/// 快照里插件带的自动化现在开不开那一块：`{<实例 id>: true/false}`（收尾小修 11c；[`with_switches`] 放进去）。没有的用说明块的
+/// `default_enabled`。
+pub const SWITCHES: &str = "automationSwitches";
+
+/// 快照里放上插件带的每条自动化现在开不开（[`SWITCHES`]）。
+pub fn with_switches(mut snapshot: Value, switches: Map<String, Value>) -> Value {
+    if let Value::Object(map) = &mut snapshot {
+        map.insert(SWITCHES.into(), Value::Object(switches));
+    }
+    snapshot
+}
 
 /// 拼一份快照（[`Registry::current`] 读它）：整份设置，加上自动化实例改过的参数（[`PARAMS`]）、凭据库里存着的插件 `secret`
 /// 的键（[`SECRETS_SET`]）。

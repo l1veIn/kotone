@@ -259,6 +259,7 @@ impl RecapHost {
                 when: None,
                 hotkey: None,
                 started: Default::default(),
+                initiators: Vec::new(),
             },
             caller,
             table,

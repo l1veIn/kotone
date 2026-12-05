@@ -1097,6 +1097,11 @@ fn tokens(source: &str) -> Vec<Token<'_>> {
 }
 
 /// 程序里当全局名字用到的名字（保守：字段 `a.b`、方法 `a:b`、表键 / 赋值目标 `b = …` 不算，`_G.b` 算）。
+/// 程序里调了这个全局函数没有（照源码判，注释和字符串里的不算；收尾小修 11e：安排前看用不用第二档输出）。
+pub fn calls(source: &str, function: &str) -> bool {
+    used_names(source).contains(&function)
+}
+
 fn used_names(source: &str) -> Vec<&str> {
     let tokens = tokens(source);
     let mut out = Vec::new();
@@ -2059,6 +2064,25 @@ impl AutomationLibrary {
                         out.insert(instance.id(), Value::Object(instance.params.clone()));
                     }
                 }
+            }
+        }
+        out
+    }
+
+    /// 现在装着的插件带的每条自动化开不开（实例 id → true/false；还没有实例的照说明的 `default_enabled`）：配置目录读开关
+    /// “现在的值”用（收尾小修 11c，`kotone_core::config::registry::SWITCHES` 那一块）。
+    pub fn switches(&self) -> Map<String, Value> {
+        let state = self.state.lock().unwrap();
+        let bundles = self.bundles.lock().unwrap();
+        let mut out = Map::new();
+        for bundle in bundles.iter() {
+            for bundled in &bundle.automations {
+                let enabled = instance_in(&state, &bundle.plugin, &bundled.id)
+                    .map_or(bundled.default_enabled, |i| i.enabled);
+                out.insert(
+                    crate::bundled::instance_id(&bundle.plugin, &bundled.id),
+                    Value::Bool(enabled),
+                );
             }
         }
         out

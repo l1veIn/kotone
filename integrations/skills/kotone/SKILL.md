@@ -58,7 +58,7 @@ By default the assistant hotkey goes to Kotone's built-in agent 琴音. With `as
 3. Answer with Kotone's outputs (ADR 061 — the same names and arguments 琴音 and automations use; there is no `requestId`):
    - `say` with `{"text":"…"}` (≤300 characters) speaks it in the current character's voice. Optional `urgency` 0–3 (default 1; 2 or more may cut off a less urgent reminder being spoken), `expires` seconds (default 10: not said by then → dropped) and `fallback` (default `true`: shown as danmaku when it can't be spoken or expired). It waits in Kotone's one speech queue — behind 琴音's own speech, and while the user holds the call key or the microphone is recording — returns `status: accepted` with a `deliveryId` immediately, and the outcome arrives as `say.delivered` / `say.failed` events with that `deliveryId`.
    - `danmaku` with `{"text":"…"}` shows one line of floating text (no voice).
-   - `card` with `{"summary":"…"}` (one line, ≤40 characters) puts a card in Kotone's chat and the floating window, labelled with your name. The same `key` updates that card in place; `"tell_her": true` also lets 琴音 see the summary in her next turn (otherwise she doesn't).
+   - `card` with `{"summary":"…"}` (one line, ≤40 characters) puts a card in Kotone's chat and the floating window, labelled with your name. The same `key` updates that card in place; `"tell_her": true` also lets 琴音 see the summary in her next turn (otherwise she doesn't). Optional `"tone"`: `"good"` / `"ok"` / `"bad"` colors the line (uncolored without it).
 
 Replies are heard or glanced at mid-game: one or two short spoken sentences, conclusion first. For long work, say something brief ("在查，稍等") and again when done.
 
@@ -93,7 +93,7 @@ Game knowledge lives in her game memory (`memory {target: game}`) and in the gam
 
 An automation is a small sandboxed Luau program (or a delayed speak = a reminder) run against **the foreground window at the time you call** — switch to the game first (`game-library.focus`). Details and the function list: `tools list` description of `automation.run`.
 
-- `automation.list` / `automation.get` — the user's saved automations (with typed `params`). **Prefer running a saved one** over writing a new program: `automation.run {"id": "auto-3", "args": {…}}`.
+- `automation.list` / `automation.get` — the user's saved automations (with typed `params`). **Prefer running a saved one** over writing a new program: `automation.run {"id": "auto-3", "args": {…}}`. What it sends to the game chat, says in game voice or hands to 琴音 is also checked against **your own** permission row (the stricter of yours and the automation's wins; "ask first" counts as refused while it runs) — a refusal there means the user hasn't allowed it for you in 设置 → 权限, not that the automation is broken.
 - `automation.run {"source": "every(1000, function() key(\"Q\") end)", "name": "连按Q"}` — an ad-hoc program. **Explain what it will do and get the user's OK before running a program you wrote**; then offer to save it with `automation.save`.
 - Optional `delaySeconds` / `at` schedule it (≤ 7 days); runs happen at most once, are never retried, missed runs are dropped, and a run bound to a window that has closed fails.
 - `automation.runs` (pending, running, recent), `automation.stop {"id": …}` (or no id: stop all programs). The user can always stop with the stop hotkey (default Ctrl+Shift+F12) or the tray menu. The end of every run arrives as an `automation.finished` event.

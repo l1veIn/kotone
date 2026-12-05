@@ -2114,6 +2114,22 @@ visible_to = ["page"]
         "还会让你下一轮看到这句）、",
     )];
 
+    /// 第 11c 期改了的提示词（现在的，以前的）：`config.set` 能开关插件带的自动化（玩家 2026-12-05 定的 #4），讲 `config.set`
+    /// 能改什么那一句补了“开关”，“整条不要了”那一句换成先认准、再 `config.set` 关掉。
+    const PROMPT_REWORDED_IN_11C: &[(&str, &str)] = &[
+        (
+            "插件带的自动化的参数、开关（automation.<插件>.<自动化>.*，例如某条提醒报哪些、报给谁、开不开）也能改",
+            "插件带的自动化的参数（automation.<插件>.<自动化>.*，例如某条提醒报哪些、报给谁）也能改",
+        ),
+        (
+            "玩家明确说整条都不要了：先用 output.recent 认准是哪条，再用 config.set 把 automation.<插件>.<自动化>.enabled 设成 false 关掉（只是关掉、参数留着，回执带「撤销」）。",
+            "整条都不要了：请玩家在「自动化」页关掉那条，或者交给后台用 automation.delete 关（插件带的只会关掉、不会删；主会话没有能关自动化的工具，config.set 也关不了）。",
+        ),
+    ];
+
+    /// 第 11d 期加的提示词（主会话开放共享世界状态表，玩家 2026-12-05 定的 #2）：主会话“工作方式”末尾一句，比之前去掉。
+    const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是游戏插件 id，如 lol；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
+
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
     #[test]
@@ -2139,11 +2155,15 @@ visible_to = ["page"]
         // 第 11b 期（玩家 2026-12-05 定，ADR 061 施工后修订）：做事的规矩里讲 line / card 那一句补了半句 tone，比之前换回去，
         // 夹具不重新生成
         let mut now = prompt_with_plugins();
-        for (after, before) in PROMPT_REWORDED_IN_11B {
+        // 第 11c 期（玩家 2026-12-05 定的 #4，ADR 073 施工后修订）：config.set 能开关插件带的自动化，两句换回去
+        for (after, before) in PROMPT_REWORDED_IN_11B.iter().chain(PROMPT_REWORDED_IN_11C) {
             // 夹具里几份提示词（主会话、后台）都有这一句
             assert!(now.contains(after), "{after}");
             now = now.replace(after, before);
         }
+        // 第 11d 期：主会话多了一句“实时局势直接 state.get”，去掉（后台的提示词里没有这一句）
+        assert!(now.contains(PROMPT_ADDED_IN_11D));
+        now = now.replace(PROMPT_ADDED_IN_11D, "");
         // 检出时可能是 CRLF（core.autocrlf）
         let before = std::fs::read_to_string(&path)
             .unwrap()

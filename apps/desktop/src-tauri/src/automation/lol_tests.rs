@@ -1563,6 +1563,81 @@ async fn same_frame_lines_are_merged_into_one_by_the_speech_queue() {
     }
 }
 
+/// 第一批审查（第 11a 期把关键装备、重伤那句改成 `urgency = 2`）：同一份局内数据里几件关键装备，各说各的，不在合并窗口里并成
+/// 一句——达到打断门槛的不等着合并（[`same_frame_lines_are_merged_into_one_by_the_speech_queue`] 只挑低于门槛的）。交给真的说话
+/// 队列（和程序的 `say()` 同一个投递），几句各领头念一次、念出来的就是那几句原话。
+#[tokio::test]
+async fn same_frame_key_items_are_said_one_by_one_not_merged() {
+    use crate::foundation::output::deliver::{automation_source, By};
+    use crate::foundation::output::speech::fakes::PlayingSpeaker;
+    use crate::foundation::output::speech::SpeechRuntime;
+    use kotone_core::output::SpeechQueueConfig;
+    use kotone_core::speech::{SpeechOutput, SpeechRequest};
+
+    let rig = rig();
+    let auto = rig.auto(ITEM);
+    let gate = SpeechQueueConfig::default().interrupt_min_urgency;
+    let mut frames: BTreeMap<(String, u64), Vec<Say>> = BTreeMap::new();
+    for (case, frame, _, out) in &spoke(replay(&auto, &frozen_events())) {
+        for (_, text, urgency, expires, fallback) in said(out) {
+            if urgency < gate {
+                continue;
+            }
+            frames
+                .entry((case.clone(), frame.to_bits()))
+                .or_default()
+                .push(Say {
+                    text,
+                    urgency,
+                    expires: std::time::Duration::from_secs(expires),
+                    fallback,
+                });
+        }
+    }
+    let ((case, frame), says) = frames
+        .into_iter()
+        .find(|(_, says)| says.len() >= 2)
+        .expect("冻结的局里有同一份数据出了几件关键装备（或重伤）的");
+    let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
+    let runtime = SpeechRuntime::new(SpeechQueueConfig::default());
+    let speaker = Arc::new(PlayingSpeaker::default());
+    speaker.release();
+    let mut waiting = Vec::new();
+    for say in &says {
+        let offer = By::say(caller.clone(), automation_source(&auto.name), say)
+            .offer(say.text.clone(), true);
+        let runtime = runtime.clone();
+        let speaker: Arc<dyn SpeechOutput> = speaker.clone();
+        let request = SpeechRequest {
+            text: say.text.clone(),
+            voice_id: None,
+            volume: 80,
+            rate: 0,
+        };
+        waiting.push(tokio::spawn(async move {
+            runtime.say(offer, speaker, request, |_| {}).await
+        }));
+    }
+    let at = f64::from_bits(frame);
+    let mut led = 0;
+    for w in waiting {
+        let said = w.await.unwrap();
+        assert_eq!(said.result, Ok(()), "{case} {at}");
+        led += usize::from(said.led);
+    }
+    assert_eq!(led, says.len(), "{case} {at}：每句各领头念一次");
+    let mut spoken = speaker.texts();
+    let mut texts: Vec<String> = says.iter().map(|s| s.text.clone()).collect();
+    assert_eq!(
+        spoken.len(),
+        says.len(),
+        "{case} {at}：不并成一句：{spoken:?}"
+    );
+    spoken.sort();
+    texts.sort();
+    assert_eq!(spoken, texts, "{case} {at}");
+}
+
 // ---------------------------------------------------------------- 卡片那五条（第 4 步 8b-2）
 
 /// 和以前不一样、不按样例说的几处（哪一条，怎么不一样）：报告里逐条列，玩家定要不要找回来。

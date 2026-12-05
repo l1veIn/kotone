@@ -53,6 +53,9 @@ const ENEMY_ITEM: &str = "lol.enemy-item";
 const SCOPE: &str = "automation.lol.enemy-item.scope";
 const WHOSE: &str = "automation.lol.enemy-item.whose";
 const MERGE: &str = "kotone.output.speech.merge_window_ms";
+/// “对面大招好了”那一条的开关（收尾小修 11c）。
+const ULT_SWITCH: &str = "automation.lol.enemy-ult.enabled";
+const ITEM_SWITCH: &str = "automation.lol.enemy-item.enabled";
 const SECRET: &str = "s3cret-口令-7373";
 
 /// 一个有 11 个参数的替身（比 `config.set` 一次 10 项的上限多一个）：`automation.set_params` 以前一次改几个都行，薄封装对外不变。
@@ -283,10 +286,13 @@ impl Rig {
 /// 桌面端的存法（`config_cmd::Desktop`）换成这一台：地基的进设置仓库，插件的设置、自动化的参数走同样的两条路。
 impl Store for Rig {
     fn settings(&self) -> Value {
-        config_cmd::snapshot_of(
-            &self.shell.repo.snapshot(),
-            Some(&self.host),
-            self.library.changed_params(),
+        kotone_core::config::registry::with_switches(
+            config_cmd::snapshot_of(
+                &self.shell.repo.snapshot(),
+                Some(&self.host),
+                self.library.changed_params(),
+            ),
+            self.library.switches(),
         )
     }
 
@@ -309,6 +315,13 @@ impl Store for Rig {
     fn apply_params(&self, automation: &str, params: &Map<String, Value>) -> Result<(), String> {
         self.library
             .set_instance(automation, None, Some(params))
+            .map(|_| ())
+    }
+
+    /// 「自动化」页那个开关同一条路（收尾小修 11c）。
+    fn apply_switch(&self, automation: &str, enabled: bool) -> Result<(), String> {
+        self.library
+            .set_instance(automation, Some(enabled), None)
             .map(|_| ())
     }
 }
@@ -367,10 +380,17 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(watch["value"], true);
     assert_eq!(watch["settable"], true);
     assert_eq!(watch["page"], "插件 → 英雄联盟 → 设置");
+    // 收尾小修 11c：每条自动化另有一项开关（英雄联盟带十七条），参数照旧 13 个
+    let lol_entries: Vec<_> = registry
+        .entries()
+        .iter()
+        .filter(|e| e.key().starts_with("automation.lol."))
+        .collect();
+    assert_eq!(lol_entries.iter().filter(|e| e.is_switch()).count(), 17);
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        13,
-        "英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；8b-2 起加上加载时双方战绩、这局总结、         选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一的“说选第几个”各 1 个"
+        13 + 17,
+        "开关 17 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；8b-2 起加上加载时双方战绩、这局总结、         选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一的“说选第几个”各 1 个"
     );
 
     // 3. 改两项
@@ -495,6 +515,10 @@ fn play(
     let mut runs = Vec::new();
     for name in automations {
         let auto = rig.library.get(&instance(name)).expect("记成了实例");
+        // 关着的不跑（和触发那一路一样：实例关着、插件关着都不触发；收尾小修 11c 起 config.set 能关）
+        if !switched_on(&auto) {
+            continue;
+        }
         let caller = Caller::automation(auto.id.clone(), Author::Plugin { id: LOL.into() });
         for (n, event) in events.iter().enumerate() {
             let Some(out) = LolHost::on(&auto, event) else {
@@ -551,6 +575,11 @@ fn play(
         }
     }
     (outputs, runs)
+}
+
+/// 插件带的自动化开着没有（「自动化」页那个开关，`InstanceView::enabled`）。
+fn switched_on(automation: &kotone_script::library::Automation) -> bool {
+    automation.instance.as_ref().is_some_and(|i| i.enabled)
 }
 
 /// 最近的输出里每个来源几条（`output.recent` 的 `bySource`）。
@@ -625,9 +654,15 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
         Some("automation.lol.enemy-item"),
         false,
     );
+    // 收尾小修 11c：那条的开关也在它底下（排在参数后面），说明、能改、位置都一样
     assert_eq!(
         keys(&own.fields),
-        [SCOPE, WHOSE, "automation.lol.enemy-item.delivery"]
+        [
+            SCOPE,
+            WHOSE,
+            "automation.lol.enemy-item.delivery",
+            ITEM_SWITCH
+        ]
     );
     for f in &own.fields {
         assert!(!f["description"].as_str().unwrap().trim().is_empty(), "{f}");
@@ -748,6 +783,9 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
 /// 8f 审查：以前两边都写“用 config.set 调那条的参数或关掉它”，做不到——目录里插件带的自动化只有参数、没有开关项
 /// （`kotone_script::bundled::config_entries`），主会话也没有能关自动化的工具，只有后台的 `automation.delete`（插件带的只会关掉）；
 /// 改成照实际能做的写，这里截的原文跟着换，另外查“玩家明确要复制照做”那半句（ADR 067“实例”：一改源码就复制成普通自动化，原实例关掉）。
+///
+/// 收尾小修 11c（玩家 2026-12-05 定的 #4）：目录里有了开关项，“整条不要了”改成先 `output.recent` 认准、再 `config.set` 把那条的
+/// `enabled` 设成 false（带撤销）；三处一起换，这里截的原文跟着换，并查技能里举的那条开关真的在目录里。
 #[test]
 fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
     let prompt = kotone_agent::prompt::system_prompt(&kotone_agent::prompt::PromptContext {
@@ -771,22 +809,29 @@ fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
             "{who}：{line}"
         );
         for same in [
-            // 整条不要了：照实际能做的
-            "请玩家在「自动化」页关掉那条",
-            "交给后台用 automation.delete 关",
-            "插件带的只会关掉、不会删",
+            // 整条不要了（11c）：先认准是哪条，再 config.set 关掉那条的开关，带撤销
+            "玩家明确说整条都不要了：先用 output.recent 认准是哪条",
+            ".enabled 设成 false 关掉（只是关掉、参数留着，回执带「撤销」",
             // 玩家明确要复制的照做，先提醒一句
             "玩家明确要复制一份、改源码的就照做，先提醒一句复制以后不再跟着插件更新、原来那条会关掉",
         ] {
             assert!(text.contains(same), "{who}：{same}");
         }
-        assert!(!text.contains("的参数或关掉它"), "{who}：config.set 关不了");
+        assert!(!text.contains("的参数或关掉它"), "{who}");
+        assert!(!text.contains("config.set 也关不了"), "{who}：11c 起关得了");
+        assert!(!text.contains("`config.set` 关不了"), "{who}：11c 起关得了");
         assert!(text.contains("太吵"), "{who}");
     }
     // 技能里举的“出装提醒”那几个参数真的在目录里
     let rig = Rig::new();
     let registry = rig.catalog();
-    for key in [SCOPE, WHOSE, "automation.lol.enemy-item.delivery", WATCH] {
+    for key in [
+        SCOPE,
+        WHOSE,
+        "automation.lol.enemy-item.delivery",
+        WATCH,
+        "automation.lol.enemy-item.enabled",
+    ] {
         assert!(registry.get(key).is_some(), "{key}");
     }
     assert!(skill.contains("automation.lol.<自动化>.*") && skill.contains("plugin.lol.*"));
@@ -1102,7 +1147,8 @@ fn config_set_and_set_params_agree_on_permissions() {
             ))
         })
         .collect();
-    for key in [WHOSE, TONE] {
+    // 收尾小修 11c：开关（automation.<插件>.<自动化>.enabled）也照 automation.set_params 判
+    for key in [WHOSE, TONE, ULT_SWITCH] {
         let via_config: Vec<&str> = policies
             .iter()
             .map(|p| word(p.decide(config_set, &on(key))))
@@ -1132,4 +1178,175 @@ fn config_set_and_set_params_agree_on_permissions() {
         &[WHOSE.to_string()]
     )
     .is_ok());
+}
+
+// ---------------------------------------------------------------- 收尾小修 11c：config.set 能开关插件带的自动化
+
+/// 玩家定的 #4 的端到端（真的英雄联盟、真的程序，和 8f 那条同一套）：一局里“对面大招好了”说了好几句 → 玩家说“别报大招了” →
+/// 她查 `output.recent` 认准是“对面大招好了”（`automation:lol.enemy-ult`）→ `config.search` 用玩家的话查到那条的开关（名字就是
+/// 那条自动化的名字）→ 权限照 `automation.set_params`（默认允许；设成禁止就拒）→ `config.set` 关掉，回执写“关掉了「对面大招好了」”
+/// → 「自动化」页那条也是关着的（同一个开关）→ 同样的事件再来一遍，它一句不说、“出装提醒”一条没少 → `config.diff` 只有它 →
+/// 玩家点「撤销」打开回来，回执写“打开了「对面大招好了」”，再来一遍和最开始一模一样。
+#[test]
+fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
+    use super::super::lol_tests::{instance, ITEM, ULT};
+    let rig = Rig::new();
+    let registry = rig.catalog();
+    let history = rig.history();
+    let events = lol_events();
+    let from_ult = "automation:lol.enemy-ult".to_string();
+    let from_item = format!("automation:{ENEMY_ITEM}");
+
+    let (outputs, before) = play(&rig, &[ITEM, ULT], &events);
+    let counts = by_source(&outputs);
+    assert!(counts[&from_ult] > 0, "{counts:?}");
+    // 认准是哪条：最近的输出里大招那几句的来源
+    let recent = report(&outputs, Instant::now(), Some(5), Some(&from_ult));
+    let rows = recent["outputs"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert_eq!(rows.len() as u64, counts[&from_ult]);
+    assert!(
+        rows.iter().all(|r| r["from"] == from_ult.as_str()),
+        "{recent}"
+    );
+
+    // 查：玩家的话“大招”、来源那条的 id 都查得到开关
+    let settings = rig.settings();
+    let found = ops::search(&registry, &settings, "大招", Some("automation"), false);
+    let switch = found
+        .fields
+        .iter()
+        .find(|f| f["key"] == ULT_SWITCH)
+        .expect("“大招”查得到那条的开关");
+    assert_eq!(switch["label"], "对面大招好了");
+    assert_eq!(switch["kind"], "boolean");
+    assert_eq!(switch["value"], true);
+    assert_eq!(switch["settable"], true);
+    assert_eq!(switch["page"], "自动化 → 英雄联盟 → 对面大招好了");
+    let own = ops::search(
+        &registry,
+        &settings,
+        "",
+        Some("automation.lol.enemy-ult"),
+        false,
+    );
+    assert!(keys(&own.fields).contains(&ULT_SWITCH));
+
+    // 权限：她默认允许；「设置 → 权限」把“改自动化参数”设成禁止就拒（和改参数一样）
+    let her = Caller::companion();
+    let keys_set = [ULT_SWITCH.to_string()];
+    let allowed = kotone_core::permissions::Table::default();
+    assert!(config_cmd::params_permitted_in(
+        kotone_core::catalog::host::TOOL_CONFIG_SET,
+        &her,
+        &keys_set,
+        false,
+        &allowed
+    )
+    .is_ok());
+    let mut denied = kotone_core::permissions::Table::default();
+    denied.companion.rules.insert(
+        kotone_core::catalog::host::TOOL_AUTOMATION_SET_PARAMS.to_string(),
+        kotone_core::permissions::Rule::Deny,
+    );
+    let refused = config_cmd::params_permitted_in(
+        kotone_core::catalog::host::TOOL_CONFIG_SET,
+        &her,
+        &keys_set,
+        false,
+        &denied,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("automation.set_params"),
+        "{refused:?}"
+    );
+    // 程序里：自带插件的自动化能改自己插件的参数（语音输入那样），开关不行
+    let mut with_lol = kotone_core::permissions::Table::default();
+    with_lol.plugin_automations.insert(
+        "lol".into(),
+        kotone_core::permissions::PluginAutomations {
+            name: "英雄联盟".into(),
+            builtin: true,
+            ..Default::default()
+        },
+    );
+    let own_program = Caller::automation(instance(ITEM), Author::Plugin { id: "lol".into() });
+    assert!(config_cmd::params_permitted_in(
+        kotone_core::catalog::host::TOOL_CONFIG_SET,
+        &own_program,
+        &[WHOSE.to_string()],
+        true,
+        &with_lol
+    )
+    .is_ok());
+    let program_switch = config_cmd::params_permitted_in(
+        kotone_core::catalog::host::TOOL_CONFIG_SET,
+        &own_program,
+        &keys_set,
+        true,
+        &with_lol,
+    )
+    .unwrap_err();
+    assert!(
+        format!("{program_switch:?}").contains("程序里不能"),
+        "{program_switch:?}"
+    );
+
+    // 关
+    let off = ops::set(
+        &registry,
+        &rig,
+        &history,
+        &her,
+        &[SetChange {
+            key: ULT_SWITCH.into(),
+            value: json!(false),
+        }],
+        "玩家说别报大招了",
+    )
+    .unwrap();
+    assert_eq!(off.summary, "关掉了「对面大招好了」");
+    let id = off.change_id.clone().unwrap();
+    // 「自动化」页那条就是关着的（同一个开关），参数没动
+    assert!(!switched_on(&rig.library.get(&instance(ULT)).unwrap()));
+    assert!(rig.library.changed_params().is_empty());
+    assert_eq!(rig.library.switches()[&instance(ULT)], json!(false));
+
+    let (outputs, after) = play(&rig, &[ITEM, ULT], &events);
+    let counts_after = by_source(&outputs);
+    assert_eq!(counts_after.get(&from_ult), None, "{counts_after:?}");
+    assert_eq!(counts_after[&from_item], counts[&from_item]);
+    assert!(after.iter().all(|(name, _, _)| name == ITEM));
+    let diffed = ops::diff(&registry, &rig.settings(), &history, None);
+    let fields = diffed["fields"].as_array().unwrap();
+    assert_eq!(keys(fields), [ULT_SWITCH]);
+    assert_eq!(fields[0]["lastChange"]["reason"], "玩家说别报大招了");
+    // 回执照历史读回来一样（撤销以后原地更新那张用它）
+    assert_eq!(
+        ops::recorded(&registry, &history, &id).unwrap().summary,
+        "关掉了「对面大招好了」"
+    );
+
+    // 玩家点「撤销」：打开回来
+    let back = ops::revert(
+        &registry,
+        &rig,
+        &history,
+        &Caller::Player,
+        &RevertTarget::Change(id),
+        None,
+    )
+    .unwrap();
+    assert_eq!(back.summary, "打开了「对面大招好了」");
+    assert!(switched_on(&rig.library.get(&instance(ULT)).unwrap()));
+    let (_, again) = play(&rig, &[ITEM, ULT], &events);
+    assert_eq!(again, before);
+    assert!(
+        ops::diff(&registry, &rig.settings(), &history, None)["fields"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    rig.shutdown();
 }

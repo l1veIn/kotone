@@ -60,7 +60,14 @@ struct AutomationStopArgs {
 
 /// 自动化相关错误的分类：名额满 = BUSY；运行环境问题（没有前台游戏、存储失败等）= FAILED；
 /// 其余是调用方给的内容不对 = INVALID_ARGUMENTS。
-fn automation_error(e: String) -> HostError {
+pub(super) fn automation_error(e: String) -> HostError {
+    // 发起方那一行不让（收尾小修 11e，`grants::initiators_allow`）：要玩家在「设置 → 权限」改，照 PERMISSION_DENIED 交回
+    if let Some(reason) = e
+        .strip_prefix(kotone_core::permissions::PERMISSION_DENIED)
+        .filter(|_| e.contains(crate::automation::grants::INITIATOR_REFUSED))
+    {
+        return HostError::PlayerOnly(reason.trim_start_matches('：').to_string());
+    }
     if e.contains("最多同时运行") {
         HostError::Busy(e)
     } else if e.contains("前台")

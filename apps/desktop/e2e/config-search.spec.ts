@@ -139,4 +139,22 @@ test("in English, plugin entries and the receipt summary use the plugin's own En
   });
   // Kotone 自己的名字目录里只有中文，英文界面里照写
   expect(summary).toBe("Tone: Casual → Formal; 一次最多合并几条: 3 → 5"); // i18n-ignore
+
+  // 收尾小修 11c：插件带的自动化那一条的开关写“Turned off / on”，名字照插件自己的文字（hello 没翻译这条的名字，照写）
+  const switched = await page.evaluate(async () => {
+    const catalog = await import("/src/lib/configCatalog.ts");
+    // i18n-ignore-start：后端的回执
+    return [false, true].map((after) => catalog.receiptSummary(after ? "打开了「打完招呼告诉你一声」" : "关掉了「打完招呼告诉你一声」", [
+      { key: "automation.hello.greet-aloud.enabled", label: "打完招呼告诉你一声", before: !after, after, switch: true },
+    ]));
+    // i18n-ignore-end
+  });
+  expect(switched).toEqual(["Turned off “打完招呼告诉你一声”", "Turned on “打完招呼告诉你一声”"]); // i18n-ignore
+  // 中文界面用后端那句
+  expect(await page.evaluate(async () => {
+    const catalog = await import("/src/lib/configCatalog.ts");
+    // i18n-ignore-start：后端的回执
+    return catalog.receiptSummary("关掉了「出装提醒」", [{ key: "automation.lol.enemy-item.enabled", label: "出装提醒", before: true, after: false, switch: true }], "zh-CN");
+  })).toBe("关掉了「出装提醒」");
+  // i18n-ignore-end
 });

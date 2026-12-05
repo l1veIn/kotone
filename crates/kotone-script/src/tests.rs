@@ -1418,6 +1418,46 @@ fn line_and_card_take_an_optional_tone() {
     }
 }
 
+/// 第一批审查（11b 改了 `line` 的签名）：以前 `line(text: String)` 收数字（Lua 照 tostring 换成字），0.1 的 `push(n)` 升级成的
+/// `line(n)`、`line(args.count)` 照旧能放；第二个参数不是表的照旧不管（`line("x", "y")` 放 “x”，没有好坏）。
+#[test]
+fn line_still_takes_numbers_and_ignores_a_second_argument_that_is_not_a_table() {
+    let host = Fake::new();
+    let mut args = serde_json::Map::new();
+    args.insert("count".into(), serde_json::json!(12));
+    let report = run_with_args(
+        r#"
+        line(5)
+        line(args.count)
+        line(2.5)
+        line("x", "y")
+        line("z", 3)
+        "#,
+        &args,
+        host.clone(),
+        Limits::default(),
+        Cancel::default(),
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let cards: Vec<(String, Option<kotone_core::output::card::Tone>)> = host
+        .carded
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, c)| (c.summary.clone(), c.tone))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            ("5".to_string(), None),
+            ("12".to_string(), None),
+            ("2.5".to_string(), None),
+            ("x".to_string(), None),
+            ("z".to_string(), None),
+        ]
+    );
+}
+
 /// ADR 061：`say` 统一参数（urgency、expires、fallback），两种写法；`card{summary, key, tell_her}`，`line(text)` 是只有 summary
 /// 的卡片；`ask_player` 返回选中的那一项、超时 nil；旧名字 `toast`、`push` 没有了。
 #[test]

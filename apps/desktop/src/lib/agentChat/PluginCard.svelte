@@ -40,7 +40,7 @@
     tone?: PushTone;
   } = $props();
   /** 好坏 → 摘要的字色、卡片左边那一道的颜色（语义色：好 success、可以 info、不好 warning，和一行字的格一样）。 */
-  const TONE_TEXT: Record<PushTone, string> = { good: "text-success", ok: "text-info", bad: "text-warning" };
+  const TONE_TEXT: Record<PushTone, string> = { good: "text-success", ok: "text-info", bad: "text-warning tone-text-bad" };
   const TONE_EDGE: Record<PushTone, string> = { good: "border-l-success", ok: "border-l-info", bad: "border-l-warning" };
   const summaryColor = $derived(tone ? TONE_TEXT[tone] : "text-foreground/85");
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);

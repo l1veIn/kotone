@@ -412,5 +412,7 @@
   "chat_app_link_open": "Open",
   "chat_app_link_cancel": "Cancel",
   "chat_config_receipt_item": "{label}: {before} → {after}",
-  "chat_config_receipt_item_separator": "; "
+  "chat_config_receipt_item_separator": "; ",
+  "chat_config_receipt_switch_on": "Turned on “{name}”",
+  "chat_config_receipt_switch_off": "Turned off “{name}”"
 }

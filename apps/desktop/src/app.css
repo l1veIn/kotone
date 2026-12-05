@@ -125,6 +125,14 @@
   }
 }
 
+/*
+ * “不好”的字（第 11b 期的 tone：一行字的格、卡片的摘要；第一批审查）：亮色主题里 warning 当字色太浅（照 shadcn 的 12 套是
+ * oklch(0.79 0.16 85)，和白底不到 2:1）。亮色里只把亮度压到 0.5 以下（同一个色相、彩度，不换颜色）；暗色照旧。
+ */
+:root[data-theme="light"] .tone-text-bad {
+  color: oklch(from var(--warning) min(l, 0.5) c h);
+}
+
 /* 界面字体（外观设置）：只在设置窗口启用外观系统后生效。 */
 :root[data-appearance="enabled"] :is(body, #app) {
   font-family: var(--appearance-ui-font);

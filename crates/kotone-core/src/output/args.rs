@@ -546,4 +546,25 @@ mod tests {
             assert!(parse_ask_player(&bad).is_err(), "{bad}");
         }
     }
+
+    /// 第一批审查：`TONES`（她的工具、外部 Agent、程序的 `tone` 能写的值）就是 [`Tone`] 存盘的名字，一个不多一个不少；每个都解析回
+    /// 同一个 [`Tone`]。
+    #[test]
+    fn the_tones_are_the_stored_tone_names() {
+        let stored: Vec<String> = [Tone::Good, Tone::Ok, Tone::Bad]
+            .iter()
+            .map(|t| {
+                serde_json::to_value(t)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(TONES.to_vec(), stored);
+        for name in TONES {
+            let parsed = tone(name).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), json!(name));
+        }
+    }
 }

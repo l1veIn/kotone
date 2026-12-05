@@ -27,7 +27,7 @@
   const TONES: Record<PushTone, string> = {
     good: "bg-success/12 text-success",
     ok: "bg-info/12 text-info",
-    bad: "bg-warning/14 text-warning",
+    bad: "bg-warning/14 text-warning tone-text-bad",
   };
 
   let element = $state<HTMLElement>();

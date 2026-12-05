@@ -412,5 +412,7 @@
   "chat_app_link_open": "打开",
   "chat_app_link_cancel": "取消",
   "chat_config_receipt_item": "把{label} {before} → {after}",
-  "chat_config_receipt_item_separator": "；"
+  "chat_config_receipt_item_separator": "；",
+  "chat_config_receipt_switch_on": "打开了「{name}」",
+  "chat_config_receipt_switch_off": "关掉了「{name}」"
 }

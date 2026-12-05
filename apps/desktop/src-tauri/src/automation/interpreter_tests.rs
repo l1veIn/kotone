@@ -124,6 +124,7 @@ impl StartHost {
                 when: None,
                 hotkey: None,
                 started: Default::default(),
+                initiators: Vec::new(),
             },
             caller: Caller::automation(
                 automation.id.clone(),

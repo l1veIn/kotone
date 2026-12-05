@@ -994,6 +994,8 @@ pub(crate) struct Cause {
     pub hotkey: Option<ThisKey>,
     /// 怎么发起的（[`kotone_script::runs::StartedFrom`]：只有插件页面上刚点的那一次是 `PageClick`，[`run_saved_from_page`]）。
     pub started: kotone_script::runs::StartedFrom,
+    /// 发起方（收尾小修 11e，[`ProgramAction::initiators`]）：[`schedule`] 照谁调的算（[`initiators_of`]）。
+    pub initiators: Vec<Caller>,
 }
 
 impl Cause {
@@ -1019,11 +1021,21 @@ fn schedule(
     caller: &Caller,
     request: ProgramRequest<'_>,
     confirmed: Option<&Confirmed>,
-    cause: Cause,
+    mut cause: Cause,
     due_at_ms: u64,
 ) -> Result<Value, String> {
     // 这条程序自己算谁（临时程序还没有执行记录 id，先用占位的；谁写的照实）
     let program = program::caller_of(app, request.automation_id.as_deref(), "new-run", caller);
+    // 发起方（收尾小修 11e）：她、外部 Agent 跑的记下来；程序里再跑别的，接着带外面那次的
+    let running = scheduler(app).map(|s| s.runs()).unwrap_or_default();
+    cause.initiators = initiators_of(caller, &running);
+    // 发起方那一行现在就不让的第二档输出：不排，原因直接交回给调的那一个（她、外部 Agent 看到“你那一行……”）
+    grants::initiators_allow(
+        &kotone_core::permissions::store::table(),
+        caller,
+        &cause.initiators,
+        request.source,
+    )?;
     let kotone_own = grants::kotone_own(&program);
     let action = prepare(
         request,
@@ -1059,6 +1071,7 @@ fn prepare(
         when,
         hotkey,
         started,
+        initiators,
     } = cause;
     let source = check_source(request.source)?;
     if !library::tools_called(source)?.is_empty() {
@@ -1083,7 +1096,43 @@ fn prepare(
         hotkey,
         when,
         started,
+        initiators,
     })
+}
+
+/// 这一次运行的发起方（收尾小修 11e，玩家 2026-12-05 定的 #3，锚点原则 7；[`ProgramAction::initiators`]）：
+///
+/// - 伙伴（前台、后台的事）、外部 Agent 调 `automation.run`（她的 `saved.*` 也走这里）：就是它；
+/// - 一段程序里 `tool("automation.run")`（`caller` 是那段程序 [`Caller::Automation`]）：接着带正在跑的那段程序的发起方——
+///   `running` 里还在跑、是这条自动化（临时程序认执行记录 id）的那几次，发起方合在一起（同一条同时跑着几次时都算上，只会更严）；
+/// - 玩家（热键、页面上点的、「自动化」页 ▶）、地基（事件、定时、状态条件）、旧的直接调工具的热键：没有。
+pub(crate) fn initiators_of(caller: &Caller, running: &[kotone_script::runs::Run]) -> Vec<Caller> {
+    match caller {
+        Caller::Companion { .. } | Caller::ExternalAgent { .. } => vec![caller.clone()],
+        Caller::Automation { id, .. } if id != kotone_core::catalog::HOTKEY_AUTOMATION => {
+            let mut out: Vec<Caller> = Vec::new();
+            for run in running {
+                if run.status != kotone_script::runs::RunStatus::Running {
+                    continue;
+                }
+                let program = run.program();
+                let same = match &program.automation_id {
+                    Some(saved) => saved == id,
+                    None => run.id == *id,
+                };
+                if !same {
+                    continue;
+                }
+                for who in &program.initiators {
+                    if !out.contains(who) {
+                        out.push(who.clone());
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// 这次运行绑哪个窗口：玩家自己的语音输入（`players_voice`，[`program::players_voice`]）用到窗口的只有 `chat()` 的不绑、
@@ -1622,6 +1671,14 @@ pub(crate) fn config_parts(
     }
 }
 
+/// 配置目录用（收尾小修 11c）：现在装着的插件带的每条自动化开不开（实例 id → true/false）。库还没打开时是空的（开关照默认读）。
+pub(crate) fn config_switches(app: &AppHandle) -> serde_json::Map<String, Value> {
+    app.try_state::<AutomationManager>()
+        .and_then(|m| m.library.clone().ok())
+        .map(|library| library.switches())
+        .unwrap_or_default()
+}
+
 pub fn get(app: &AppHandle, id: &str) -> Result<Value, String> {
     let rules = ToolRules::now(app);
     library(app)?
@@ -2123,6 +2180,8 @@ mod cs2_tests;
 mod game_voice_tests;
 #[cfg(test)]
 mod genshin_tests;
+#[cfg(test)]
+mod initiator_tests;
 #[cfg(test)]
 mod interpreter_tests;
 #[cfg(test)]

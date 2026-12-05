@@ -87,6 +87,7 @@ pub(crate) fn reminder_action(text: &str, delivery: &[DeliveryKind]) -> ProgramA
         when: None,
         hotkey: None,
         started: StartedFrom::Other,
+        initiators: Vec::new(),
     }
 }
 
@@ -132,6 +133,12 @@ pub struct ProgramAction {
     /// 玩家说）。只在内存里（不存盘、不对外），Kotone 重开以后等着的那一次算 `Other`。
     #[serde(skip)]
     pub started: StartedFrom,
+    /// 发起方（收尾小修 11e，玩家 2026-12-05 定的 #3，锚点原则 7）：伙伴或外部 Agent 用 `automation.run`（她的 `saved.*` 也是）
+    /// 跑的这一次是它；这次运行里再 `automation.run` 别的，一路带下去（嵌套洗不掉）。第二档输出（发到游戏聊天、说到游戏语音里、
+    /// 叫伙伴）除了照作者那一行，还照这几行各判一次、取严。热键、事件、状态条件、定时、页面上点的、「自动化」页 ▶ 都是空的。
+    /// 只在内存里（不存盘、不对外），和 [`Self::started`] 一样。
+    #[serde(skip)]
+    pub initiators: Vec<kotone_core::catalog::Caller>,
 }
 
 /// 一次运行是怎么发起的。宿主只在玩家刚（3 秒内）在这个插件的页面上点了、页面跑它自带的自动化那一次记 [`StartedFrom::PageClick`]；

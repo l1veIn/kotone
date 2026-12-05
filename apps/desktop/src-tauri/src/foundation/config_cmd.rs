@@ -7,7 +7,7 @@
 //! - 存交给各自原来的保存路径（[`Desktop`]）：地基的是设置页的**同一个**保存事务（`update_settings_expecting`：校验、热更新、
 //!   热键重新登记、说话队列换参数、只存非默认、通知打开着的设置窗口刷新）；插件的设置是插件页「设置」表单那一条
 //!   （`PluginHost::save_settings`：保存前测试、写、通知插件 `settings_changed`）；自动化的参数是「自动化」页那一条
-//!   （`automation::set_instance`：库里存好、热更新）；
+//!   （`automation::set_instance`：库里存好、热更新）；插件带的自动化那一条的开关（收尾小修 11c）是「自动化」页那个开关同一条路；
 //! - 插件的设置、自动化的参数的权限补一道（[`params_permitted`]，照 `automation.set_params`）；
 //! - 改好以后在当前会话落一张带「撤销」的回执（`companion::agent::post_config_receipt`，ADR 073“玩家定的”第一条：必出）；
 //! - 玩家点回执上的「撤销」（[`config_undo`]）= 玩家调 `config.revert{change_id}`（`Caller::Player`），回执原地更新成“已撤销”；
@@ -74,10 +74,13 @@ pub(crate) fn store(app: &AppHandle) -> impl ops::Store {
 impl ops::Store for Desktop {
     fn settings(&self) -> Value {
         let (_, params) = crate::automation::config_parts(&self.app);
-        snapshot_of(
-            &crate::get_settings(self.app.state()),
-            crate::plugins::host::host(),
-            params,
+        registry::with_switches(
+            snapshot_of(
+                &crate::get_settings(self.app.state()),
+                crate::plugins::host::host(),
+                params,
+            ),
+            crate::automation::config_switches(&self.app),
         )
     }
 
@@ -109,6 +112,11 @@ impl ops::Store for Desktop {
     /// 「自动化」页那一条（库里存好、热更新、通知界面）。
     fn apply_params(&self, automation: &str, params: &Map<String, Value>) -> Result<(), String> {
         crate::automation::set_instance(&self.app, automation, None, Some(params)).map(|_| ())
+    }
+
+    /// 「自动化」页那个开关同一条路（收尾小修 11c：库里存好、热更新、`kotone://automations-updated` 让界面跟着变）。
+    fn apply_switch(&self, automation: &str, enabled: bool) -> Result<(), String> {
+        crate::automation::set_instance(&self.app, automation, Some(enabled), None).map(|_| ())
     }
 }
 
@@ -206,8 +214,13 @@ pub(crate) fn params_permitted_in(
             author: kotone_core::catalog::Author::Plugin { id },
             ..
         } if kotone_own => {
+            // 开关（收尾小修 11c）不算：程序里不能开关自动化，只有参数放行
             let own = format!("automation.{id}.");
-            !keys.is_empty() && keys.iter().all(|k| k.starts_with(&own))
+            let switch = format!(".{}", registry::SWITCH);
+            !keys.is_empty()
+                && keys
+                    .iter()
+                    .all(|k| k.starts_with(&own) && !k.ends_with(&switch))
         }
         _ => false,
     };

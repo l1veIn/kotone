@@ -1311,6 +1311,7 @@ mod tests {
             label: "低紧急度提醒合并等待".into(),
             before: json!(300),
             after: json!(800),
+            switch: false,
         }];
         let summary = "把低紧急度提醒合并等待 300 → 800 毫秒";
         let receipt = ConfigReceipt {

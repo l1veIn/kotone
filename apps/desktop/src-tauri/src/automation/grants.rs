@@ -102,6 +102,152 @@ pub(crate) fn gate_now(caller: &Caller, output: &str) -> Result<(), String> {
     gate(&permissions::store::table(), caller, output)
 }
 
+/// 发起方那几行对第二档输出的判断（收尾小修 11e，玩家 2026-12-05 定的 #3，锚点原则 7）：伙伴或外部 Agent 用 `automation.run`
+/// 跑的这一次（[`kotone_script::runs::ProgramAction::initiators`]），发到游戏聊天、说到游戏语音里、叫伙伴除了照作者那一行
+/// （[`gate`]），还照发起方那一行判，取严（禁止 > 先问 > 允许）。第一档输出、别的工具不管（`Ok`）。
+///
+/// - 照它直接调这个输出时的样子判：能力目录里这个输出的副作用、影响分级（`game_chat.send` 是 `input`、对外；`game_voice.say`
+///   是 `speaks-to-teammates`）——她把它设成禁止、只读模式、外部 Agent 没设成完全信任的，和直接调一样；
+/// - 那一行要“先问”的：程序跑到一半没法照直接调那样问（她的问法在她的会话里、外部 Agent 的在工具服务的连接上），选最保守的——
+///   不做，说要在「设置 → 权限」允许；
+/// - 叫伙伴（`ask`）由她发起的：叫的就是她自己，她那一行没有“叫她”这一格，只认玩家按名字设的规则（外部 Agent 发起的照影响
+///   分级“对外”，没设成完全信任的不叫）。
+///
+/// 拒了的原因写明是发起方那一行、不是自动化坏了，以 [`PERMISSION_DENIED`] 开头（执行记录、程序里 `raise = false` 的回执里玩家
+/// 也看得到：她写成“她”）。
+pub(crate) fn initiator_gate(
+    table: &Table,
+    initiators: &[Caller],
+    output: &str,
+) -> Result<(), String> {
+    initiator_refusal(table, initiators, output, None)
+}
+
+/// 发起方那一行拒的原因里都有这一句（`host_tools` 认它，照 PERMISSION_DENIED 交回）。
+pub(crate) const INITIATOR_REFUSED: &str = "是发起方的权限，不是这条自动化坏了";
+
+/// [`initiator_gate`]；`you` 是这次直接调 `automation.run` 的那一个：原因只交回给它（安排前先查，[`initiators_allow`]），说“你那一行”。
+fn initiator_refusal(
+    table: &Table,
+    initiators: &[Caller],
+    output: &str,
+    you: Option<&Caller>,
+) -> Result<(), String> {
+    if initiators.is_empty() || !permissions::SECOND_TIER_OUTPUTS.contains(&output) {
+        return Ok(());
+    }
+    let capability = crate::foundation::catalog::catalog().get(output);
+    let mut worst: Option<(u8, String)> = None;
+    for who in initiators {
+        let hers = matches!(who, Caller::Companion { .. });
+        let effects: Vec<&str> = match capability {
+            Some(_) if hers && output == kotone_core::catalog::output::ASK => Vec::new(),
+            Some(cap) => cap.side_effects.iter().map(String::as_str).collect(),
+            None => Vec::new(),
+        };
+        let mut request = Request::named(output, &effects);
+        if let Some(cap) = capability.filter(|_| !effects.is_empty()) {
+            request = request.with_effect(cap.effect);
+        }
+        let what = permissions::second_tier_label(output);
+        let row = if you == Some(who) {
+            "你".to_string()
+        } else {
+            format!("发起这次运行的{}", initiator_row(who))
+        };
+        let refused = match table.decide(who, &request) {
+            Decision::Allow => continue,
+            Decision::Deny { reason } => (
+                2,
+                format!(
+                    "{PERMISSION_DENIED}：{row}那一行不允许“{what}”（{reason}）。{INITIATOR_REFUSED}；要做就请玩家在「设置 → 权限」里改"
+                ),
+            ),
+            Decision::Ask { reason } => (
+                1,
+                format!(
+                    "{PERMISSION_DENIED}：{row}那一行“{what}”要先问玩家（{reason}），自动化跑到一半没法问，这次不做。{INITIATOR_REFUSED}；要在「设置 → 权限」允许"
+                ),
+            ),
+        };
+        if worst.as_ref().map_or(true, |(rank, _)| refused.0 > *rank) {
+            worst = Some(refused);
+        }
+    }
+    match worst {
+        Some((_, reason)) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// 发起方是谁（拒的原因里用，玩家也看得到：她写“她”）。
+fn initiator_row(who: &Caller) -> String {
+    match who {
+        Caller::Companion { .. } => "她".to_string(),
+        Caller::ExternalAgent { name, .. } => format!("外部 Agent「{name}」"),
+        other => other.label(),
+    }
+}
+
+/// 这段程序用到的第二档输出：`chat()` 发到游戏聊天、`tool("game_voice.say")` 说到游戏语音里、`ask()` 叫伙伴（照源码判，注释和
+/// 字符串里的不算）。
+pub(crate) fn second_tier_used(source: &str) -> Vec<&'static str> {
+    use kotone_core::catalog::output;
+    let mut used = Vec::new();
+    if library::calls(source, "chat") {
+        used.push(output::GAME_CHAT);
+    }
+    if library::tools_called(source)
+        .unwrap_or_default()
+        .iter()
+        .any(|t| t == output::GAME_VOICE)
+    {
+        used.push(output::GAME_VOICE);
+    }
+    if library::calls(source, "ask") {
+        used.push(output::ASK);
+    }
+    used
+}
+
+/// 安排之前先查一次（收尾小修 11e）：这段程序用到的第二档输出，发起方那几行现在就不让的，不排、原因直接交回给调 `automation.run`
+/// 的那一个（`by`：她、外部 Agent 看到“你那一行不允许……”；程序里再跑的，交回给外面那段程序）。跑的时候每一次照样再判
+/// （[`initiator_gate`]：玩家中途改了也算数）。
+pub(crate) fn initiators_allow(
+    table: &Table,
+    by: &Caller,
+    initiators: &[Caller],
+    source: &str,
+) -> Result<(), String> {
+    for output in second_tier_used(source) {
+        initiator_refusal(table, initiators, output, Some(by))?;
+    }
+    Ok(())
+}
+
+/// 第二档输出（和第一档）每一次的检查：作者那一行（[`gate`]，插件带的自动化的两档）+ 发起方那几行（[`initiator_gate`]）。
+pub(crate) fn output_gate(
+    table: &Table,
+    caller: &Caller,
+    initiators: &[Caller],
+    output: &str,
+) -> Result<(), String> {
+    gate(table, caller, output)?;
+    initiator_gate(table, initiators, output)
+}
+
+/// [`output_gate`]，照这一刻存着的表（玩家刚改过也算数）。
+pub(crate) fn output_gate_now(
+    caller: &Caller,
+    initiators: &[Caller],
+    output: &str,
+) -> Result<(), String> {
+    if plugin_of(caller).is_none() && initiators.is_empty() {
+        return Ok(());
+    }
+    output_gate(&permissions::store::table(), caller, initiators, output)
+}
+
 /// 这个工具是不是“说到游戏语音里”（入口 `game_voice.say`、插件的标了 `speaks-to-teammates` 的这类用麦克风对队友说话的）。
 pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> bool {
     entry.name == kotone_core::catalog::output::GAME_VOICE

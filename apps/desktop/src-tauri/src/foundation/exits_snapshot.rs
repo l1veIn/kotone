@@ -357,8 +357,10 @@ fn catalog_description(tool: &str) -> String {
     // 第 4 步 4a automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A）同样还原
     // 第 4 步 8d-2b 审查 ui.open 的说明不再说插件页面列在 resourceUri 里、例子换成新地址（REWORDED_IN_068_8D）同样还原
     // 第 4 步 9e-1 说明里举的英雄联盟的例子换成通用的（REWORDED_IN_068_9E）最先还原（更早的几层照 9e-1 以前的说明比）
-    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_068_9E
+    // 发版前收尾小修第 11 期加的几句（REWORDED_IN_11：11b 的 tone、11e 的发起方）比 9e-1 还先还原
+    for (t, now, was) in kotone_core::catalog::host::REWORDED_IN_11
         .iter()
+        .chain(kotone_core::catalog::host::REWORDED_IN_068_9E)
         .chain(kotone_core::catalog::host::REWORDED_IN_069_4)
         .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
         .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
@@ -2197,10 +2199,26 @@ fn as_before_068_8d(mut current: Value, before: &Value) -> Value {
     current
 }
 
+/// 收尾小修 11d（玩家 2026-12-05 定的 #2，ADR 075 施工后修订）有意的变化：主会话也拿共享世界状态表的三个只读能力
+/// （`kotone.state`、`state.get`、`state.schema`；`kotone_agent::catalog::SERVICE_MAIN`）。她的清单里这三条只有 `main` 从 false
+/// 变成 true，别的一字不变；先查是这个样子，再换回去。外部 Agent、程序里不变。
+fn as_before_11d(mut current: Value) -> Value {
+    use kotone_core::catalog::state;
+    let list = current["companion"].as_array_mut().unwrap();
+    for name in [state::NAME, state::GET, state::SCHEMA] {
+        let at = position(list, name);
+        assert_eq!(list[at]["main"], true, "{name} 进了主会话");
+        assert_eq!(list[at]["background"], true, "{name} 后台照旧有");
+        assert_eq!(list[at]["sideEffects"], json!([]), "{name} 只读");
+        list[at]["main"] = json!(false);
+    }
+    current
+}
+
 #[test]
 fn the_four_exits_list_what_they_listed_before_the_catalog() {
     let settings = Settings::default();
-    let current = now(&settings);
+    let current = as_before_11d(now(&settings));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
     let before: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里")).unwrap();

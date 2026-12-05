@@ -585,6 +585,7 @@ fn summaries_read_like_a_sentence() {
         label: label.into(),
         before,
         after,
+        switch: false,
     };
     assert_eq!(
         summary(&[item(
@@ -630,6 +631,7 @@ fn receipts_name_the_automation_of_a_param() {
         label: label.into(),
         before,
         after,
+        switch: false,
     };
     let items = [
         item(
@@ -1087,6 +1089,7 @@ fn summaries_use_option_names_and_spacing() {
         label: label.into(),
         before,
         after,
+        switch: false,
     };
     assert_eq!(
         summary(&[item(
@@ -1139,8 +1142,11 @@ const ZOO_LAUNCHER: &str = "plugin.zoo.launcher";
 struct Mixed {
     f: Fixture,
     params: std::sync::Mutex<Map<String, Value>>,
+    /// 插件带的自动化开不开（收尾小修 11c；空的照默认）。
+    switches: std::sync::Mutex<Map<String, Value>>,
     secrets_set: Vec<String>,
     fail_params: std::sync::atomic::AtomicBool,
+    fail_switch: std::sync::atomic::AtomicBool,
     test_fails: std::sync::Mutex<std::collections::BTreeSet<String>>,
     net_down_after_test: std::sync::atomic::AtomicBool,
     fail_restore: std::sync::atomic::AtomicBool,
@@ -1156,8 +1162,10 @@ impl Mixed {
         Self {
             f,
             params: Default::default(),
+            switches: Default::default(),
             secrets_set: vec![TOKEN.into()],
             fail_params: Default::default(),
+            fail_switch: Default::default(),
             test_fails: Default::default(),
             net_down_after_test: Default::default(),
             fail_restore: Default::default(),
@@ -1190,10 +1198,13 @@ impl Mixed {
 
 impl Store for Mixed {
     fn settings(&self) -> Value {
-        registry::snapshot(
-            json(&self.f.store.snapshot()),
-            self.params.lock().unwrap().clone(),
-            self.secrets_set.clone(),
+        registry::with_switches(
+            registry::snapshot(
+                json(&self.f.store.snapshot()),
+                self.params.lock().unwrap().clone(),
+                self.secrets_set.clone(),
+            ),
+            self.switches.lock().unwrap().clone(),
         )
     }
     fn preview(&self, patch: &Value) -> Result<Value, String> {
@@ -1245,6 +1256,17 @@ impl Store for Mixed {
         if map.is_empty() {
             all.remove(automation);
         }
+        Ok(())
+    }
+    fn apply_switch(&self, automation: &str, enabled: bool) -> Result<(), String> {
+        self.call(format!("switch:{automation}:{enabled}"));
+        if self.fail_switch.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("自动化库写不进去（开关）".into());
+        }
+        self.switches
+            .lock()
+            .unwrap()
+            .insert(automation.to_string(), Value::Bool(enabled));
         Ok(())
     }
 }
@@ -1851,4 +1873,239 @@ fn config_set_on_plugins_and_automations_decides_like_set_params() {
         word(tables[3].decide(&Caller::companion(), &config_set(false))),
         "allow"
     );
+}
+
+// ---------- 插件带的自动化那一条的开关（收尾小修 11c，玩家 2026-12-05 定的 #4） ----------
+
+const ITEM_SWITCH: &str = "automation.lol.enemy-item.enabled";
+
+impl Mixed {
+    /// 变更历史照带开关的整份目录判 `secret`（[`full_with_switch`]，和外壳一样）。
+    fn with_switch() -> Self {
+        let mut m = Self::new();
+        m.f.history = History::at(m.f._dir.path().join("config-history.jsonl"))
+            .with_registry(Arc::new(full_with_switch()));
+        m
+    }
+}
+
+/// [`full`] 加上那条自动化的开关（[`Entry::automation_switch`]，和外壳 `kotone_script::bundled::config_entries` 一样排在参数后面）。
+fn full_with_switch() -> Registry {
+    let mut registry = full();
+    registry
+        .register(Entry::automation_switch(
+            "lol.enemy-item",
+            "敌人出装",
+            "对面出了装备，照参数报一句",
+            true,
+            Some("自动化 → 英雄联盟 → 敌人出装".into()),
+        ))
+        .unwrap();
+    registry
+}
+
+/// 开关查得到（名字就是那条自动化的名字，口语“关掉”也命中）、关得掉（走「自动化」页那条路 `apply_switch`）、回执写“关掉了「…」”、
+/// 偏离里有它、撤销能打开回来（回执写“打开了「…」”）、按键恢复默认；不是布尔的值一项都不改。
+#[test]
+fn a_bundled_automation_can_be_switched_off_and_back_on() {
+    let m = Mixed::with_switch();
+    let registry = full_with_switch();
+    let her = Caller::companion();
+    let found = search(
+        &registry,
+        &m.settings(),
+        "敌人出装",
+        Some("automation"),
+        false,
+    );
+    let switch = found
+        .fields
+        .iter()
+        .find(|f| f["key"] == ITEM_SWITCH)
+        .expect("按那条自动化的名字查得到开关");
+    assert_eq!(switch["label"], "敌人出装");
+    assert_eq!(switch["kind"], "boolean");
+    assert_eq!(switch["value"], true);
+    assert_eq!(switch["default"], true);
+    assert_eq!(switch["modified"], false);
+    assert_eq!(switch["settable"], true);
+    assert_eq!(switch["page"], "自动化 → 英雄联盟 → 敌人出装");
+    let description = switch["description"].as_str().unwrap();
+    assert!(description.contains("关掉就整条不跑"), "{description}");
+    assert!(description.contains("「自动化」页"), "{description}");
+    assert!(description.contains("对面出了装备"), "{description}");
+    let spoken = search(&registry, &m.settings(), "关掉", Some("automation"), false);
+    assert!(spoken.fields.iter().any(|f| f["key"] == ITEM_SWITCH));
+
+    // 关
+    let off = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(ITEM_SWITCH, json!(false))],
+        "玩家说别报出装了",
+    )
+    .unwrap();
+    let id = off.change_id.clone().unwrap();
+    assert_eq!(off.summary, "关掉了「敌人出装」");
+    assert_eq!(off.changed.len(), 1);
+    assert!(off.changed[0].switch);
+    assert_eq!(off.changed[0].before, json!(true));
+    assert_eq!(off.changed[0].after, json!(false));
+    assert!(off.paths.is_empty());
+    assert_eq!(m.calls(), ["switch:lol.enemy-item:false"]);
+    assert_eq!(
+        *m.switches.lock().unwrap(),
+        *json!({"lol.enemy-item": false}).as_object().unwrap()
+    );
+    // 参数不动
+    assert!(m.params.lock().unwrap().is_empty());
+    // 回执的样子照历史读回来一样
+    let recorded = recorded(&registry, &m.f.history, &id).unwrap();
+    assert_eq!(recorded.summary, "关掉了「敌人出装」");
+    assert!(recorded.items[0].switch);
+    // 序列化给界面：开关那一项带 switch，别的不带（旧的回执样子不变）
+    let item = serde_json::to_value(&off.changed[0]).unwrap();
+    assert_eq!(item["switch"], true);
+    let diff = diff(&registry, &m.settings(), &m.f.history, Some("automation"));
+    let fields = diff["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 1);
+    assert_eq!(fields[0]["key"], ITEM_SWITCH);
+    assert_eq!(fields[0]["value"], false);
+    assert_eq!(fields[0]["default"], true);
+    assert_eq!(fields[0]["lastChange"]["changeId"], id.as_str());
+    // 已经关着再关：没有改动、不出回执
+    let again = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(ITEM_SWITCH, json!(false))],
+        "再关一次",
+    )
+    .unwrap();
+    assert!(again.change_id.is_none());
+
+    // 撤销：打开回来
+    let back = revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::Player,
+        &RevertTarget::Change(id.clone()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(back.reverts.as_deref(), Some(id.as_str()));
+    assert_eq!(back.summary, "打开了「敌人出装」");
+    assert_eq!(
+        *m.switches.lock().unwrap(),
+        *json!({"lol.enemy-item": true}).as_object().unwrap()
+    );
+    assert!(diff_keys(&registry, &m).is_empty());
+
+    // 再关、按键恢复默认（开着）
+    set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[change(ITEM_SWITCH, json!(false))],
+        "再关",
+    )
+    .unwrap();
+    let default = revert(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &RevertTarget::Keys(vec![ITEM_SWITCH.into()]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(default.summary, "打开了「敌人出装」");
+    assert_eq!(m.switches.lock().unwrap()["lol.enemy-item"], json!(true));
+
+    // 不是布尔的值：一项都不改
+    let before = m.calls().len();
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &her,
+        &[
+            change(ITEM_SWITCH, json!("off")),
+            change(SCOPE, json!("key")),
+        ],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains(ITEM_SWITCH), "{error}");
+    assert_eq!(m.calls().len(), before);
+}
+
+fn diff_keys(registry: &Registry, m: &Mixed) -> Vec<String> {
+    diff(registry, &m.settings(), &m.f.history, None)["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["key"].as_str().map(str::to_string))
+        .filter(|k| k != TOKEN)
+        .collect()
+}
+
+/// 参数和开关一起改：先存参数再开关（[`Writes::apply`]）；开关存不进去，参数退回去，一项都没改、历史里没有这一次。
+#[test]
+fn a_switch_that_cannot_be_saved_puts_the_params_back() {
+    let m = Mixed::with_switch();
+    m.fail_switch
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let registry = full_with_switch();
+    let error = set(
+        &registry,
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[
+            change(SCOPE, json!("key")),
+            change(ITEM_SWITCH, json!(false)),
+        ],
+        "试试",
+    )
+    .unwrap_err();
+    assert!(error.contains("开关"), "{error}");
+    assert_eq!(
+        m.calls(),
+        [
+            "params:lol.enemy-item",
+            "switch:lol.enemy-item:false",
+            "params:lol.enemy-item"
+        ]
+    );
+    assert!(m.params.lock().unwrap().is_empty());
+    assert!(m.switches.lock().unwrap().is_empty());
+    assert!(m.f.history.read().is_empty());
+}
+
+/// 开关的键在自动化的命名空间里：经 config.set / config.revert 改它，权限照 `automation.set_params` 再判一次（和参数一样）。
+#[test]
+fn switching_an_automation_is_judged_like_set_params() {
+    use crate::catalog::host::{TOOL_CONFIG_REVERT, TOOL_CONFIG_SET};
+    let on = json!({"changes": [{"key": ITEM_SWITCH, "value": false}], "reason": "x"});
+    assert!(also_for(TOOL_CONFIG_SET, &on).is_some());
+    assert!(also_for(TOOL_CONFIG_REVERT, &json!({"keys": [ITEM_SWITCH]})).is_some());
+    assert!(touches_plugins_or_automations(&[ITEM_SWITCH.to_string()]));
+    // 键写错了（没有这个开关）照样说为什么
+    let m = Mixed::with_switch();
+    let error = set(
+        &full_with_switch(),
+        &m,
+        &m.f.history,
+        &Caller::companion(),
+        &[change("automation.lol.nothing.enabled", json!(false))],
+        "x",
+    )
+    .unwrap_err();
+    assert!(error.contains("配置目录里没有"), "{error}");
 }

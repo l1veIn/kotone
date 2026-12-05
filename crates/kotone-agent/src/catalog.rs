@@ -86,6 +86,12 @@ pub const SERVICE_MAIN: &[&str] = &[
     "hearing.status",
     // 在 Kotone 窗口里打开一个页面（插件的页面、设置页，ADR 038）
     "ui.open",
+    // 共享世界状态表（ADR 075；收尾小修 11d，玩家 2026-12-05 定的 #2）：纯内存只读、零延迟，不碰磁盘、不发网络、不调插件。
+    // “我多少钱 / 谁还活着”这类实时局势直接查；第三方插件写的那一次结果照后台一样按不可信包成数据块（端口里按结果的
+    // `untrusted` 标）。`kotone.state` 就是 `state.get("kotone")`，一起开
+    "kotone.state",
+    "state.get",
+    "state.schema",
 ];
 
 /// 子代理不能用的工具（其余全部能用）。照 Codex：`request_user_input` 只有主线程能用、子代理不能再派

@@ -1090,7 +1090,11 @@ mod tests {
         listed[read]["name"] = json!("kotone_companion_read_chat");
         // 第 4 步 9e-1：本体的工具说明里举的英雄联盟的例子换成通用的（REWORDED_IN_068_9E、UI_OPEN_PAGE_068_9E、UI_OPEN_PARAMS_068_9E、
         // ON_EVENT_068_9E，桌面端的快照测试同样还原）：最先还原，更早的几层照 9e-1 以前的说明比
-        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_068_9E {
+        // 发版前收尾小修第 11 期加的几句（REWORDED_IN_11：11b 的 tone、11e 的发起方，桌面端的快照测试同样还原）比 9e-1 还先还原
+        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_11
+            .iter()
+            .chain(kotone_core::catalog::host::REWORDED_IN_068_9E)
+        {
             let at_tool = at(&listed, &mcp_name(tool));
             let text = listed[at_tool]["description"].as_str().unwrap().to_string();
             assert_eq!(text.matches(now).count(), 1, "{tool}");

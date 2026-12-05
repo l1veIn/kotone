@@ -825,8 +825,13 @@ impl ScriptHost for DesktopHost {
     /// 的规矩：不要绑窗口、前台不对也发、切走了先切回开始听的那个窗口。听过一句的这次执行在悬浮窗上写“{谁} · 发送中…” →
     /// “发出去了 / 没发出去”（发送音效是入口放的，谁发的都响）。
     fn chat_receipt(&self, text: &str, channel: Option<&str>) -> Result<serde_json::Value, String> {
-        // 插件带的自动化：“发到游戏聊天”是第二档（ADR 067），没打开就拒（程序出错结束，执行记录写 PERMISSION_DENIED 和去哪打开）
-        super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_CHAT)?;
+        // 插件带的自动化：“发到游戏聊天”是第二档（ADR 067），没打开就拒（程序出错结束，执行记录写 PERMISSION_DENIED 和去哪打开）；
+        // 她、外部 Agent 用 automation.run 跑的这一次还照发起方那一行判，取严（收尾小修 11e）
+        super::grants::output_gate_now(
+            &self.caller,
+            &self.action.initiators,
+            kotone_core::catalog::output::GAME_CHAT,
+        )?;
         if !self.players_voice {
             self.win.require_window()?;
         }
@@ -1029,6 +1034,17 @@ impl ScriptHost for DesktopHost {
     fn ask_checked(&self, text: &str) -> Result<kotone_script::Asked, String> {
         self.action.check_ask(text)?;
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
+        // 她、外部 Agent 用 automation.run 跑的这一次：叫伙伴也照发起方那一行判（收尾小修 11e），被拒 `false, "PERMISSION_DENIED"`
+        if let Err(why) = super::grants::initiator_gate(
+            &kotone_core::permissions::store::table(),
+            &self.action.initiators,
+            kotone_core::catalog::output::ASK,
+        ) {
+            kotone_core::log::log(&format!("automation {automation}: 没叫她（{why}）"));
+            return Ok(kotone_script::Asked::Refused(
+                kotone_core::permissions::PERMISSION_DENIED.to_string(),
+            ));
+        }
         let event = self.action.event.clone();
         // 状态条件触发的（ADR 075 第 3 期审查）：按命名空间记，分局的每局 3 次（命名空间清空、换局清零），不分局的（kotone、
         // 一直开着的插件）每小时 3 次；被挡下的原因写进这一次的执行日志（[`kotone_script::Asked::Held`]）
@@ -1170,9 +1186,20 @@ impl ScriptHost for DesktopHost {
             let plugin = name.split('.').next().filter(|p| *p != name)?;
             Some(crate::bubble::progress_owner(&self.app, plugin, &who))
         });
-        // 说到游戏语音里（ADR 067 第二档）：插件带的自动化没打开就拒
+        // 说到游戏语音里（ADR 067 第二档）：插件带的自动化没打开就拒；发到游戏聊天、说到游戏语音里还照发起方那一行判（收尾小修 11e）
         if super::grants::speaks_in_game_voice(&entry) {
-            super::grants::gate_now(&self.caller, kotone_core::catalog::output::GAME_VOICE)?;
+            super::grants::output_gate_now(
+                &self.caller,
+                &self.action.initiators,
+                kotone_core::catalog::output::GAME_VOICE,
+            )?;
+        }
+        if name == kotone_core::catalog::output::GAME_CHAT {
+            super::grants::output_gate_now(
+                &self.caller,
+                &self.action.initiators,
+                kotone_core::catalog::output::GAME_CHAT,
+            )?;
         }
         // 热键触发的这一次打开页面，只对 0.2.0 以前的“打开页面”热键升级成的那几条（`hotkey-` 开头、玩家写的，ADR 063）：照以前
         // 玩家自己按的样子打开——窗口拿到前面（`ui.open` 平常不打断玩家）。别的自动化照 `ui.open` 平常的规矩。权限上面已经判过。

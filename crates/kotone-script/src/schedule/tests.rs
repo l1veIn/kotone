@@ -55,6 +55,7 @@ fn program(name: &str) -> ProgramAction {
         when: None,
         hotkey: None,
         started: Default::default(),
+        initiators: Vec::new(),
     }
 }
 

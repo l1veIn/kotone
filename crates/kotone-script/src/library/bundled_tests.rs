@@ -266,7 +266,8 @@ fn config_entries_follow_the_installed_plugins() {
         .set_bundles(vec![bundle("0.1.0", GREET, None)])
         .unwrap();
     let entries = library.config_entries();
-    assert_eq!(entries.len(), 1);
+    // 一个参数，加上这条的开关（收尾小修 11c，排在参数后面）
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].key(), "automation.farm.greet-aloud.how");
     assert_eq!(
         entries[0].page.as_deref(),
@@ -278,7 +279,21 @@ fn config_entries_follow_the_installed_plugins() {
             automation: ID.into()
         }
     );
+    assert_eq!(entries[1].key(), "automation.farm.greet-aloud.enabled");
+    assert!(entries[1].is_switch());
+    assert_eq!(
+        entries[1].store,
+        kotone_core::config::registry::Store::AutomationSwitch {
+            automation: ID.into()
+        }
+    );
+    assert_eq!(entries[1].spec.label, "打完招呼说一声");
+    assert_eq!(entries[1].spec.default, Some(json!(true)));
+    assert_eq!(entries[1].page, entries[0].page);
     assert!(library.changed_params().is_empty());
+    assert_eq!(library.switches(), object(json!({ID: true})));
+    library.set_instance(ID, Some(false), None).unwrap();
+    assert_eq!(library.switches(), object(json!({ID: false})));
     library
         .set_instance(ID, None, Some(&object(json!({"how": "line"}))))
         .unwrap();
@@ -297,4 +312,5 @@ fn config_entries_follow_the_installed_plugins() {
     library.remove_plugin("farm", false).unwrap();
     assert!(library.config_entries().is_empty());
     assert!(library.changed_params().is_empty());
+    assert!(library.switches().is_empty());
 }

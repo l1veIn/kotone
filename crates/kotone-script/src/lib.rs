@@ -1401,7 +1401,19 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
     let s = state.clone();
     g.set(
         "line",
-        lua.create_function(move |_, (first, opts): (Value, Option<Table>)| {
+        lua.create_function(move |lua, (first, second): (Value, Value)| {
+            // 0.1 的 `push(n)` 升级成 `line(n)`、以前 `line(text: String)` 收数字（Lua 照 tostring 换成字），第二个参数不是表的不管
+            // （第一批审查：11b 改了签名以后这两种报错，这里照以前收下）
+            let first = match first {
+                Value::Integer(_) | Value::Number(_) => {
+                    lua.coerce_string(first)?.map_or(Value::Nil, Value::String)
+                }
+                other => other,
+            };
+            let opts = match second {
+                Value::Table(table) => Some(table),
+                _ => None,
+            };
             let (text, opts) = text_and_options(first, opts, "line", "一行字")?;
             let card = Card {
                 summary: line_text(&text)?,

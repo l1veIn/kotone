@@ -434,6 +434,98 @@ test("a toned line and a toned card are colored by the semantic colors; without 
   await screenshot(page, { path: shot("chat-toned-lines") });
 });
 
+// 第一批审查（第 11b 期的 tone）：亮色主题里“不好”的字（warning）原来和白底只有不到 2:1，看不清。“不好”的字（一行字的格、带页面的
+// 卡片的摘要）和它的底至少 4.5:1（WCAG AA 正文），好、可以的不低于 4:1；Kotone 自己的亮色和照 shadcn 的 12 套（warning 都是 oklch(0.79 0.16 85)）各挑一套，
+// 暗色照旧是亮的那个色（没压暗）。颜色按浏览器算出来的像素比（canvas 换成 sRGB），格子的半透明底叠在卡片 / 页面的底上。
+test("under a light theme the toned lines stay readable", async ({ page }, testInfo) => {
+  await open(page);
+  // i18n-ignore-start：示例（和上面同一种一行字）
+  const line = (key: string, text: string, tone: string) => ({
+    role: "notice", text: "CS2 · 赛点", atMs: T + 10_000,
+    push: { plugin: "cs2", pluginName: "CS2 · 赛点", trigger: "cs2.match-point", title: "赛点", key, line: { cells: [{ text, tone }] } },
+  });
+  for (const [key, text, tone] of [["good", "赛点 · 我们 12 : 5 对面", "good"], ["ok", "小龙 5:00 刷新", "ok"], ["bad", "赛点 · 我们 9 : 12 对面", "bad"]] as const) {
+    await page.evaluate(async ({ key, message }) => {
+      await window.pushTest.push({ kind: "posted", conversationId: "c-old", plugin: "cs2", trigger: "cs2.match-point", key, held: false, alert: false, message });
+    }, { key, message: line(key, text, tone) });
+  }
+  // 带页面的卡片的摘要：页面拿不到（没有这个插件）时显示存下的摘要，按 tone 上色
+  const card = {
+    role: "notice", text: "农场 · 大龙", atMs: T + 20_000,
+    push: { plugin: "farm", pluginName: "农场", trigger: "farm.dragon", title: "大龙", key: "summary:toned",
+      card: { title: "大龙", ui: { uri: "ui://farm/status" } }, summary: "对面拿了大龙", tone: "bad" },
+  };
+  // i18n-ignore-end
+  await page.evaluate(async (message) => {
+    await window.pushTest.push({ kind: "posted", conversationId: "c-old", plugin: "farm", trigger: "farm.dragon", key: "summary:toned", held: false, alert: false, message });
+  }, card);
+  await expect(pushAt(page, "bad").getByTestId("push-cell")).toHaveAttribute("data-tone", "bad");
+  /** 这一处的字和它身后的底（一层层半透明的叠上去）的对比度。 */
+  const contrast = (selector: string) => page.evaluate((selector) => {
+    const element = document.querySelector(selector) as HTMLElement;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext("2d", { willReadFrequently: true })!;
+    const rgba = (css: string) => {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = "#000";
+      context.fillStyle = css;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+      return [r / 255, g / 255, b / 255, a / 255];
+    };
+    const layers: number[][] = [];
+    for (let at: HTMLElement | null = element; at; at = at.parentElement) {
+      const color = rgba(getComputedStyle(at).backgroundColor);
+      if (color[3] > 0) layers.push(color);
+      if (color[3] >= 1) break;
+    }
+    let back = [1, 1, 1];
+    for (const [r, g, b, a] of layers.reverse()) back = [r * a + back[0] * (1 - a), g * a + back[1] * (1 - a), b * a + back[2] * (1 - a)];
+    const text = rgba(getComputedStyle(element).color);
+    const lum = ([r, g, b]: number[]) => {
+      const c = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+      return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+    };
+    const [hi, lo] = [lum(text), lum(back)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }, selector);
+  const cell = (key: string) => `[data-testid="push-item"][data-key="${key}"] [data-testid="push-cell"]`;
+  const summary = `[data-testid="push-item"][data-key="summary:toned"] [data-testid="plugin-card-summary"]`;
+  await pushAt(page, "summary:toned").getByTestId("plugin-card-summary").waitFor();
+  const low: string[] = [];
+  for (const palette of ["kotone", "neutral", "green"]) {
+    await page.evaluate((palette) => {
+      document.documentElement.dataset.theme = "light";
+      document.documentElement.dataset.palette = palette;
+    }, palette);
+    for (const [name, target] of [["good", cell("good")], ["ok", cell("ok")], ["bad", cell("bad")], ["summary", summary]]) {
+      const ratio = await contrast(target);
+      // “不好”的字、卡片摘要（这次压暗的）到 AA 正文的 4.5:1；好、可以的格子用各套自己的 success / info，没动（Kotone 亮色
+      // 这两样约 4.2–4.3:1），锁住不比 4:1 更低
+      if (ratio < (name === "bad" || name === "summary" ? 4.5 : 4)) low.push(`${palette} ${name} ${ratio.toFixed(2)}:1`);
+    }
+    await pushAt(page, "bad").scrollIntoViewIfNeeded();
+    await screenshot(page, { path: testInfo.outputPath(`toned-light-${palette}.png`) });
+  }
+  expect(low, "亮色里字和底的对比度").toEqual([]);
+  // 暗色：照旧是亮的 warning（没被压暗）
+  await page.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    document.documentElement.dataset.palette = "kotone";
+  });
+  const dark = await page.evaluate((selector) => getComputedStyle(document.querySelector(selector)!).color, cell("bad"));
+  const warning = await page.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.color = "var(--warning)";
+    document.body.append(probe);
+    const color = getComputedStyle(probe).color;
+    probe.remove();
+    return color;
+  });
+  expect(dark).toBe(warning);
+});
+
 test("clicking a card in the floating window opens the chat at the pushed card", async ({ page }) => {
   await open(page);
   // 玩家在别的页面（交互设置）

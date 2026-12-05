@@ -170,6 +170,22 @@ pub static REWORDED_IN_068_8D: &[(&str, &str, &str)] = &[(
     "Plugin pages (ui://kotone/<plugin>/<page>, listed with each plugin tool as _meta.ui.resourceUri; e.g. ui://kotone/lol/match this match, ui://kotone/lol/player a player's match history with params {puuid} or {riotId: \"name#tag\"}, ui://kotone/lol/game one game with params {gameId}) open in the right sidebar",
 )];
 
+/// 发版前收尾小修（玩家 2026-12-05 定）加进说明的几句：第 11b 期 `line` / `card` 可选 `tone`（第一批审查补的半句）、第 11e 期
+/// `automation.run` 发起方那一行也算。（工具，现在的一段，以前的一段）：最先照它还原，再照更早的几层（[`REWORDED_IN_068_9E`]……）
+/// 还原，四个出口的快照测试照它还原回去再比，快照不重新生成。
+pub static REWORDED_IN_11: &[(&str, &str, &str)] = &[
+    (
+        "automation.run",
+        "line(text) is card{summary = text}; both take an optional tone = \"good\" | \"ok\" | \"bad\" (card{…, tone = …}, line(text, {tone = …})) that colors the line good / ok / bad, uncolored without it;",
+        "line(text) is card{summary = text};",
+    ),
+    (
+        "automation.run",
+        "external Agents can. When 琴音 or an external Agent runs an automation (this tool or saved.*), its game chat, game voice and ask() are also checked against that caller's own permission row and the stricter of that row and the automation's own rules wins: a refusal there is the caller's row, not a broken automation (a row set to ask first counts as refused while running — allow it in 设置 → 权限); automations it runs from inside carry the same caller; hotkeys, game events, ▶ and plugin page clicks are unaffected.",
+        "external Agents can.",
+    ),
+];
+
 /// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）：本体的工具说明里举的英雄联盟的例子（工具名、页面地址）换成通用的。（工具，现在的
 /// 一段，以前的一段）：先照它还原，再照更早的几层（[`REWORDED_IN_068_8D`]、[`REWORDED_IN_061`]……）还原，四个出口的快照测试照它
 /// 还原回去再比，快照不重新生成。以前的一段是已经发出去的原文（长期留在这里，`no_game_ids` 的长期例外）。
@@ -298,6 +314,12 @@ mod tests {
             let def = defs.iter().find(|d| d.name == *tool).unwrap();
             // 第 4 步 9e-1 又改过的那几段先照 REWORDED_IN_068_9E 还原（061 的那几段照 9e-1 以前的说明比）
             let mut description = def.description.to_string();
+            // 收尾小修第 11 期加的几句（REWORDED_IN_11）最先还原
+            for (t, now_11, was_11) in super::REWORDED_IN_11 {
+                if t == tool {
+                    description = description.replacen(now_11, was_11, 1);
+                }
+            }
             for (t, now_9e, was_9e) in super::REWORDED_IN_068_9E {
                 if t == tool {
                     description = description.replacen(now_9e, was_9e, 1);
