@@ -17,6 +17,6 @@ dirs = "6"
 
 [dev-dependencies]
 tempfile.workspace = true
-# tests/event_boundaries.rs 读插件清单 plugin.toml（068 收尾从 kotone-plugin-api 搬来）；版本已在工作区锁文件里，和 kotone-plugin 同一个
+# tests/event_boundaries.rs 读插件清单 plugin.toml（068 收尾从老插件契约的 crate 搬来）；版本已在工作区锁文件里，和 kotone-plugin 同一个
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 # 编排器和它的测试（原来的 tests/orchestrator.rs）搬进了 kotone-stt（ADR 056）：core 测试也不再依赖识别和插件

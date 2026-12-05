@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 # 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
-# （`cargo tree -p kotone-plugin-interpreter` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。录音、切句、
+# （`cargo tree -p kotone-plugin-interpreter` 里没有 kotone-core、kotone-platform-windows）。录音、切句、
 # 识别都在地基（经桥的 kotone/listen.start）；译文的显示是地基的输出（她照同传技能用 card / danmaku），插件不推送。
 [dependencies]
 kotone-plugin.workspace = true

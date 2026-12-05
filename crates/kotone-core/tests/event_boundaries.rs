@@ -3,7 +3,7 @@
 //! 里登记。所以插件登记的事件名在本体的代码里一个都不出现——本体的校验、`game.state`、界面里的选择都从合并后的
 //! 目录来，不另写一份名单。
 //!
-//! 068 收尾从老插件契约 `kotone-plugin-api` 的 `tests/` 搬来（那个 crate 要删），和 `no_game_ids.rs`（游戏的东西不进本体）放一起。
+//! 068 收尾从老插件契约的 `tests/` 搬来（那个 crate 第 9d 期删了），和 `no_game_ids.rs`（游戏的东西不进本体）放一起。
 
 use std::path::{Path, PathBuf};
 

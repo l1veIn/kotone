@@ -4,9 +4,9 @@
 //!
 //! - **宿主**：[`launches`] 交给 `super::builtin_plugins`，新宿主照清单的 `activation` 起停（一直开着的启动时起；玩家关了的不起），
 //!   事件进事件目录、`[state]` 进状态表、`signal` 进“等游戏的插件”那一套——都是宿主的事。
-//! - **老插件表的那些路**（她的工具清单、自动化的 `tool()`、热键、工具服务给外部 Agent、插件页的卡片和开关）：每个内置插件包成
-//!   一个老 `Plugin`（[`BridgePlugin`]，和第三方插件的 `RemotePlugin` 一个思路），`plugins.rs` 的 `builtins` 就是 [`adapters`]
-//!   （一期的内置表 ADR 068 收尾删了）。调工具就是调新宿主里的那个工具。`kotone-plugin-api` 删掉时（9d）这一层跟着删。
+//! - **插件表的那些路**（她的工具清单、自动化的 `tool()`、热键、工具服务给外部 Agent、插件页的卡片和开关）：每个内置插件是插件表
+//!   里的一项 `plugins::PluginEntry`（[`entry_of`]，和第三方插件一样），`plugins.rs` 的 `builtins` 就是 [`entries`]（一期的内置表
+//!   ADR 068 收尾删了；第 9d 期以前包成老插件契约的 `Plugin`）。调工具就是调新宿主里的那个工具（[`call`]）。
 //! - **给谁**：老表只有“给模型”“给页面”两种，新清单的 `visible_to` 分四种。老表里给模型的那一种照旧当总闸，再按
 //!   [`Audiences`] 分开：她的清单只收 `companion`，自动化的 `tool()` 和热键只收 `automation`，工具服务（外部 Agent）只收
 //!   `external`，页面只收 `page`（`plugins.rs` 的 `offers_among`、`specs_among`、`audience_refusal`）。
@@ -17,10 +17,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use crate::plugins::plugins::{PlayerMarks, PluginEntry, PluginKind, Reference};
+use kotone_core::catalog::tool::{ToolResult, ToolSpec, Visibility};
 use kotone_plugin::host::{CallError, Launch};
 use kotone_plugin::manifest::Audience;
 use kotone_plugin::sdk::PluginServer;
-use kotone_plugin_api::{BoxFuture, Host, Plugin, ToolResult, ToolSpec, Visibility};
 use serde_json::{json, Value};
 
 /// 一个编进 Kotone 的、走插件桥的内置插件。
@@ -57,11 +58,11 @@ pub struct Builtin {
     /// 记着旧地址：`ui.open` 照它改（[`moved_page`]），界面照 `plugins_list` 的 `bridge.oldPages` 改。
     pub old_pages: &'static [(&'static str, &'static str)],
     /// 工具 → 要哪些数据开关（清单 `[[sources]]` 的 id）开着（老工具说明的 `needs`）：开关关着时她、自动化、外部 Agent 的清单里
-    /// 没有它，调了回 `{status: "disabled"}`（和搬上桥以前插件自己回的一样，[`BridgePlugin`]）。新清单的工具没有 `needs`
+    /// 没有它，调了回 `{status: "disabled"}`（和搬上桥以前插件自己回的一样，[`call`]）。新清单的工具没有 `needs`
     /// （事件、页面才有），搬上来以前就有的照旧写在这里。
     pub needs: &'static [(&'static str, &'static [&'static str])],
     /// 关联的游戏（游戏 id，插件 crate 自己给，外壳不写游戏 id）：搬上桥以前老清单的 `games`。合成的老清单照列
-    /// （[`BridgePlugin::new`]）——插件信息里“对应的游戏”、自动化页按游戏分组、开局 / 退出游戏复位哪些命名空间、`ask()` 按局
+    /// （[`entry_of`]）——插件信息里“对应的游戏”、自动化页按游戏分组、开局 / 退出游戏复位哪些命名空间、`ask()` 按局
     /// 计数（ADR 075“按插件清单的 games 认”）都照它。新清单只有 `[activation] on_game` 写游戏，不是按游戏启动的（原神
     /// `always`，第 4 步 5a）在这里补上；按游戏启动的那几个游戏也算（合成时并进来）。
     pub games: &'static [&'static str],
@@ -515,7 +516,7 @@ pub fn result_card(tool: &str) -> Option<&'static str> {
 fn with_result_card(tool: &str, mut out: ToolResult) -> ToolResult {
     if let Some(card) = result_card(tool) {
         if out.structured_content.is_some() {
-            out.ui = Some(kotone_plugin_api::UiRef {
+            out.ui = Some(kotone_core::catalog::tool::UiRef {
                 uri: card.to_string(),
                 params: Value::Null,
             });
@@ -656,10 +657,10 @@ pub fn skills(
 ) -> Vec<kotone_agent::plugin_skills::PluginSkill> {
     BUILTINS
         .iter()
-        .zip(adapters())
-        .filter(|(_, adapter)| crate::plugins::plugins::enabled(settings, adapter.manifest()))
+        .zip(entries())
+        .filter(|(_, adapter)| crate::plugins::plugins::enabled(settings, adapter))
         .flat_map(|(builtin, adapter)| {
-            let id = adapter.manifest().id.clone();
+            let id = adapter.id.clone();
             builtin.skills.iter().filter_map(move |(_, text)| {
                 kotone_agent::plugin_skills::PluginSkill::parse(&id, text)
             })
@@ -820,98 +821,76 @@ pub fn event_specs(builtin: &Builtin) -> Vec<kotone_core::catalog::EventSpec> {
         .collect()
 }
 
-/// 每个内置插件在老插件表里的样子（插件页、开关、她的工具清单、工具服务这些现有的路不另开一套）。
-pub fn adapters() -> &'static [Arc<dyn Plugin>] {
-    static ADAPTERS: OnceLock<Vec<Arc<dyn Plugin>>> = OnceLock::new();
-    ADAPTERS.get_or_init(|| {
-        BUILTINS
-            .iter()
-            .map(|b| Arc::new(BridgePlugin::new(b)) as Arc<dyn Plugin>)
-            .collect()
-    })
+/// 每个内置插件在插件表里的那一项（插件页、开关、她的工具清单、工具服务这些现有的路不另开一套）。
+pub fn entries() -> &'static [Arc<PluginEntry>] {
+    static ENTRIES: OnceLock<Vec<Arc<PluginEntry>>> = OnceLock::new();
+    ENTRIES.get_or_init(|| BUILTINS.iter().map(|b| Arc::new(entry_of(b))).collect())
 }
 
-/// 一个走插件桥的内置插件包成的老 `Plugin`：清单照新清单合成，工具调新宿主。
-pub struct BridgePlugin {
-    manifest: kotone_plugin_api::Manifest,
-    tools: Vec<ToolSpec>,
-    /// [`Builtin::needs`]：调工具前查开关。
-    needs: &'static [(&'static str, &'static [&'static str])],
-}
-
-impl BridgePlugin {
-    pub(crate) fn new(builtin: &Builtin) -> Self {
-        let bridge = parse(builtin);
-        // 关联的游戏：内置表补的（老清单的 `games`）加上按游戏启动的（`[activation] on_game`）
-        let mut games: Vec<String> = builtin.games.iter().map(|g| g.to_string()).collect();
-        if let Some(kotone_plugin::manifest::Start::OnGame(on_game)) = bridge.start() {
-            games.extend(
-                on_game
-                    .into_iter()
-                    .filter(|g| !builtin.games.contains(&g.as_str())),
-            );
-        }
-        let manifest: kotone_plugin_api::Manifest = serde_json::from_value(json!({
-            "id": bridge.id,
-            "name": bridge.name,
-            "description": bridge.description,
-            "enabled_by_default": builtin.enabled_by_default,
-            "games": games,
-            // 给她的一句概览不在清单里（ADR 068 收尾删了 `[agent]`）：`plugins.rs` 的 `offers_among` 照名字和说明写；技能
-            // （`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
-            // 数据开关（风险说明在上面，插件页“风险和许可”弹窗照它）、许可：照新清单（ADR 065 / 043 D8）。老表的开关、工具和
-            // 页面的 `needs`、事件的“为什么不会发生”都照它认
-            "sources": bridge.sources.iter().map(|s| json!({
-                "id": s.id,
-                "name": s.name,
-                "description": s.description,
-                "enabled_by_default": s.enabled_by_default,
-                "risk": s.risk,
-            })).collect::<Vec<_>>(),
-            "notices": bridge.notices.iter().map(|n| json!({
-                "id": n.id,
-                "title": n.title,
-                "body": n.body,
-                "links": n.links,
-            })).collect::<Vec<_>>(),
-            // 参考（ADR 049 D7）：插件信息里列出来（0.2 清单没有这一节，[`Builtin::references`]）
-            "references": builtin.references.iter().map(|(name, url)| json!({"name": name, "url": url})).collect::<Vec<_>>(),
-            // 页面都是插件自己的 MCP App（`describe` 的 `pages`），老表里不列（外壳里的页面第 4 步 7b 删完了：最后是 CS2 的）
-            "pages": [],
-        }))
-        .expect("合成的清单字段都对");
-        // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进老表
-        let tools = bridge
-            .tools
+/// 一个走插件桥的内置插件在插件表里的那一项：照新清单（加上 [`Builtin`] 里补的）合成，工具调新宿主（ADR 068 收尾第 9d 期以前
+/// 包成老插件契约的 `Plugin`，叫 `BridgePlugin`）。
+pub(crate) fn entry_of(builtin: &Builtin) -> PluginEntry {
+    let bridge = parse(builtin);
+    // 关联的游戏：内置表补的（老清单的 `games`）加上按游戏启动的（`[activation] on_game`）
+    let mut games: Vec<String> = builtin.games.iter().map(|g| g.to_string()).collect();
+    if let Some(kotone_plugin::manifest::Start::OnGame(on_game)) = bridge.start() {
+        games.extend(
+            on_game
+                .into_iter()
+                .filter(|g| !builtin.games.contains(&g.as_str())),
+        );
+    }
+    // 谁都不给的工具（`visible_to = []`，例如宿主自己问的热词）不进插件表
+    let tools = bridge
+        .tools
+        .iter()
+        .filter(|tool| !tool.visible_to.is_empty())
+        .map(|tool| tool_spec(builtin, tool))
+        .collect();
+    PluginEntry {
+        id: bridge.id,
+        name: bridge.name,
+        description: bridge.description,
+        enabled_by_default: builtin.enabled_by_default,
+        games,
+        // 给她的一句概览不在清单里（ADR 068 收尾删了 `[agent]`）：`plugins.rs` 的 `offers_among` 照名字和说明写；技能
+        // （`skills/`）另走 `kotone_agent::plugin_skills`（[`skills`]）
+        // 数据开关（风险说明在上面，插件页“风险和许可”弹窗照它）、许可：照新清单（ADR 065 / 043 D8）。开关、工具的 `needs`、
+        // 事件的“为什么不会发生”都照它认
+        sources: bridge.sources,
+        notices: bridge.notices,
+        // 参考（ADR 049 D7）：插件信息里列出来（0.2 清单没有这一节，[`Builtin::references`]）
+        references: builtin
+            .references
             .iter()
-            .filter(|tool| !tool.visible_to.is_empty())
-            .map(|tool| tool_spec(builtin, tool))
-            .collect();
-        Self {
-            manifest,
+            .map(|(name, url)| Reference {
+                name: name.to_string(),
+                url: url.to_string(),
+            })
+            .collect(),
+        // 页面都是插件自己的 MCP App（`describe` 的 `pages`），插件表里不列（外壳里的页面第 4 步 7b 删完了：最后是 CS2 的）
+        kind: PluginKind::Builtin {
             tools,
             needs: builtin.needs,
-        }
+        },
     }
 }
 
-impl BridgePlugin {
-    /// 工具要的数据开关（[`Builtin::needs`]）有关着的：回 `{status: "disabled", text: "<插件>的“<开关>”关着"}`（搬上桥以前插件
-    /// 自己回的那一句）；都开着 None。
-    fn source_off(&self, tool: &str, on: impl Fn(&str) -> bool) -> Option<ToolResult> {
-        let (_, needs) = self.needs.iter().find(|(name, _)| *name == tool)?;
-        let off = needs.iter().find(|s| !on(s))?;
-        let source = self
-            .manifest
-            .sources
-            .iter()
-            .find(|s| s.id == *off)
-            .map_or(*off, |s| s.name.as_str());
-        Some(ToolResult::content(json!({
-            "status": "disabled",
-            "text": format!("{}插件的“{source}”关着", self.manifest.name),
-        })))
-    }
+/// 工具要的数据开关（[`Builtin::needs`]）有关着的：回 `{status: "disabled", text: "<插件>的“<开关>”关着"}`（搬上桥以前插件
+/// 自己回的那一句）；都开着 None。
+fn source_off(
+    plugin: &PluginEntry,
+    needs: &[(&str, &[&str])],
+    tool: &str,
+    on: impl Fn(&str) -> bool,
+) -> Option<ToolResult> {
+    let (_, needs) = needs.iter().find(|(name, _)| *name == tool)?;
+    let off = needs.iter().find(|s| !on(s))?;
+    let source = plugin.source(off).map_or(*off, |s| s.name.as_str());
+    Some(ToolResult::content(json!({
+        "status": "disabled",
+        "text": format!("{}插件的“{source}”关着", plugin.name),
+    })))
 }
 
 /// 新清单的一个工具 → 老的工具说明：给她、自动化、外部 Agent 任何一个的算“给模型”（老表的总闸；具体给谁照 [`Audiences`]
@@ -971,14 +950,14 @@ fn to_result(outcome: kotone_plugin::host::ToolOutcome) -> Result<ToolResult, St
 
 /// 经新宿主调一个走插件桥的内置插件的工具（`name` 是插件给玩家看的名字，报错用）。“玩家开的”按这一次调用记账（ADR 062 第 2 期，
 /// 第 4 步 4a 审查后）：插件在**这一次**的结果里声明的（`ToolOutcome::player_started`），照**这一次**调用的来历认——`scope`
-/// 是这一次调用的那份 Host（带着调用范围：玩家刚在页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮），标不上的去掉同名
+/// 是这一次调用的那一份（`plugins::PluginScope`，带着调用范围：玩家刚在页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮），标不上的去掉同名
 /// 的旧标记。同时进行的别的调用（页面隔一秒读一次状态）各认各的，拿不走、也借不到这一次的。
 pub(crate) async fn call_on(
     host: &kotone_plugin::host::PluginHost,
     name: &str,
     tool: &str,
     arguments: Value,
-    scope: &dyn Host,
+    scope: &dyn PlayerMarks,
 ) -> Result<ToolResult, String> {
     let called = host.call_tool(tool, arguments).await;
     if let Ok(outcome) = &called {
@@ -998,57 +977,41 @@ pub(crate) async fn call_on(
     }
 }
 
-impl Plugin for BridgePlugin {
-    fn manifest(&self) -> &kotone_plugin_api::Manifest {
-        &self.manifest
+/// 外壳调一个内置插件的工具（`plugins::call` 照 [`PluginKind::Builtin`] 分发到这里）：要的数据开关关着（一段对话里她的工具清单
+/// 不变，开关可能中途关了）就和搬上桥以前插件自己回的一样，不叫插件；否则经新宿主调（[`call_on`]）。
+pub(crate) async fn call(
+    plugin: &PluginEntry,
+    needs: &[(&str, &[&str])],
+    settings: &kotone_core::settings::Settings,
+    tool: &str,
+    arguments: &Value,
+    scope: &dyn PlayerMarks,
+) -> Result<ToolResult, String> {
+    if let Some(off) = source_off(plugin, needs, tool, |s| {
+        plugin.source_enabled_in(settings, s)
+    }) {
+        return Ok(off);
     }
+    let host = super::host().ok_or("插件桥还没起来")?;
+    call_on(host, &plugin.name, tool, arguments.clone(), scope).await
+}
 
-    fn tools(&self) -> Vec<ToolSpec> {
-        self.tools.clone()
-    }
-
-    fn call<'a>(
-        &'a self,
-        _host: Arc<dyn Host>,
-        tool: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, Result<ToolResult, String>> {
-        Box::pin(async move {
-            // 要的数据开关关着（一段对话里她的工具清单不变，开关可能中途关了）：和搬上桥以前插件自己回的一样，不叫插件
-            if let Some(off) = self.source_off(tool, |s| _host.source_enabled(s)) {
-                return Ok(off);
-            }
-            let host = super::host().ok_or("插件桥还没起来")?;
-            call_on(
-                host,
-                &self.manifest.name,
-                tool,
-                arguments.clone(),
-                _host.as_ref(),
-            )
-            .await
-        })
-    }
-
-    /// 宿主自己起一直开着的（玩家关了的不起），这里不用做什么。
-    fn start(self: Arc<Self>, _host: Arc<dyn Host>) {}
-
-    /// 玩家在插件页开、关了它：关了就停（它报过开着的游戏当关了，等游戏的插件过一会儿停）；开了、一直开着的就起。
-    fn settings_changed(&self, host: Arc<dyn Host>) {
-        let id = self.manifest.id.clone();
-        let on = host.enabled();
-        host.spawn(Box::pin(async move {
-            // 宿主还没开始（启动时一直开着的由 `PluginHost::start` 起，先接上游戏事件再起）：不抢在它前面起，免得报信号的插件
-            // 头一轮报的“游戏开了”没人接
-            if super::GAMES.get().is_none() {
-                return;
-            }
-            let Some(plugin_host) = super::host() else {
-                return;
-            };
-            follow_switch(plugin_host, &id, on).await;
-        }));
-    }
+/// 玩家在插件页开、关了它（设置保存了，`plugins::settings_changed`）：关了就停（它报过开着的游戏当关了，等游戏的插件过一会儿停）；
+/// 开了、一直开着的就起。宿主自己起一直开着的（玩家关了的不起）。
+pub(crate) fn settings_changed(plugin: &PluginEntry, settings: &kotone_core::settings::Settings) {
+    let id = plugin.id.clone();
+    let on = plugin.enabled_in(settings);
+    tauri::async_runtime::spawn(async move {
+        // 宿主还没开始（启动时一直开着的由 `PluginHost::start` 起，先接上游戏事件再起）：不抢在它前面起，免得报信号的插件
+        // 头一轮报的“游戏开了”没人接
+        if super::GAMES.get().is_none() {
+            return;
+        }
+        let Some(plugin_host) = super::host() else {
+            return;
+        };
+        follow_switch(plugin_host, &id, on).await;
+    });
 }
 
 /// 插件开关变了以后对一下插件在不在跑：关了、在跑就停（[`CLEANUP_WHEN_TURNED_OFF`] 里的先调清单的 `cleanup`，最多等
@@ -1244,11 +1207,11 @@ mod tests {
     /// 不是只给页面的工具也给她和外部 Agent（她的主会话也有：都是马上返回的）；副作用标记照删以前本体那几个工具的（写死在这里）。
     #[test]
     fn the_game_library_adapter_mirrors_the_old_game_tools() {
-        let adapter = adapters()
+        let adapter = entries()
             .iter()
-            .find(|p| p.manifest().id == "game-library")
+            .find(|p| p.id == "game-library")
             .expect("游戏库包成了老插件");
-        let m = adapter.manifest();
+        let m: &crate::plugins::plugins::PluginEntry = adapter;
         assert_eq!(m.name, "游戏库");
         assert!(m.enabled_by_default);
         let tools = adapter.tools();
@@ -1352,11 +1315,11 @@ mod tests {
     /// 是往自己的记录里写一条（`records-run`，默认直接做），别的只读。
     #[test]
     fn the_voice_input_adapter_takes_over_the_old_history_and_postprocess_tools() {
-        let adapter = adapters()
+        let adapter = entries()
             .iter()
-            .find(|p| p.manifest().id == "voice-input")
+            .find(|p| p.id == "voice-input")
             .expect("语音输入包成了老插件");
-        assert_eq!(adapter.manifest().name, "语音输入");
+        assert_eq!(adapter.name, "语音输入");
         let tools = adapter.tools();
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
@@ -1517,11 +1480,10 @@ mod tests {
                 .map(|(id, on)| (id.to_string(), *on))
                 .collect::<Vec<_>>()
         );
-        for (builtin, adapter) in BUILTINS.iter().zip(adapters()) {
-            let id = &adapter.manifest().id;
+        for (builtin, adapter) in BUILTINS.iter().zip(entries()) {
+            let id = &adapter.id;
             assert_eq!(
-                adapter.manifest().enabled_by_default,
-                builtin.enabled_by_default,
+                adapter.enabled_by_default, builtin.enabled_by_default,
                 "{id}"
             );
             assert_eq!(enabled_by_default(id), Some(builtin.enabled_by_default));

@@ -1,5 +1,5 @@
 // 插件（ADR 038）：插件清单、开关、插件页面调本插件的工具。字段与后端（`plugins_cmd.rs`、
-// `kotone-plugin-api` 的 serde，camelCase）一致；浏览器预览（dev:web）用 ipc/pluginsMock。
+// `plugins::PluginEntry::manifest_view`，camelCase）一致；浏览器预览（dev:web）用 ipc/pluginsMock。
 //
 // - 清单从后端读一次（`plugins_list`），开关的状态按设置 `plugins.<id>` 现算（设置一变界面就跟着变）；
 // - 开关就是设置：`plugins.<id>.enabled`、`plugins.<id>.sources.<开关>`（没写按清单的默认）；

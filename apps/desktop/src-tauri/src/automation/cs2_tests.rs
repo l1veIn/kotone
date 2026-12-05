@@ -385,7 +385,7 @@ fn said(out: &[Out]) -> Vec<(u64, String, u8, u64, bool)> {
 /// 以前推送“炸弹还剩 10 秒”的三种说法（`git show 48e4d87c:plugins/cs2/src/engine.rs`）。
 const TEN_SECONDS: [&str; 3] = ["包还有十秒", "还剩十秒", "十秒后爆炸"];
 
-/// 以前推送截摘要的写法（`kotone_plugin_api::push::clip`）：超了留前面 max - 1 个字加“…”。
+/// 以前推送截摘要的写法（老插件契约的 `push::clip`）：超了留前面 max - 1 个字加“…”。
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();

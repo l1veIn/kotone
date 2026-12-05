@@ -87,7 +87,7 @@ pub trait BuiltinHost: Send + Sync {
         &self,
         tool: &str,
         _arguments: &Value,
-    ) -> impl Future<Output = Result<kotone_plugin_api::ToolResult, String>> + Send {
+    ) -> impl Future<Output = Result<kotone_core::catalog::tool::ToolResult, String>> + Send {
         let message = format!("{tool} 在这里不可用");
         async move { Err(message) }
     }
@@ -99,7 +99,7 @@ pub trait BuiltinHost: Send + Sync {
         &self,
         tool: &str,
         _arguments: &Value,
-    ) -> impl Future<Output = Result<kotone_plugin_api::ToolResult, String>> + Send {
+    ) -> impl Future<Output = Result<kotone_core::catalog::tool::ToolResult, String>> + Send {
         let message = format!("{tool} 在这里不可用");
         async move { Err(message) }
     }
@@ -665,7 +665,7 @@ impl<H: BuiltinHost> Runner<H> {
 
 /// 用 ToolSpec 登记的工具（插件的、本体的）的结果（照 MCP Apps）：只有 `content` 进她的上下文；
 /// `structuredContent` 和页面地址给界面（存进对话记录，聊天卡片用它）。
-pub fn plugin_outcome(result: kotone_plugin_api::ToolResult) -> ToolOutcome {
+pub fn plugin_outcome(result: kotone_core::catalog::tool::ToolResult) -> ToolOutcome {
     let mut outcome = ToolOutcome::ok(match result.content {
         Value::String(text) => text,
         other => other.to_string(),

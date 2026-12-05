@@ -1,10 +1,10 @@
 //! “玩家开的”按调用记账（ADR 062 第 2 期，第 4 步 4a 审查后）：真宿主 + 网易云插件（[`kotone_plugin_music::app::server_with`]
-//! 给假网易云、假播放器）+ [`builtin::call_on`]（`BridgePlugin::call` 走的就是它），四种来历调放歌——自动化放的不标、她处理玩家
+//! 给假网易云、假播放器）+ [`builtin::call_on`]（外壳调内置插件的 `builtin::call` 走的就是它），四种来历调放歌——自动化放的不标、她处理玩家
 //! 亲口的话那一轮放的标、玩家刚在页面上点了的那一次放的标、同时有一次页面读状态（`music.state`）时标记不丢也不被借走；再看
 //! “停下”跳过标着的音乐、照停没标的。
 //!
-//! 放行规则只有一份：[`HostGate`]（外壳交给插件的那一份 `plugins::PluginScope` 带着的就是它）。`PluginScope` 要真的
-//! `AppHandle`、全局的标记表，单元测试里不用它；这里的 [`CallHost`] 只把标上 / 去掉转给 `HostGate`（标记表、点击记录是这个测试
+//! 放行规则只有一份：[`HostGate`]（外壳交给插件的那一份 `plugins::PluginScope` 带着的就是它）。`PluginScope` 用的是
+//! 全局的标记表，单元测试里不用它；这里的 [`CallHost`] 只把标上 / 去掉转给 `HostGate`（标记表、点击记录是这个测试
 //! 自己的），不另写规则。
 
 use std::sync::atomic::Ordering;
@@ -15,13 +15,13 @@ use kotone_core::bus::Bus;
 use kotone_core::catalog::Caller;
 use kotone_core::stop::PlayerStarted;
 use kotone_plugin::host::{HostConfig, Launch, PluginHost, Services};
-use kotone_plugin_api::{BoxFuture, Host};
 use kotone_plugin_music as music;
 use music::testing::{Built, LOGIN};
 use serde_json::{json, Value};
 
 use super::builtin::call_on;
 use crate::plugins::gate::{CallEnd, CallScope, HostGate, PageClicks};
+use crate::plugins::plugins::PlayerMarks;
 
 /// 宿主给的服务：登录过（凭据库里有网易云的登录）；“停下”问的“标着没有”、插件去掉标记都用这个测试自己的标记表。
 struct Svc {
@@ -50,27 +50,14 @@ impl Services for Svc {
     }
 }
 
-/// 一次调用的那份 Host（`PluginScope::for_call`）：标上 / 去掉“玩家开的”交给 [`HostGate`]。
+/// 一次调用的那一份（`PluginScope::for_call`）：标上 / 去掉“玩家开的”交给 [`HostGate`]。
 struct CallHost {
     gate: HostGate,
     marks: Arc<PlayerStarted>,
     clicks: Arc<PageClicks>,
 }
 
-impl Host for CallHost {
-    fn plugin(&self) -> &str {
-        music::ID
-    }
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn source_enabled(&self, _: &str) -> bool {
-        true
-    }
-    fn settings(&self) -> Value {
-        json!({})
-    }
-    fn spawn(&self, _: BoxFuture<'static, ()>) {}
+impl PlayerMarks for CallHost {
     fn mark_player_started(&self, key: &str) -> Result<(), String> {
         self.gate
             .mark_player_started(&self.marks, key, &self.clicks, Instant::now())
@@ -123,7 +110,7 @@ impl Rig {
         )
         .expect("装得上");
         assert!(
-            crate::plugins::plugins::builtins().any(|p| p.manifest().id == music::ID),
+            crate::plugins::plugins::builtins().any(|p| p.id == music::ID),
             "内置插件里找得到走插件桥的网易云"
         );
         let rig = Self {

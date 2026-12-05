@@ -15,7 +15,7 @@
 //!   有没有结构化结果，[`plugin::Cs2::state_tool`]）。
 //!
 //! 只说事实：比分、回合、时间、谁赢；不评价玩家、不说该怎么打（判断归她，只经自动化）。只依赖插件桥（`kotone-plugin`）：不碰
-//! Kotone 本体（`cargo tree -p kotone-plugin-cs2` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。
+//! Kotone 本体（`cargo tree -p kotone-plugin-cs2` 里没有 kotone-core、kotone-platform-windows）。
 
 use std::sync::Arc;
 

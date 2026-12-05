@@ -50,7 +50,7 @@ impl DesktopBuiltins {
 }
 
 /// 插件工具的结果里开的那一路“听”的 id（`session`）：结构化结果里的，或者给她的那份（对象、或者是一段 JSON 文字）里的。
-fn listen_session_of(result: &kotone_plugin_api::ToolResult) -> Option<String> {
+fn listen_session_of(result: &kotone_core::catalog::tool::ToolResult) -> Option<String> {
     let from = |v: &Value| v.get("session").and_then(Value::as_str).map(str::to_string);
     result
         .structured_content
@@ -193,7 +193,7 @@ impl BuiltinHost for DesktopBuiltins {
         &self,
         tool: &str,
         arguments: &Value,
-    ) -> Result<kotone_plugin_api::ToolResult, String> {
+    ) -> Result<kotone_core::catalog::tool::ToolResult, String> {
         // 前台的主会话在处理玩家亲口的话时，插件能在这一次里标“玩家开的”（ADR 062 第 2 期：例如她替玩家放的歌）；后台的事、
         // 最近一条不是玩家的、读过外面的东西的那一轮标不上
         let players_turn = self.started_by() == kotone_core::stop::StartedBy::PlayersOwnWords;
@@ -219,7 +219,7 @@ impl BuiltinHost for DesktopBuiltins {
         &self,
         tool: &str,
         arguments: &Value,
-    ) -> Result<kotone_plugin_api::ToolResult, String> {
+    ) -> Result<kotone_core::catalog::tool::ToolResult, String> {
         game_chat::body_tool(
             &self.app,
             tool,
@@ -545,7 +545,7 @@ mod tests {
     fn a_background_task_s_music_play_cannot_mark_player_started() {
         use kotone_core::stop::{companion_turn, PlayerStarted, StartedBy};
         // 网易云音乐第 4 步 4a 搬上了插件桥：放行的门只拿插件 id（第 9c 期起）
-        assert!(crate::plugins::plugins::builtins().any(|p| p.manifest().id == "music"));
+        assert!(crate::plugins::plugins::builtins().any(|p| p.id == "music"));
         let marks = PlayerStarted::default();
         let clicks = PageClicks::default();
         let now = std::time::Instant::now();

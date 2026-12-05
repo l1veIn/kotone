@@ -219,13 +219,12 @@ mod tests {
             CustomState::Blocked(r) if r.contains("game_chat.send")
         ));
         // 插件关着：不登记、不占键（网易云音乐第 4 步 4a 搬上了插件桥，工具改叫 music.player：内置插件两种一起找）
-        let Some(plugin) = crate::plugins::plugins::builtins().find(|p| p.manifest().id == "music")
-        else {
+        let Some(plugin) = crate::plugins::plugins::builtins().find(|p| p.id == "music") else {
             return;
         };
         settings
             .plugins
-            .entry(plugin.manifest().id.clone())
+            .entry(plugin.id.clone())
             .or_default()
             .enabled = Some(false);
         let off_catalog = crate::foundation::hotkey_bind::catalog(&settings);

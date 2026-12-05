@@ -4,7 +4,7 @@
 //!
 //! **只有一种登记方式**（原则 15）：本体只登记任何游戏都有的 `game.*`（[`generic_events`]）和 Kotone 自己替自动化
 //! 发的 `automation.*`（[`kotone_events`]，**不能触发自动化**，免得转圈）；游戏专用的事由带
-//! 适配器的插件在自己的 `plugin.toml` 里用 `[[events]]` 登记（`kotone-plugin-api` 的 `Manifest`，ADR 038 D3
+//! 适配器的插件在自己的 `plugin.toml` 里用 `[[events]]` 登记（插件标准 0.2 的清单，`kotone-plugin`，ADR 038 D3
 //! 第 10 条），宿主按插件的开关合成一份 [`EventCatalog`]。自动化保存时的校验、`game.state` 里“每个游戏能给哪些事”、
 //! 界面里的选择都用这一份。
 //!
@@ -647,5 +647,61 @@ impl EventCatalog {
             })
             .collect();
         Value::Array(groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plugin_entry(kind: &str, plugin: &str, name: &str, label: &str) -> CatalogEntry {
+        CatalogEntry {
+            spec: EventSpec {
+                kind: kind.to_string(),
+                label: label.to_string(),
+                data: BTreeMap::new(),
+                needs: Vec::new(),
+                external: false,
+                untrusted: false,
+                starts_match: false,
+            },
+            adapter: plugin.to_string(),
+            plugin: Some((plugin.to_string(), name.to_string())),
+            games: Vec::new(),
+            off: None,
+            version: FIRST_VERSION,
+            external: false,
+            triggers: true,
+        }
+    }
+
+    /// 两个插件不能登记同一种事：后来的返回错误（说清谁先登记的），先登记的留着、没被换掉（第 9d 期审查补的，以前老插件契约的
+    /// `event_catalog` 测试间接查过）。本体的事也一样不能被插件占。
+    #[test]
+    fn a_second_registration_of_the_same_kind_is_refused() {
+        let mut catalog = EventCatalog::generic();
+        let before = catalog.entries().len();
+        catalog
+            .add(plugin_entry("farm.ripe", "farm", "农田", "熟了"))
+            .unwrap();
+        let error = catalog
+            .add(plugin_entry("farm.ripe", "other", "别人", "抢的"))
+            .unwrap_err();
+        assert!(
+            error.contains("farm.ripe") && error.contains("农田插件") && error.contains("别人插件"),
+            "{error}"
+        );
+        assert_eq!(catalog.entries().len(), before + 1);
+        let kept = catalog.get("farm.ripe").unwrap();
+        assert_eq!(kept.plugin, Some(("farm".to_string(), "农田".to_string())));
+        assert_eq!(kept.spec.label, "熟了");
+        // 本体登记的（`game.*`）插件也占不了
+        let generic = catalog.entries()[0].clone();
+        let error = catalog
+            .add(plugin_entry(&generic.spec.kind, "farm", "农田", "冒充"))
+            .unwrap_err();
+        assert!(error.contains("本体"), "{error}");
+        assert_eq!(catalog.get(&generic.spec.kind), Some(&generic));
+        assert_eq!(catalog.entries().len(), before + 1);
     }
 }

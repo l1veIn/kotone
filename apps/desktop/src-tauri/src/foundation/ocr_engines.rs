@@ -118,15 +118,15 @@ pub fn recommended_local() -> &'static ModelPackage {
 pub fn local_status_with(
     active: &str,
     ready: impl Fn(&ModelPackage) -> bool,
-) -> kotone_plugin_api::LocalOcr {
+) -> kotone_plugin::bridge::LocalOcr {
     match pick_local(active, ready) {
-        Some(p) => kotone_plugin_api::LocalOcr::Ready {
+        Some(p) => kotone_plugin::bridge::LocalOcr::Ready {
             model: p.id.to_string(),
             name: p.display_name.to_string(),
         },
         None => {
             let p = recommended_local();
-            kotone_plugin_api::LocalOcr::Missing {
+            kotone_plugin::bridge::LocalOcr::Missing {
                 model: p.id.to_string(),
                 name: p.display_name.to_string(),
                 bytes: p.total_bytes(),
@@ -144,7 +144,7 @@ fn local_ready(root: &std::path::Path, package: &ModelPackage) -> bool {
 }
 
 /// 本地文字识别能不能用（插件的 `Host::local_ocr`）。
-pub fn local_status(app: &AppHandle) -> kotone_plugin_api::LocalOcr {
+pub fn local_status(app: &AppHandle) -> kotone_plugin::bridge::LocalOcr {
     let settings = settings_of(app);
     let root = kotone_stt::model::models_dir_from(&settings);
     local_status_with(&settings.ocr.active_model_id, |p| local_ready(&root, p))
@@ -291,7 +291,7 @@ mod tests {
         // 一个都没装：没有，状态里推荐下载 mobile（约 21 MB）
         assert!(pick_local(deepseek, installed(&[])).is_none());
         match local_status_with(deepseek, installed(&[])) {
-            kotone_plugin_api::LocalOcr::Missing { model, bytes, .. } => {
+            kotone_plugin::bridge::LocalOcr::Missing { model, bytes, .. } => {
                 assert_eq!(model, mobile);
                 assert_eq!(bytes, manifest::CH_MOBILE.total_bytes());
                 assert!(bytes > 20_000_000 && bytes < 23_000_000, "{bytes}");
@@ -299,7 +299,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match local_status_with(deepseek, installed(&[mobile])) {
-            kotone_plugin_api::LocalOcr::Ready { model, .. } => assert_eq!(model, mobile),
+            kotone_plugin::bridge::LocalOcr::Ready { model, .. } => assert_eq!(model, mobile),
             other => panic!("{other:?}"),
         }
         assert!(recommended_local().recommended);

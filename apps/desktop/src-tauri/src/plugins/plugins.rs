@@ -1,21 +1,139 @@
-//! 插件的宿主（ADR 038）：插件、开关、调插件工具时交给它的那一份（[`PluginScope`]），以及插件工具的三个出口——
-//! 她的工具清单（[`offers`]）、工具服务 / MCP（[`service_specs`]）、插件自己的页面（`plugins_cmd.rs`）。
+//! 插件的宿主（ADR 038）：插件表里的一项（[`PluginEntry`]）、开关、调插件工具时交给它的那一份（[`PluginScope`]），以及插件工具的
+//! 三个出口——她的工具清单（[`offers`]）、工具服务 / MCP（[`service_specs`]）、插件自己的页面（`plugins_cmd.rs`）。
 //!
-//! - 内置插件都走插件桥（`host::builtin`，包成旧 `Plugin`，[`builtins`]）；一期那张静态表 ADR 068 收尾（第 9c 期）删了；
+//! - 内置插件都走插件桥（`host::builtin`，[`builtins`]），第三方插件在 `host::third_party`；两种都是一项 [`PluginEntry`]，调工具照
+//!   [`PluginKind`] 分发（ADR 068 收尾第 9d 期以前两种都包成老插件契约的 `Plugin`）；
 //! - 开关在设置 `plugins.<id>`（`enabled`、`sources.<开关>`），没写按插件清单的默认；
-//! - 插件关着时：不出现在她的工具清单、工具服务里，调用被拒；后台循环由插件自己看 [`Host::enabled`] 停下；
+//! - 插件关着时：不出现在她的工具清单、工具服务里，调用被拒；
 //! - 工具只在插件里定义一次（名字、说明、参数、`visibility`、页面、要的数据开关）。
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::foundation::{attention, computer, model_catalog, ocr_engines};
 use crate::plugins::gate;
 
+use kotone_core::catalog::tool::{Offer, ToolResult, ToolSpec};
 use kotone_core::catalog::Caller;
 use kotone_plugin::manifest::Audience;
-use kotone_plugin_api::{BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// 外壳里交出去的异步任务（插件的工具调用、页面、素材、后台任务）。
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 插件表里的一项：内置插件（走插件桥，`host::builtin`）和第三方插件（`host::third_party`）都是它。字段就是外壳实际用到的：插件页、
+/// 开关、她的工具清单、工具服务、事件目录的“为什么不会发生”。ADR 068 收尾第 9d 期换掉老插件契约的 `Manifest` / `Plugin`。
+pub struct PluginEntry {
+    /// 插件 id（设置在 `plugins.<id>`）。
+    pub id: String,
+    /// 界面上的名字。
+    pub name: String,
+    /// 一句话：这个插件能做什么。
+    pub description: String,
+    /// 玩家没动过开关时开不开。
+    pub enabled_by_default: bool,
+    /// 关联的游戏（插件信息里“对应的游戏”、自动化页分组、开局 / 退出复位、`ask()` 按局计数）。
+    pub games: Vec<String>,
+    /// 数据开关（风险说明在上面，插件页“风险和许可”弹窗照它）。
+    pub sources: Vec<kotone_plugin::Source>,
+    /// 许可和出处。
+    pub notices: Vec<kotone_plugin::Notice>,
+    /// 参考（照着写的开源项目，ADR 049 D7）。
+    pub references: Vec<Reference>,
+    /// 内置的还是第三方的：工具从哪来、调用往哪去。
+    pub kind: PluginKind,
+}
+
+/// 一条参考（ADR 049 D7）：照着写的开源项目的名字和地址。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reference {
+    pub name: String,
+    pub url: String,
+}
+
+/// 插件是哪一种：调用照它分发（[`call_entry`]）。
+pub enum PluginKind {
+    /// 编进 Kotone、走插件桥的内置插件：工具照新清单合成一次（`host::builtin`），调用经插件桥的宿主（`builtin::call_on`）。
+    Builtin {
+        tools: Vec<ToolSpec>,
+        /// 工具 → 要哪些数据开关开着（`Builtin::needs`）：调之前查。
+        needs: &'static [(&'static str, &'static [&'static str])],
+    },
+    /// 玩家 `mcp.json` 里的第三方插件：工具照服务器现在给的（会变），调用经它的连接（`third_party::call`）。
+    ThirdParty(Arc<kotone_plugin::host::third_party::Server>),
+}
+
+impl PluginEntry {
+    /// 全部工具（给她的和只给页面的）。宿主按开关和 `needs` 决定哪些露出来。
+    pub fn tools(&self) -> Vec<ToolSpec> {
+        match &self.kind {
+            PluginKind::Builtin { tools, .. } => tools.clone(),
+            PluginKind::ThirdParty(server) => super::host::third_party::tools_of(&self.id, server),
+        }
+    }
+
+    pub fn source(&self, id: &str) -> Option<&kotone_plugin::Source> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    /// 插件开着没有（设置 `plugins.<id>.enabled`，没写按 [`Self::enabled_by_default`]）。
+    pub fn enabled_in(&self, settings: &kotone_core::settings::Settings) -> bool {
+        settings.plugin_enabled(&self.id, self.enabled_by_default)
+    }
+
+    /// 插件里的某个数据开关开着没有（插件关着也算关；没有这个开关算关）。
+    pub fn source_enabled_in(
+        &self,
+        settings: &kotone_core::settings::Settings,
+        source: &str,
+    ) -> bool {
+        self.enabled_in(settings)
+            && self.source(source).is_some_and(|s| {
+                settings.plugin_source_enabled(&self.id, source, s.enabled_by_default)
+            })
+    }
+
+    /// 插件页拿到的清单（`plugins_list` 每一项的 `manifest`）：和老插件契约的清单发给界面的一样，字段、顺序、写法逐字节不变
+    /// （camelCase；`adapter` / `toolPrefix` 一直是 null，`pages` / `events` 一直是空的——内置插件的事件 `list` 另外填上；
+    /// 没有参考时不带 `references`）。
+    pub fn manifest_view(&self) -> Value {
+        let mut out = json!({
+            "id": self.id,
+            "name": self.name,
+            "description": self.description,
+            "games": self.games,
+            "adapter": null,
+            "toolPrefix": null,
+            "enabledByDefault": self.enabled_by_default,
+            "sources": self.sources.iter().map(|s| json!({
+                "id": s.id,
+                "name": s.name,
+                "description": s.description,
+                "enabledByDefault": s.enabled_by_default,
+                "risk": s.risk,
+            })).collect::<Vec<_>>(),
+            "pages": [],
+            "events": [],
+            "notices": self.notices.iter().map(|n| json!({
+                "id": n.id,
+                "title": n.title,
+                "body": n.body,
+                "links": n.links,
+            })).collect::<Vec<_>>(),
+        });
+        if !self.references.is_empty() {
+            out["references"] = self
+                .references
+                .iter()
+                .map(|r| json!({"name": r.name, "url": r.url}))
+                .collect::<Vec<_>>()
+                .into();
+        }
+        out
+    }
+}
 
 /// 打开一个页面（`ui.open`）：`{uri, params, title, plugin?}`。插件的页面在右侧栏，设置页在设置窗口。
 pub const UI_OPEN_EVENT: &str = "kotone://ui-open";
@@ -38,21 +156,21 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
     "plugins",
 ];
 
-/// 内置插件：走插件桥的（`host::builtin`，ADR 069 起一个个迁过来，包成旧 `Plugin`）。她的工具清单、工具服务、插件页、开关这些路
-/// 都看它。一期的静态表（老插件表）第 4 步 8d-2b 空了，ADR 068 收尾（第 9c 期）连同按它办的那几条路一起删了。
-pub fn builtins() -> impl Iterator<Item = &'static Arc<dyn Plugin>> {
-    super::host::builtin::adapters().iter()
+/// 内置插件：走插件桥的（`host::builtin`，ADR 069 起一个个迁过来）。她的工具清单、工具服务、插件页、开关这些路都看它。一期的静态表
+/// （老插件表）第 4 步 8d-2b 空了，ADR 068 收尾（第 9c 期）连同按它办的那几条路一起删了。
+pub fn builtins() -> impl Iterator<Item = &'static Arc<PluginEntry>> {
+    super::host::builtin::entries().iter()
 }
 
 /// 这个工具是哪个内置插件的（不管开没开）。工具服务只认这些（第三方的不转给外部 Agent）。
-pub fn owner(tool: &str) -> Option<&'static Arc<dyn Plugin>> {
+pub fn owner(tool: &str) -> Option<&'static Arc<PluginEntry>> {
     builtins().find(|p| p.tools().iter().any(|t| t.name == tool))
 }
 
 /// 这个工具是哪个插件的：内置的和第三方的（MCP 方案第 2 期，`host/third_party.rs`）都看。
-fn any_owner(tool: &str) -> Option<Arc<dyn Plugin>> {
+fn any_owner(tool: &str) -> Option<Arc<PluginEntry>> {
     owner(tool).cloned().or_else(|| {
-        super::host::third_party::as_plugins()
+        super::host::third_party::entries()
             .into_iter()
             .find(|p| p.tools().iter().any(|t| t.name == tool))
     })
@@ -67,15 +185,28 @@ fn third_party_refusal(remote: bool, caller: &Caller) -> Option<&'static str> {
     (remote && matches!(caller, Caller::ExternalAgent { .. })).then_some(NOT_SHARED)
 }
 
-/// 交给这个插件的宿主：第三方插件拿更窄的那一份（`host::third_party::RemoteHost`）。**先看内置插件**：内置插件
-/// 永远拿 [`PluginScope`]（`mcp.json` 里写了同名的一项也一样，那一项不进插件表，见 `host::third_party`）。
-/// `scope` 是这一次调用的范围（[`gate::CallScope`]）。
-fn host_for(app: &AppHandle, plugin: &Arc<dyn Plugin>, scope: gate::CallScope) -> Arc<dyn Host> {
-    let id = &plugin.manifest().id;
-    if builtins().any(|p| Arc::ptr_eq(p, plugin)) || !super::host::third_party::is_remote(id) {
-        PluginScope::for_call(app, plugin, scope)
-    } else {
-        super::host::third_party::host(app, id)
+/// 调这个插件的一个工具，照 [`PluginKind`] 分发：内置插件经插件桥的宿主（`builtin::call`，带着这一次调用的那份
+/// [`PluginScope`]：要的数据开关、“玩家开的”照它）；第三方插件经它的连接（`third_party::call`）。**先看内置插件**：`mcp.json`
+/// 里写了同名的一项也不进插件表（见 `host::third_party`）。`scope` 是这一次调用的范围（[`gate::CallScope`]）。
+fn call_entry<'a>(
+    app: &AppHandle,
+    plugin: &'a PluginEntry,
+    scope: gate::CallScope,
+    tool: &'a str,
+    arguments: &'a Value,
+) -> BoxFuture<'a, Result<ToolResult, String>> {
+    match &plugin.kind {
+        PluginKind::Builtin { needs, .. } => {
+            let call = PluginScope::for_call(plugin, scope);
+            let settings = settings(app);
+            let needs = *needs;
+            Box::pin(async move {
+                super::host::builtin::call(plugin, needs, &settings, tool, arguments, &call).await
+            })
+        }
+        PluginKind::ThirdParty(server) => {
+            Box::pin(super::host::third_party::call(server, tool, arguments))
+        }
     }
 }
 
@@ -87,31 +218,31 @@ fn settings(app: &AppHandle) -> kotone_core::settings::Settings {
         .clone()
 }
 
-/// 插件开着没有（规则在契约里，事件目录也用它：`Manifest::enabled_in`）。
-pub fn enabled(settings: &kotone_core::settings::Settings, manifest: &Manifest) -> bool {
-    manifest.enabled_in(settings)
+/// 插件开着没有（[`PluginEntry::enabled_in`]，事件目录也用它）。
+pub fn enabled(settings: &kotone_core::settings::Settings, plugin: &PluginEntry) -> bool {
+    plugin.enabled_in(settings)
 }
 
-/// 插件里的某个数据开关开着没有（插件关着也算关；`Manifest::source_enabled_in`）。
+/// 插件里的某个数据开关开着没有（插件关着也算关；[`PluginEntry::source_enabled_in`]）。
 pub fn source_enabled(
     settings: &kotone_core::settings::Settings,
-    manifest: &Manifest,
+    plugin: &PluginEntry,
     source: &str,
 ) -> bool {
-    manifest.source_enabled_in(settings, source)
+    plugin.source_enabled_in(settings, source)
 }
 
 /// 插件开着、工具要的数据开关都开着。
 fn tool_available(
     settings: &kotone_core::settings::Settings,
-    manifest: &Manifest,
+    plugin: &PluginEntry,
     tool: &ToolSpec,
 ) -> bool {
-    enabled(settings, manifest)
+    enabled(settings, plugin)
         && tool
             .needs
             .iter()
-            .all(|s| source_enabled(settings, manifest, s))
+            .all(|s| source_enabled(settings, plugin, s))
 }
 
 /// 在这个线程上临时用“低于正常”的优先级，离开作用域时改回来。
@@ -150,40 +281,36 @@ impl Drop for BelowNormalThread {
     }
 }
 
-/// 宿主交给包成旧 `Plugin` 的插件（走插件桥的内置插件，[`builtins`]）的那一份：开关、设置、后台任务，和标“玩家开的”（放不放行
-/// 问 [`gate::HostGate`]）。调插件工具时一次一份（[`PluginScope::for_call`]，带着这一次调用的范围），设置变了时是没有范围的那份
-/// （[`PluginScope::background`]）。
+/// 插件在**这一次**调用里标、去“玩家开的”（ADR 062 第 2 期）：外壳调内置插件的工具时交给 `builtin::call_on` 的那一份。默认标不上
+/// （没有调用范围的、测试里的替身）。
+pub trait PlayerMarks: Send + Sync {
+    /// 给自己正在做的一件长时间的事（`key`，例如 `playing`）标“玩家开的”：玩家按“停下”时不停它（ADR 062）。只在两种时机里认：
+    /// 玩家刚在这个插件的页面上点了的那一次页面调用，和她处理玩家亲口的话的那一轮里调插件工具的那一次；别的一律拒绝。
+    fn mark_player_started(&self, key: &str) -> Result<(), String> {
+        let _ = key;
+        Err("这里不能标“玩家开的”".to_string())
+    }
+    /// 这件事停了：去掉“玩家开的”标记。什么时候都能调。
+    fn clear_player_started(&self, key: &str) {
+        let _ = key;
+    }
+}
+
+/// 调内置插件（走插件桥的，[`builtins`]）的工具那一次交给它的那一份：标“玩家开的”（放不放行问 [`gate::HostGate`]，带着这一次调用
+/// 的范围）。
 ///
-/// ADR 068 收尾（第 9c 期）以前这里是一个什么都给的老宿主（说一句、合成、发到游戏、截图识别、凭据、网页窗口、下载、游戏事件……）：
-/// 老插件表空了以后只剩包成旧 `Plugin` 的插件拿它，它们只用到上面这几样（别的都走插件桥的宿主服务，`plugins::host`），跟着
-/// 删了。调用方（以前记在这里给“发到游戏”认谁在发）也不用再记。
+/// ADR 068 收尾（第 9c 期）以前这里是一个什么都给的老宿主（说一句、合成、发到游戏、截图识别、凭据、网页窗口、下载、游戏事件……）；
+/// 第 9d 期删老插件契约时开关、设置、后台任务也拿掉了（开关由 `builtin::call` 照设置查，设置变了外壳直接对开关），只剩标“玩家开的”。
 pub struct PluginScope {
-    app: AppHandle,
-    manifest: Manifest,
     gate: gate::HostGate,
 }
 
 impl PluginScope {
-    /// 插件自己的后台那一份（设置变了）：没有调用范围，标不上“玩家开的”。
-    pub fn background(app: &AppHandle, plugin: &Arc<dyn Plugin>) -> Arc<dyn Host> {
-        Arc::new(Self {
-            app: app.clone(),
-            manifest: plugin.manifest().clone(),
-            gate: gate::HostGate::background(&plugin.manifest().id),
-        })
-    }
-
     /// 调插件工具那一次的那一份。
-    fn for_call(
-        app: &AppHandle,
-        plugin: &Arc<dyn Plugin>,
-        scope: gate::CallScope,
-    ) -> Arc<dyn Host> {
-        Arc::new(Self {
-            app: app.clone(),
-            manifest: plugin.manifest().clone(),
-            gate: gate::HostGate::for_call(&plugin.manifest().id, scope),
-        })
+    fn for_call(plugin: &PluginEntry, scope: gate::CallScope) -> Self {
+        Self {
+            gate: gate::HostGate::for_call(&plugin.id, scope),
+        }
     }
 }
 
@@ -206,31 +333,7 @@ pub(crate) fn game_event_of(
         .with_data(data)
 }
 
-impl Host for PluginScope {
-    fn plugin(&self) -> &str {
-        &self.manifest.id
-    }
-
-    fn enabled(&self) -> bool {
-        enabled(&settings(&self.app), &self.manifest)
-    }
-
-    fn source_enabled(&self, source: &str) -> bool {
-        source_enabled(&settings(&self.app), &self.manifest, source)
-    }
-
-    fn settings(&self) -> Value {
-        settings(&self.app)
-            .plugins
-            .get(&self.manifest.id)
-            .map(|p| Value::Object(p.settings.clone()))
-            .unwrap_or_else(|| json!({}))
-    }
-
-    fn spawn(&self, task: BoxFuture<'static, ()>) {
-        tauri::async_runtime::spawn(task);
-    }
-
+impl PlayerMarks for PluginScope {
     fn mark_player_started(&self, key: &str) -> Result<(), String> {
         self.gate.mark_player_started(
             gate::player_started(),
@@ -258,9 +361,9 @@ pub(crate) fn download_local_ocr_task(
     let plugin = plugin.to_string();
     Box::pin(async move {
         let model = match ocr_engines::local_status(&app) {
-            kotone_plugin_api::LocalOcr::Ready { .. } => return Ok(()),
-            kotone_plugin_api::LocalOcr::Missing { model, .. } => model,
-            kotone_plugin_api::LocalOcr::Failed { reason } => return Err(reason),
+            kotone_plugin::bridge::LocalOcr::Ready { .. } => return Ok(()),
+            kotone_plugin::bridge::LocalOcr::Missing { model, .. } => model,
+            kotone_plugin::bridge::LocalOcr::Failed { reason } => return Err(reason),
         };
         kotone_core::log::log(&format!(
             "插件 {plugin} 要下载本地文字识别模型 {model}（玩家点了下载）"
@@ -284,7 +387,7 @@ pub(crate) fn screen_text_task(
     process: &str,
     region: [f64; 4],
     local_only: bool,
-) -> BoxFuture<'static, Result<Vec<kotone_plugin_api::ScreenText>, String>> {
+) -> BoxFuture<'static, Result<Vec<kotone_plugin::bridge::ScreenText>, String>> {
     let app = app.clone();
     let process = process.to_string();
     let by = Caller::plugin(plugin);
@@ -405,8 +508,9 @@ pub(crate) fn close_web_window(app: &AppHandle, id: &str) {
 
 /// 设置保存了（运行时状态推送点，设置保存的最后一步也经过这里）：告诉每个插件，跟着设置启停的东西自己对一下。
 pub fn settings_changed(app: &AppHandle) {
+    let current = settings(app);
     for plugin in builtins() {
-        plugin.settings_changed(PluginScope::background(app, plugin));
+        super::host::builtin::settings_changed(plugin, &current);
     }
     super::host::third_party::settings_changed(app);
 }
@@ -467,7 +571,7 @@ fn offers_to(settings: &kotone_core::settings::Settings, audience: Audience) -> 
     // 第三方插件：工具多了只给后台（`host::third_party::offers`）
     offers.extend(super::host::third_party::offers(
         settings,
-        &super::host::third_party::as_plugins(),
+        &super::host::third_party::entries(),
         audience,
     ));
     offers
@@ -477,14 +581,14 @@ fn offers_to(settings: &kotone_core::settings::Settings, audience: Audience) -> 
 /// （[`super::host::builtin::Audiences`]）。
 fn offers_among<'a>(
     settings: &kotone_core::settings::Settings,
-    plugins: impl Iterator<Item = &'a Arc<dyn Plugin>>,
+    plugins: impl Iterator<Item = &'a Arc<PluginEntry>>,
     audiences: &super::host::builtin::Audiences,
     audience: Audience,
 ) -> Vec<Offer> {
     plugins
-        .filter(|p| enabled(settings, p.manifest()))
+        .filter(|p| enabled(settings, p))
         .map(|p| {
-            let m = p.manifest();
+            let m: &PluginEntry = p;
             Offer {
                 plugin: m.id.clone(),
                 name: m.name.clone(),
@@ -516,12 +620,12 @@ pub fn service_specs(settings: &kotone_core::settings::Settings) -> Vec<Value> {
 /// （[`super::host::builtin::without_cards_for_outside`]）。
 fn specs_among<'a>(
     settings: &kotone_core::settings::Settings,
-    plugins: impl Iterator<Item = &'a Arc<dyn Plugin>>,
+    plugins: impl Iterator<Item = &'a Arc<PluginEntry>>,
     audiences: &super::host::builtin::Audiences,
 ) -> Vec<Value> {
     plugins
         .flat_map(|p| {
-            let m = p.manifest();
+            let m: &PluginEntry = p;
             p.tools()
                 .into_iter()
                 .filter(|t| {
@@ -581,7 +685,7 @@ pub async fn call_in_turn(
     players_words: bool,
 ) -> Result<ToolResult, String> {
     let (plugin, spec) = tool_of(tool)?;
-    let manifest = plugin.manifest();
+    let manifest: &PluginEntry = &plugin;
     if let Some(refusal) =
         third_party_refusal(super::host::third_party::is_remote(&manifest.id), &caller)
     {
@@ -616,7 +720,7 @@ pub async fn call_in_turn(
 }
 
 /// 工具名 → 哪个插件的、这个工具的说明。
-fn tool_of(tool: &str) -> Result<(Arc<dyn Plugin>, ToolSpec), String> {
+fn tool_of(tool: &str) -> Result<(Arc<PluginEntry>, ToolSpec), String> {
     let plugin = any_owner(tool).ok_or_else(|| format!("没有叫 {tool} 的插件工具"))?;
     let spec = plugin
         .tools()
@@ -648,9 +752,9 @@ pub async fn call_from_page(
 }
 
 /// [`call_from_page`] 调之前的那一半（不用 `AppHandle`）：哪个插件的工具、页面调它算谁（[`page_caller`]），不让调的给错误。
-fn page_call(page_plugin: &str, tool: &str) -> Result<(Arc<dyn Plugin>, Caller), String> {
+fn page_call(page_plugin: &str, tool: &str) -> Result<(Arc<PluginEntry>, Caller), String> {
     let (plugin, spec) = tool_of(tool)?;
-    let caller = page_caller(page_plugin, &plugin.manifest().id, &spec)?;
+    let caller = page_caller(page_plugin, &plugin.id, &spec)?;
     Ok((plugin, caller))
 }
 
@@ -673,25 +777,25 @@ fn page_caller(page_plugin: &str, owner: &str, spec: &ToolSpec) -> Result<Caller
 /// 检查过调用方以后真的调：插件关着只回一句“关着”；入口回调能被“停下”取消。`page`：这个插件自己的页面调的（[`call_from_page`]）。
 async fn run_call(
     app: &AppHandle,
-    plugin: &Arc<dyn Plugin>,
+    plugin: &PluginEntry,
     tool: &str,
     arguments: &Value,
     caller: Caller,
     players_words: bool,
     page: bool,
 ) -> Result<ToolResult, String> {
-    let manifest = plugin.manifest();
+    let manifest = plugin;
     if !enabled(&settings(app), manifest) {
         return Ok(ToolResult::content(json!({
             "status": "disabled",
             "text": format!("「{}」插件关着（在左侧栏的「插件」里可以打开）", manifest.name),
         })));
     }
-    // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的 Host 就拿不到这一次的放行了
+    // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的那一份就拿不到这一次的放行了
     let (scope, _end) = gate::CallScope::open(&manifest.id, &caller);
     let scope = scope.players_turn(&caller, players_words).page_call(page);
     let entry = gate::entry_of(&manifest.id, tool).is_some();
-    let call = plugin.call(host_for(app, plugin, scope), tool, arguments);
+    let call = call_entry(app, plugin, scope, tool, arguments);
     if entry {
         // 入口回调（方法登记里登记过的入口方法）：“停下”能取消它（ADR 062 第 5 件）
         gate::entry_calls().run(call).await
@@ -751,7 +855,7 @@ pub fn hotkey_page(
         .map(|(plugin, _)| plugin)
         .or_else(|| super::host::builtin::settings_page_of(uri))
     {
-        if bridged_adapter(&plugin).is_some_and(|p| !enabled(settings, p.manifest())) {
+        if bridged_adapter(&plugin).is_some_and(|p| !enabled(settings, p)) {
             return Err(None);
         }
     }
@@ -760,19 +864,17 @@ pub fn hotkey_page(
             .into_iter()
             .find(|p| p.server().owns_uri(uri));
         return match owner {
-            Some(p) if settings.plugin_enabled(&p.manifest().id, true) => {
-                Ok(HotkeyPage::ThirdParty {
-                    plugin: p.manifest().id.clone(),
-                })
-            }
+            Some(p) if settings.plugin_enabled(&p.id, true) => Ok(HotkeyPage::ThirdParty {
+                plugin: p.id.clone(),
+            }),
             Some(_) => Err(None),
             None => Err(Some(format!("没有这个页面：{uri}（第三方插件删掉了？）"))),
         };
     }
     // 内置插件（还在外壳里的页面：老插件表的）
     if builtins()
-        .find(|p| p.manifest().owns_uri(uri))
-        .is_some_and(|p| !enabled(settings, p.manifest()))
+        .find(|p| owns_kotone_uri(&p.id, uri))
+        .is_some_and(|p| !enabled(settings, p))
     {
         return Err(None);
     }
@@ -800,11 +902,23 @@ fn card_refusal(uri: &str) -> Option<String> {
     })
 }
 
-/// 走插件桥的内置插件在老插件表里的样子（开关照它算）。
-fn bridged_adapter(plugin: &str) -> Option<&'static Arc<dyn Plugin>> {
-    super::host::builtin::adapters()
-        .iter()
-        .find(|p| p.manifest().id == plugin)
+/// 走插件桥的内置插件在插件表里的那一项（开关照它算）。
+fn bridged_adapter(plugin: &str) -> Option<&'static Arc<PluginEntry>> {
+    builtins().find(|p| p.id == plugin)
+}
+
+/// `ui://kotone/<插件 id>/<页面>`（页面是小写字母、数字、`-`）是不是这个插件的（老插件契约的 `Manifest::owns_uri`，第 9d 期
+/// 搬来）。
+fn owns_kotone_uri(id: &str, uri: &str) -> bool {
+    uri.strip_prefix("ui://kotone/")
+        .and_then(|rest| rest.strip_prefix(id))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|page| {
+            !page.is_empty()
+                && page
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
 }
 
 /// 页面地址 → (标题, 插件 id)。设置页的插件 id 是 None。
@@ -831,11 +945,10 @@ fn resolve_page(
         super::host::builtin::settings_page_of(uri).map(|plugin| (plugin, "设置".to_string()))
     });
     if let Some((plugin, title)) = bridged {
-        if let Some(adapter) = bridged_adapter(&plugin).filter(|p| !enabled(settings, p.manifest()))
-        {
+        if let Some(adapter) = bridged_adapter(&plugin).filter(|p| !enabled(settings, p)) {
             return Err(format!(
                 "「{}」插件关着（在左侧栏的「插件」里可以打开）",
-                adapter.manifest().name
+                adapter.name
             ));
         }
         return Ok((title, Some(plugin)));
@@ -849,32 +962,17 @@ fn resolve_page(
         return Err(match owner {
             Some(p) => format!(
                 "第三方插件的页面现在只能在插件页里打开：请玩家在左侧栏的「插件」里点「{}」",
-                p.manifest().id
+                p.id
             ),
             None => format!("没有这个页面：{uri}"),
         });
     }
-    // 内置插件还在外壳里的页面（老插件表的）
+    // `ui://kotone/<内置插件>/<页面>`：页面都在插件桥的清单里（上面认过了）；外壳里的页面（老插件表的）ADR 068 收尾跟着老表
+    // 没了（第 9d 期删老清单时一直是空的，这里照旧说没有这个页面）
     let plugin = builtins()
-        .find(|p| p.manifest().owns_uri(uri))
+        .find(|p| owns_kotone_uri(&p.id, uri))
         .ok_or_else(|| format!("没有这个页面：{uri}"))?;
-    let m = plugin.manifest();
-    let page = m
-        .pages
-        .iter()
-        .find(|p| p.uri == uri)
-        .ok_or_else(|| format!("「{}」插件没有页面 {uri}", m.name))?;
-    if !enabled(settings, m) {
-        return Err(format!(
-            "「{}」插件关着（在左侧栏的「插件」里可以打开）",
-            m.name
-        ));
-    }
-    if let Some(off) = page.needs.iter().find(|s| !source_enabled(settings, m, s)) {
-        let name = m.source(off).map(|s| s.name.as_str()).unwrap_or(off);
-        return Err(format!("「{}」插件的“{name}”关着，这个页面用不了", m.name));
-    }
-    Ok((page.title.clone(), Some(m.id.clone())))
+    Err(format!("「{}」插件没有页面 {uri}", plugin.name))
 }
 
 /// 界面用的插件清单：清单、开关、工具（名字、给谁、页面）。内置的在前，第三方的在后（多一个 `remote`：
@@ -898,21 +996,21 @@ pub fn list(app: &AppHandle) -> Value {
     let settings = settings(app);
     let version = app.package_info().version.to_string();
     let remote = super::host::third_party::plugins();
-    let all: Vec<Arc<dyn Plugin>> = builtins()
+    let all: Vec<Arc<PluginEntry>> = builtins()
         .cloned()
-        .chain(remote.iter().map(|p| p.clone() as Arc<dyn Plugin>))
+        .chain(remote.iter().map(|p| p.entry()))
         .collect();
     Value::Array(
         all.iter()
             .map(|p| {
-                let m = p.manifest();
+                let m: &PluginEntry = p;
                 let sources: Map<String, Value> = m
                     .sources
                     .iter()
                     .map(|s| (s.id.clone(), json!(source_enabled(&settings, m, &s.id))))
                     .collect();
                 let mut item = json!({
-                    "manifest": m,
+                    "manifest": m.manifest_view(),
                     "enabled": enabled(&settings, m),
                     "sources": sources,
                     "tools": p.tools().iter().map(|t| json!({
@@ -922,7 +1020,7 @@ pub fn list(app: &AppHandle) -> Value {
                         "available": tool_available(&settings, m, t),
                     })).collect::<Vec<_>>(),
                 });
-                if let Some(r) = remote.iter().find(|r| r.manifest().id == m.id) {
+                if let Some(r) = remote.iter().find(|r| r.id == m.id) {
                     item["remote"] = super::host::third_party::describe(r);
                 } else {
                     item["about"] = builtin_about(&m.id, &version);
@@ -1161,25 +1259,163 @@ mod tests {
         // “参考”只写 THIRD_PARTY_NOTICES.md 里确实列着的项目（8d-2b 起老表空了：走插件桥的内置插件也查，英雄联盟的参考照
         // `Builtin::references` 合成进老清单）
         let notices = std::fs::read_to_string(root.join("THIRD_PARTY_NOTICES.md")).unwrap();
-        let lol = builtins().find(|p| p.manifest().id == "lol").unwrap();
+        let lol = builtins().find(|p| p.id == "lol").unwrap();
         assert!(
-            !lol.manifest().references.is_empty(),
+            !lol.references.is_empty(),
             "英雄联盟的参考搬上插件桥以后还在"
         );
         for plugin in builtins() {
-            let id = &plugin.manifest().id;
+            let id = &plugin.id;
             assert!(
                 root.join("plugins").join(id).join("plugin.toml").is_file(),
                 "plugins/{id} 不在仓库里"
             );
-            for reference in &plugin.manifest().references {
+            for reference in &plugin.references {
                 assert!(
                     notices.contains(&reference.url),
                     "{id} 的参考 {} 不在 THIRD_PARTY_NOTICES.md 里",
                     reference.url
                 );
+                // 第 9d 期审查补的（以前老清单的 `references_are_optional_and_checked` 查过）：名字不空，链接是完整的 https://
+                assert!(!reference.name.trim().is_empty(), "{id} 的参考没有名字");
+                assert!(
+                    reference.url.strip_prefix("https://").is_some_and(|rest| {
+                        !rest.is_empty() && !rest.chars().any(char::is_whitespace)
+                    }),
+                    "{id} 的参考链接要是完整的 https:// 地址：{}",
+                    reference.url
+                );
             }
         }
+    }
+
+    /// 插件页拿到的清单（`plugins_list` 每项的 `manifest`，[`PluginEntry::manifest_view`]）和老插件契约的清单发给界面的逐字节
+    /// 一样（第 9d 期审查补的：以前的断言随老清单一起删了）。期望值照老清单的 serde 写（这里的 `Old*`：camelCase，字段顺序照老的
+    /// 结构体，`references` 空的不带，`sources` 的说明 / 风险空的也写空串，`notices` 的链接空的也写 `[]`）。
+    #[test]
+    fn the_manifest_the_plugin_page_gets_is_unchanged() {
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OldSource<'a> {
+            id: &'a str,
+            name: &'a str,
+            description: &'a str,
+            enabled_by_default: bool,
+            risk: &'a str,
+        }
+        #[derive(serde::Serialize)]
+        struct OldNotice<'a> {
+            id: &'a str,
+            title: &'a str,
+            body: &'a str,
+            links: &'a [String],
+        }
+        #[derive(serde::Serialize)]
+        struct OldReference<'a> {
+            name: &'a str,
+            url: &'a str,
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct OldManifest<'a> {
+            id: &'a str,
+            name: &'a str,
+            description: &'a str,
+            games: &'a [&'a str],
+            adapter: Option<&'a str>,
+            tool_prefix: Option<&'a str>,
+            enabled_by_default: bool,
+            sources: Vec<OldSource<'a>>,
+            pages: Vec<Value>,
+            events: Vec<Value>,
+            notices: Vec<OldNotice<'a>>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            references: Vec<OldReference<'a>>,
+        }
+
+        // 英雄联盟：有参考、有许可说明、有带风险说明的数据开关
+        let bridge = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
+        assert!(bridge.sources.iter().any(|s| !s.risk.is_empty()) && !bridge.notices.is_empty());
+        let old = OldManifest {
+            id: "lol",
+            name: "英雄联盟",
+            description: &bridge.description,
+            games: &["lol"],
+            adapter: None,
+            tool_prefix: None,
+            enabled_by_default: true,
+            sources: bridge
+                .sources
+                .iter()
+                .map(|s| OldSource {
+                    id: &s.id,
+                    name: &s.name,
+                    description: &s.description,
+                    enabled_by_default: s.enabled_by_default,
+                    risk: &s.risk,
+                })
+                .collect(),
+            pages: Vec::new(),
+            events: Vec::new(),
+            notices: bridge
+                .notices
+                .iter()
+                .map(|n| OldNotice {
+                    id: &n.id,
+                    title: &n.title,
+                    body: &n.body,
+                    links: &n.links,
+                })
+                .collect(),
+            references: vec![
+                OldReference {
+                    name: "LeagueAkari",
+                    url: "https://github.com/LeagueAkari/LeagueAkari",
+                },
+                OldReference {
+                    name: "aramhex",
+                    url: "https://github.com/czgreat/aramhex",
+                },
+            ],
+        };
+        let lol = builtins().find(|p| p.id == "lol").unwrap();
+        assert_eq!(
+            serde_json::to_string(&lol.manifest_view()).unwrap(),
+            serde_json::to_string(&old).unwrap()
+        );
+
+        // 一个第三方坏配置：没有参考（不带 `references`）；数据开关的说明和风险是空串、许可说明没有链接时照样写出来
+        // （`kotone_plugin::Source` / `Notice` 自己序列化时会省掉空的，插件页要的是老样子）
+        let server = kotone_plugin::host::third_party::Server::attach(
+            super::super::host::third_party::test_host(),
+            "zz-view-9d",
+            Err("要写 command".into()),
+            Arc::new(|_: &str| None),
+        );
+        let mut broken = super::super::host::third_party::entry("zz-view-9d", &server);
+        broken.sources.push(kotone_plugin::Source {
+            id: "save".into(),
+            name: "读存档".into(),
+            description: String::new(),
+            enabled_by_default: false,
+            risk: String::new(),
+        });
+        broken.notices.push(kotone_plugin::Notice {
+            id: "data".into(),
+            title: "数据来源".into(),
+            body: "照公开的资料".into(),
+            links: Vec::new(),
+        });
+        assert_eq!(
+            serde_json::to_string(&broken.manifest_view()).unwrap(),
+            r#"{"id":"zz-view-9d","name":"zz-view-9d","description":"第三方插件（配置不对：要写 command）","games":[],"adapter":null,"toolPrefix":null,"enabledByDefault":true,"sources":[{"id":"save","name":"读存档","description":"","enabledByDefault":false,"risk":""}],"pages":[],"events":[],"notices":[{"id":"data","title":"数据来源","body":"照公开的资料","links":[]}]}"#
+        );
+        // 插件的说明是空串时也照样写 `"description":""`（老清单的 `description` 没有省略空的）
+        broken.description = String::new();
+        assert_eq!(
+            serde_json::to_string(&broken.manifest_view()).unwrap(),
+            r#"{"id":"zz-view-9d","name":"zz-view-9d","description":"","games":[],"adapter":null,"toolPrefix":null,"enabledByDefault":true,"sources":[{"id":"save","name":"读存档","description":"","enabledByDefault":false,"risk":""}],"pages":[],"events":[],"notices":[{"id":"data","title":"数据来源","body":"照公开的资料","links":[]}]}"#
+        );
     }
 
     /// 英雄联盟的一键喊话只给她（和热键、外部 Agent），页面调不到（8d-2b 起走插件桥：照 0.2 清单的 `visible_to` 合成）。第 9c 期
@@ -1189,7 +1425,7 @@ mod tests {
     #[test]
     fn the_lol_shout_is_for_her_not_the_page() {
         let shout = builtins()
-            .find(|p| p.manifest().id == "lol")
+            .find(|p| p.id == "lol")
             .and_then(|p| p.tools().into_iter().find(|t| t.name == "lol.shout"))
             .expect("lol.shout");
         assert!(shout.for_model() && !shout.for_app());
@@ -1204,18 +1440,15 @@ mod tests {
             Some(false)
         );
         let gv = builtins()
-            .find(|p| p.manifest().id == "game-voice")
+            .find(|p| p.id == "game-voice")
             .expect("游戏语音插件（走插件桥的内置插件）");
-        assert!(!gv.manifest().enabled_by_default);
+        assert!(!gv.enabled_by_default);
         let names: Vec<String> = gv.tools().into_iter().map(|t| t.name).collect();
         assert!(
             names.iter().all(|n| n.starts_with("game-voice.")),
             "{names:?}"
         );
-        assert_eq!(
-            owner("game-voice.status").unwrap().manifest().id,
-            "game-voice"
-        );
+        assert_eq!(owner("game-voice.status").unwrap().id, "game-voice");
         assert!(owner("voice_chat.say").is_none());
     }
 
@@ -1278,7 +1511,7 @@ mod tests {
             .expect("设置说明里要有 plugins.*")
             .description;
         for p in builtins() {
-            let m = p.manifest();
+            let m: &PluginEntry = p;
             let written = guide.contains(&format!("{}（{}", m.id, m.name));
             if NOT_IN_HER_SETTINGS_GUIDE_YET.contains(&m.id.as_str()) {
                 assert!(
@@ -1299,7 +1532,7 @@ mod tests {
         let mut ids = std::collections::HashSet::new();
         let mut tools = std::collections::HashSet::new();
         for p in builtins() {
-            let m = p.manifest();
+            let m: &PluginEntry = p;
             assert!(ids.insert(m.id.clone()), "插件 {} 重名", m.id);
             for t in p.tools() {
                 assert!(tools.insert(t.name.clone()), "工具 {} 重名", t.name);
@@ -1312,15 +1545,9 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            owner("lol.scout").map(|p| p.manifest().id.as_str()),
-            Some("lol")
-        );
+        assert_eq!(owner("lol.scout").map(|p| p.id.as_str()), Some("lol"));
         // 放歌搬进了插件（ADR 038 第 4 步）；第 4 步 4a 搬上插件桥，她的工具改叫 music.player（旧名 music 不再有主）
-        assert_eq!(
-            owner("music.player").map(|p| p.manifest().id.as_str()),
-            Some("music")
-        );
+        assert_eq!(owner("music.player").map(|p| p.id.as_str()), Some("music"));
         assert!(owner("music").is_none());
         assert!(owner("browser.open").is_none());
     }
@@ -1343,10 +1570,7 @@ mod tests {
             "工具服务里没有第三方的工具"
         );
         assert!(owner(&tool).is_none(), "工具服务只认内置插件的工具");
-        assert_eq!(
-            any_owner(&tool).map(|p| p.manifest().id.clone()).as_deref(),
-            Some(id)
-        );
+        assert_eq!(any_owner(&tool).map(|p| p.id.clone()).as_deref(), Some(id));
         let offer = offers_for(&s)
             .into_iter()
             .find(|o| o.plugin == id)
@@ -1379,7 +1603,7 @@ mod tests {
     /// 列表里，她、外部 Agent 调也被拒；只给她的、只给外部 Agent 的反过来；只给页面的谁的清单里都没有。拿一个假的内置插件。
     #[test]
     fn bridge_builtins_split_tools_by_visible_to() {
-        use super::super::host::builtin::{Audiences, BridgePlugin, Builtin};
+        use super::super::host::builtin::{entry_of, Audiences, Builtin};
         const FAKE: &str = r#"
 manifest_version = 2
 kotone = ">=0.2"
@@ -1434,7 +1658,7 @@ visible_to = ["page"]
             references: &[],
         }];
         let audiences = Audiences::of(&builtins);
-        let plugin: Arc<dyn Plugin> = Arc::new(BridgePlugin::new(&builtins[0]));
+        let plugin = Arc::new(entry_of(&builtins[0]));
         let plugins = [plugin];
         let settings = kotone_core::settings::Settings::default();
         let offered = |audience: Audience| -> Vec<String> {
@@ -1519,7 +1743,7 @@ visible_to = ["page"]
         // 和 call_from_page 同一段（它调之前的那一半）；也核对交出去的是工具真正所属的插件
         let check = |page: &str, tool: &str| -> Result<Caller, String> {
             page_call(page, tool).map(|(plugin, caller)| {
-                assert!(tool.starts_with(&format!("{}.", plugin.manifest().id)));
+                assert!(tool.starts_with(&format!("{}.", plugin.id)));
                 caller
             })
         };
@@ -1544,7 +1768,7 @@ visible_to = ["page"]
         // 内置插件的页面：第 4 步 8d-2b 英雄联盟搬上插件桥（老表空了，ADR 068 收尾删了），它的页面调工具和别的走插件桥的
         // 一样记为玩家（ADR 066，“迁的时候一起换”，[`page_caller`]）；别的插件的页面、不给页面的照样拒
         let lol_page_tool = builtins()
-            .find(|p| p.manifest().id == "lol")
+            .find(|p| p.id == "lol")
             .unwrap()
             .tools()
             .into_iter()
@@ -1557,7 +1781,7 @@ visible_to = ["page"]
                 p.tools()
                     .into_iter()
                     .find(|t| !t.for_app())
-                    .map(|t| (p.manifest().id.clone(), t.name))
+                    .map(|t| (p.id.clone(), t.name))
             })
             .expect("内置插件里有不给页面的工具");
         let refused = check(&model_only.0, &model_only.1).unwrap_err();
@@ -1573,7 +1797,7 @@ visible_to = ["page"]
     fn the_game_library_page_counts_as_the_player() {
         let check = |page: &str, tool: &str| -> Result<Caller, String> {
             page_call(page, tool).map(|(plugin, caller)| {
-                assert_eq!(plugin.manifest().id, "game-library");
+                assert_eq!(plugin.id, "game-library");
                 caller
             })
         };
@@ -1600,7 +1824,7 @@ visible_to = ["page"]
         let other = check("lol", "game-library.save").unwrap_err();
         assert!(other.contains("lol 的页面不能调"), "{other}");
         let lol_page_tool = builtins()
-            .find(|p| p.manifest().id == "lol")
+            .find(|p| p.id == "lol")
             .unwrap()
             .tools()
             .into_iter()
@@ -1819,20 +2043,13 @@ visible_to = ["page"]
         let mut out = String::new();
         let mut all_on = kotone_core::settings::Settings::default();
         for p in builtins() {
-            all_on
-                .plugins
-                .entry(p.manifest().id.clone())
-                .or_default()
-                .enabled = Some(true);
+            all_on.plugins.entry(p.id.clone()).or_default().enabled = Some(true);
         }
         for settings in [kotone_core::settings::Settings::default(), all_on] {
             let mut offers = offers_for(&settings);
             offers.extend(super::super::host::third_party::offers(
                 &settings,
-                &[
-                    super::super::host::third_party::test_plugin("zz-prompt-9c", 2)
-                        as Arc<dyn Plugin>,
-                ],
+                &[super::super::host::third_party::test_plugin("zz-prompt-9c", 2).entry()],
                 Audience::Companion,
             ));
             let catalog = kotone_agent::catalog::Catalog::build(
@@ -1870,8 +2087,8 @@ visible_to = ["page"]
     /// 第 4 步 8d-2b 起英雄联盟走插件桥：拿它在老表里的样子（[`builtins`]，照 0.2 清单合成），开关的规矩不变。
     #[test]
     fn switches_follow_settings_and_manifest_defaults() {
-        let lol_plugin = builtins().find(|p| p.manifest().id == "lol").unwrap();
-        let lol = lol_plugin.manifest();
+        let lol_plugin = builtins().find(|p| p.id == "lol").unwrap();
+        let lol: &crate::plugins::plugins::PluginEntry = lol_plugin;
         let mut s = kotone_core::settings::Settings::default();
         assert!(enabled(&s, lol) && source_enabled(&s, lol, "client"));
         let scout = lol_plugin

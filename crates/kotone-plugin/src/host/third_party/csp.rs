@@ -1,6 +1,6 @@
 //! MCP App 页面声明的 CSP（`_meta.ui.csp`）里哪些地址 Kotone 会丢掉（ADR 065 第 5 期审查：`plugin validate --run` 恢复这项检查）。
-//! 规矩和外壳给第三方页面用的同一套（`kotone_plugin_api::resource::public_csp_source`；插件桥不依赖那个 crate，这里照抄一份，
-//! 两边的测试锁住一样）：写法不对的、本机和局域网的地址丢掉。
+//! 外壳给页面拼 CSP、读第三方页面的声明也用这一份（ADR 068 收尾第 9d 期删了老插件契约里抄的那一份，只剩这里）：写法不对的、
+//! 本机和局域网的地址丢掉。
 
 use serde_json::Value;
 
@@ -137,6 +137,83 @@ pub fn dropped_csp(meta: Option<&Value>) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// ADR 068 收尾第 9d 期从老插件契约的 `resource` 模块搬来（外壳给页面拼 CSP、读第三方页面的声明以前用
+    /// 那一份，现在用这一份）：写法检查，断言一条没改。
+    #[test]
+    fn csp_sources_are_normalized_or_dropped() {
+        for (input, expected) in [
+            (
+                "https://raw.communitydragon.org/latest/x.png",
+                Some("https://raw.communitydragon.org"),
+            ),
+            (
+                "wss://api.example.com/socket",
+                Some("wss://api.example.com"),
+            ),
+            ("https://*.cloudflare.com", Some("https://*.cloudflare.com")),
+            ("cdn.example.com", Some("cdn.example.com")),
+            ("localhost:3000", Some("localhost:3000")),
+            ("HTTPS://CDN.Example.com", Some("https://cdn.example.com")),
+            ("*", None),
+            ("'unsafe-inline'", None),
+            ("javascript:alert(1)", None),
+            ("https://example.com;", None),
+            ("https://user@example.com", None),
+            ("https://a.com https://b.com", None),
+            ("data:", None),
+            ("https://*", None),
+            ("https://example.com:99999", None),
+            ("intranet", None),
+        ] {
+            assert_eq!(normalize_csp_source(input).as_deref(), expected, "{input}");
+        }
+    }
+
+    /// 第三方插件的声明：本机、局域网的地址不要（内置插件照旧用 `normalize_csp_source`）。第 9d 期从老插件契约搬来，
+    /// 断言一条没改。
+    #[test]
+    fn third_party_csp_drops_local_and_private_hosts() {
+        for refused in [
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "127.0.0.1:3000",
+            "ws://localhost:9229",
+            "localhost",
+            "https://*.localhost",
+            "http://printer.local",
+            "https://nas.lan",
+            "https://svc.internal:8443",
+            "http://router.home.arpa",
+            "http://10.0.0.5",
+            "https://172.16.3.4",
+            "https://172.31.255.1",
+            "http://192.168.1.1:80",
+            "http://169.254.169.254",
+            "http://0.0.0.0:8000",
+            "http://100.100.100.100",
+            "https://*.0.0.1",
+            "intranet",
+        ] {
+            assert_eq!(public_csp_source(refused), None, "{refused}");
+        }
+        for (kept, expected) in [
+            ("https://api.example.com/v1", "https://api.example.com"),
+            ("wss://live.example.com", "wss://live.example.com"),
+            ("https://*.example.com", "https://*.example.com"),
+            ("cdn.example.com:8443", "cdn.example.com:8443"),
+            ("http://8.8.8.8", "http://8.8.8.8"),
+            ("https://172.32.0.1", "https://172.32.0.1"),
+            ("https://local.example.com", "https://local.example.com"),
+        ] {
+            assert_eq!(public_csp_source(kept).as_deref(), Some(expected), "{kept}");
+        }
+        // 内置插件的写法检查不变
+        assert_eq!(
+            normalize_csp_source("http://127.0.0.1:8080").as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+    }
 
     /// 本机、局域网、写法不对的地址报出来（照原来 `plugin check` 的 `local_and_lan_csp_entries_are_reported`）。
     #[test]

@@ -3,8 +3,8 @@
 //!
 //! 规矩（SDK 和宿主两边都照这一份查）：
 //!
-//! - 路径：1–256 个字符，用 `/` 分段，每段非空、不是 `.` / `..`，只有字母、数字和 `._-`（和回环代理的
-//!   `kotone_plugin_api::valid_asset_path` 同一条规矩：这个 crate 不依赖别的 kotone crate，抄一份；外壳的测试对拍两份）。
+//! - 路径：1–256 个字符，用 `/` 分段，每段非空、不是 `.` / `..`，只有字母、数字和 `._-`（外壳的回环代理
+//!   也照这一份查，ADR 068 收尾第 9d 期起只有这一份）。
 //!   所以 `..`、绝对路径（`/x`、`C:/x`、`\x`）、带 `?#%` 的都过不了。
 //! - 扩展名只认图片：`png`、`jpg` / `jpeg`、`webp`、`gif`、`svg`（不分大小写），类型照扩展名定（[`mime_of`]），插件回的
 //!   `mimeType` 和它对不上算错。
@@ -212,6 +212,35 @@ fn short(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 068 收尾第 9d 期从老插件契约的 `asset_paths` 搬来（回环代理以前用那一份，现在用这一份）：
+    /// 断言一条没改。
+    #[test]
+    fn asset_paths() {
+        for ok in [
+            "lol-game-data/assets/v1/champion-icons/1.png",
+            "a",
+            "ASSETS/Items/Icons2D/1001_Class_T1_BootsofSpeed.png",
+        ] {
+            assert!(valid_path(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "/abs",
+            "a//b",
+            "../secret",
+            "a/../b",
+            "a/./b",
+            "a\\b",
+            "a b",
+            "a?x=1",
+            "%2e%2e/x",
+            "c:/windows",
+            &"a".repeat(257),
+        ] {
+            assert!(!valid_path(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn paths_follow_the_proxy_rules() {

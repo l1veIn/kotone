@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 # 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
-# （`cargo tree -p kotone-plugin-genshin` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。启动 BetterGI
+# （`cargo tree -p kotone-plugin-genshin` 里没有 kotone-core、kotone-platform-windows）。启动 BetterGI
 # （以玩家的普通权限）、查原神允不允许自动化输入、写日志都经桥（宿主服务）；看 BetterGI 开着没有的那一小段平台代码在自己的
 # src/system.rs。BetterGI 是 GPL-3.0：只隔着进程调它（命令行、文件、HTTP），不链接、不抄它的代码（ADR 030）。
 [dependencies]

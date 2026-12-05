@@ -1,14 +1,118 @@
-//! 插件的 MCP App（ADR 039 D5；对应规则见 `kotone_plugin_api::resource`）：读它的 HTML、取素材，给回环代理（`apps_proxy.rs`，
-//! Kotone 自己显示）：插件关着、页面要的数据开关关着、页面还不是 App 时都没有。走插件桥的内置插件（[`read_builtin`]）和第三方
-//! 插件（[`read_remote`]）各一条路；老插件表里的插件那一条（工具服务的 `resources/list` / `resources/read` 也走它）ADR 068 收尾
-//! 跟着老表删了。
+//! 插件的 MCP App（ADR 039 D5、066）：读它的 HTML、取素材，给回环代理（`apps_proxy.rs`，Kotone 自己显示）：插件关着、页面要的
+//! 数据开关关着、页面还不是 App 时都没有。走插件桥的内置插件（[`read_builtin`]）和第三方插件（[`read_remote`]）各一条路；老插件表
+//! 里的插件那一条（工具服务的 `resources/list` / `resources/read` 也走它）ADR 068 收尾跟着老表删了。
+//!
+//! **资源和素材的样子**（[`Resource`]、[`ResourceUi`]、[`Csp`]、[`Asset`]，ADR 068 收尾第 9d 期从老插件契约的 `resource`
+//! 模块搬来，只有外壳在用）：
+//! - 页面是一个 MCP App 资源（`text/html;profile=mcp-app`，[`APP_MIME`]）：Kotone（回环代理里的沙盒 iframe）显示它；
+//! - 页面要连的外部地址写在 `_meta.ui.csp`（照 MCP Apps 规范 2026-01-26）：宿主从 `default-src 'none'` 开始，只放行这里声明的；
+//!   写法检查照 `kotone_plugin::host::third_party::csp`（第三方的再去掉本机和局域网的地址）；
+//! - 素材：页面在 Kotone 里经回环代理的 `/assets/<插件 id>/<路径>` 取；路径由宿主先过 `kotone_plugin::assets::valid_path`。
 
 use std::sync::Arc;
 
-use crate::plugins::plugins::enabled;
+use crate::plugins::plugins::{enabled, BoxFuture};
 use kotone_core::settings::Settings;
-use kotone_plugin_api::{Asset, BoxFuture, Plugin, Resource};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager};
+
+// ---------- 资源和素材的样子 ----------
+
+/// MCP App 的 HTML 资源类型（MCP Apps 规范：`text/html;profile=mcp-app`）。
+pub const APP_MIME: &str = "text/html;profile=mcp-app";
+
+/// 页面要连的外部地址（MCP Apps `McpUiResourceCsp`）。每一项是一个源（`https://raw.communitydragon.org`）
+/// 或主机（`cdn.example.com`、`https://*.example.com`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Csp {
+    /// fetch / XHR / WebSocket（CSP `connect-src`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect_domains: Vec<String>,
+    /// 图片、脚本、样式、字体、音视频（`img-src`、`script-src`、`style-src`、`font-src`、`media-src`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_domains: Vec<String>,
+    /// 嵌套的 iframe（`frame-src`；不写 = 不许）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_domains: Vec<String>,
+    /// `<base>`（`base-uri`；不写 = 只能是自己）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_uri_domains: Vec<String>,
+}
+
+impl Csp {
+    pub fn is_empty(&self) -> bool {
+        self.connect_domains.is_empty()
+            && self.resource_domains.is_empty()
+            && self.frame_domains.is_empty()
+            && self.base_uri_domains.is_empty()
+    }
+}
+
+/// 资源的 `_meta.ui`（MCP Apps `McpUiResourceMeta`；`permissions`、`domain` 这次不支持，宿主不给）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceUi {
+    #[serde(default, skip_serializing_if = "Csp::is_empty")]
+    pub csp: Csp,
+    /// 要不要宿主给边框和底色（不写由宿主定）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefers_border: Option<bool>,
+}
+
+/// 一个 MCP App 资源：一个页面的完整 HTML。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resource {
+    /// 页面地址（`ui://…`）。
+    pub uri: String,
+    /// [`APP_MIME`]。
+    pub mime_type: String,
+    /// 完整的 HTML5 文档（脚本、样式都内联，例如 Vite + `vite-plugin-singlefile` 打出来的单个文件）。
+    pub text: String,
+    pub ui: ResourceUi,
+}
+
+impl Resource {
+    fn meta(&self) -> Option<Value> {
+        let ui = serde_json::to_value(&self.ui).ok()?;
+        (ui.as_object().is_some_and(|o| !o.is_empty())).then(|| json!({ "ui": ui }))
+    }
+
+    /// `resources/list` 的一项（MCP `Resource`）：`name` 是页面标题。工具服务的 `resources/list` 第 9c 期起不列插件的 App（没人
+    /// 调它），只留给测试锁住 `_meta` 在列表和读取两处一样。
+    #[cfg(test)]
+    fn listing(&self, name: &str) -> Value {
+        let mut out = Map::new();
+        out.insert("uri".into(), json!(self.uri));
+        out.insert("name".into(), json!(name));
+        out.insert("mimeType".into(), json!(self.mime_type));
+        if let Some(meta) = self.meta() {
+            out.insert("_meta".into(), meta);
+        }
+        Value::Object(out)
+    }
+
+    /// `resources/read` 结果里 `contents` 的一项（MCP `TextResourceContents` + `_meta.ui`）。
+    pub fn content(&self) -> Value {
+        let mut out = Map::new();
+        out.insert("uri".into(), json!(self.uri));
+        out.insert("mimeType".into(), json!(self.mime_type));
+        out.insert("text".into(), json!(self.text));
+        if let Some(meta) = self.meta() {
+            out.insert("_meta".into(), meta);
+        }
+        Value::Object(out)
+    }
+}
+
+/// 一个素材文件（图片这类，经插件桥向插件要的）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    /// `image/png`、`image/webp`、`image/svg+xml`……
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+}
 
 fn settings(app: &AppHandle) -> Settings {
     app.state::<crate::SharedState>()
@@ -50,10 +154,10 @@ pub fn remote_owner(
 ) -> Result<String, String> {
     let owners: Vec<String> = super::third_party::plugins()
         .iter()
-        .filter(|p| plugin.map_or(true, |id| p.manifest().id == id))
-        .filter(|p| settings.plugin_enabled(&p.manifest().id, true))
+        .filter(|p| plugin.map_or(true, |id| p.id == id))
+        .filter(|p| settings.plugin_enabled(&p.id, true))
         .filter(|p| p.server().owns_uri(uri))
-        .map(|p| p.manifest().id.clone())
+        .map(|p| p.id.clone())
         .collect();
     match owners.as_slice() {
         [one] => Ok(one.clone()),
@@ -99,10 +203,8 @@ impl super::apps_proxy::Source for RemoteSource {
 /// 由插件桥的宿主照 `kotone_plugin::assets` 查（只认 png / jpg / jpeg / webp / gif / svg，最多 8 MiB）。读不到的写进日志，回
 /// None（代理回 404）。
 pub async fn read_builtin_asset(app: &AppHandle, id: &str, path: &str) -> Option<Asset> {
-    let adapter = super::builtin::adapters()
-        .iter()
-        .find(|p| p.manifest().id == id)?;
-    if !enabled(&settings(app), adapter.manifest()) {
+    let adapter = super::builtin::entries().iter().find(|p| p.id == id)?;
+    if !enabled(&settings(app), adapter) {
         return None;
     }
     asset_from_host(super::host()?, id, path).await
@@ -174,11 +276,11 @@ async fn read_builtin_in(
             .find(|c| c.uri == found)
             .map_or_else(|| manifest.name.clone(), |c| c.title.clone())
     });
-    let adapter = super::builtin::adapters()
+    let adapter = super::builtin::entries()
         .iter()
-        .find(|p| p.manifest().id == id)
+        .find(|p| p.id == id)
         .ok_or_else(|| format!("没有内置插件 {id}"))?;
-    if !enabled(settings, adapter.manifest()) {
+    if !enabled(settings, adapter) {
         return Err(format!(
             "「{}」插件关着（在左侧栏的「插件」里可以打开）",
             manifest.name
@@ -209,12 +311,12 @@ async fn read_builtin_in(
         .read_resource(id, &found)
         .await
         .map_err(|e| e.to_string())?;
-    if text.mime_type.as_deref() != Some(kotone_plugin_api::APP_MIME) {
+    if text.mime_type.as_deref() != Some(APP_MIME) {
         return Err(format!("「{}」的“{title}”不是 App", manifest.name));
     }
     Ok(Resource {
         uri: found,
-        mime_type: kotone_plugin_api::APP_MIME.to_string(),
+        mime_type: APP_MIME.to_string(),
         text: text.text,
         ui: super::third_party::resource_ui(text.meta.as_ref()).unwrap_or_default(),
     })
@@ -282,6 +384,61 @@ impl super::apps_proxy::Source for BuiltinSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 资源照 MCP Apps 的样子给出去（第 9d 期从老插件契约的 `resources_serialize_like_mcp_apps` 搬来，断言一条没改，另加一条
+    /// `content` 整个的样子）。只给测试用的构造（`Resource::app` / `csp` / `prefers_border`）没搬，这里直接写字段。
+    #[test]
+    fn resources_serialize_like_mcp_apps() {
+        let r = Resource {
+            uri: "ui://kotone/lol/tier".into(),
+            mime_type: APP_MIME.into(),
+            text: "<!doctype html><html></html>".into(),
+            ui: ResourceUi {
+                csp: Csp {
+                    resource_domains: vec!["https://raw.communitydragon.org".into()],
+                    ..Csp::default()
+                },
+                prefers_border: Some(false),
+            },
+        };
+        assert_eq!(
+            r.listing("强度榜"),
+            json!({
+                "uri": "ui://kotone/lol/tier",
+                "name": "强度榜",
+                "mimeType": "text/html;profile=mcp-app",
+                "_meta": {"ui": {"csp": {"resourceDomains": ["https://raw.communitydragon.org"]}, "prefersBorder": false}},
+            })
+        );
+        let content = r.content();
+        assert_eq!(
+            content,
+            json!({
+                "uri": "ui://kotone/lol/tier",
+                "mimeType": "text/html;profile=mcp-app",
+                "text": "<!doctype html><html></html>",
+                "_meta": {"ui": {"csp": {"resourceDomains": ["https://raw.communitydragon.org"]}, "prefersBorder": false}},
+            })
+        );
+        assert_eq!(content["text"], "<!doctype html><html></html>");
+        assert_eq!(content["mimeType"], APP_MIME);
+        assert_eq!(
+            content["_meta"]["ui"]["csp"]["resourceDomains"][0],
+            "https://raw.communitydragon.org"
+        );
+        // 什么都没声明：不带 _meta
+        let plain = Resource {
+            uri: "ui://kotone/x/y".into(),
+            mime_type: APP_MIME.into(),
+            text: "<html></html>".into(),
+            ui: ResourceUi::default(),
+        };
+        assert!(plain.content().get("_meta").is_none());
+        assert!(plain.listing("y").get("_meta").is_none());
+        // 读回来一样（宿主转发 `_meta.ui` 时）
+        let back: ResourceUi = serde_json::from_value(content["_meta"]["ui"].clone()).unwrap();
+        assert_eq!(back, r.ui);
+    }
 
     /// 向回环代理发一个 GET（不连外网）：回状态码、小写的响应头、正文。
     async fn get(origin: &str, path: &str) -> (u16, String, Vec<u8>) {
@@ -728,15 +885,18 @@ mod tests {
         out
     }
 
-    /// 回环代理的 `/assets/lol/<路径>` 走到英雄联盟插件的素材层（`Plugin::asset` → `fetch_asset`）：
-    /// 第 4 步 8c：走插件桥的内置插件的素材，回环代理照 `kotone_plugin_api::valid_asset_path` 先查路径，插件桥的宿主再照
-    /// `kotone_plugin::assets::valid_path` 查一遍（插件标准那个 crate 不依赖别的 kotone crate，抄了一份）：两份规矩一样。
+    /// 回环代理的 `/assets/<插件>/<路径>` 先查路径，插件桥的宿主再查一遍：第 4 步 8c 起两边各一份规矩（回环代理照老插件契约的
+    /// `valid_asset_path`，插件桥照 `kotone_plugin::assets::valid_path`），这条测试对拍两份一样。ADR 068 收尾第 9d 期删了老契约，
+    /// 回环代理也用 `kotone_plugin::assets::valid_path`（只剩一份）：对拍改成逐条写明这一份的结果（同一批路径一个不少，结果就是
+    /// 以前两份共同的结果），并查回环代理用的确实是它（`apps_proxy` 里的 `valid_asset_path`）。
     #[test]
     fn the_proxy_and_the_bridge_agree_on_asset_paths() {
-        let mut paths: Vec<String> = [
-            "a.png",
-            "champ/Ahri.webp",
-            "x_y-z.1.svg",
+        let mut good: Vec<String> = ["a.png", "champ/Ahri.webp", "x_y-z.1.svg"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect();
+        good.push(format!("{}.png", "a".repeat(252)));
+        let mut bad: Vec<String> = [
             "",
             "..",
             ".",
@@ -757,12 +917,15 @@ mod tests {
         .iter()
         .map(|p| p.to_string())
         .collect();
-        paths.push(format!("{}.png", "a".repeat(252)));
-        paths.push(format!("{}.png", "a".repeat(253)));
-        for path in &paths {
-            assert_eq!(
-                kotone_plugin_api::valid_asset_path(path),
-                kotone_plugin::assets::valid_path(path),
+        bad.push(format!("{}.png", "a".repeat(253)));
+        for path in &good {
+            assert!(kotone_plugin::assets::valid_path(path), "{path:?}");
+            assert!(super::super::apps_proxy::valid_asset_path(path), "{path:?}");
+        }
+        for path in &bad {
+            assert!(!kotone_plugin::assets::valid_path(path), "{path:?}");
+            assert!(
+                !super::super::apps_proxy::valid_asset_path(path),
                 "{path:?}"
             );
         }

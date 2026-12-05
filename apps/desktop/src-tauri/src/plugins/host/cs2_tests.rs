@@ -10,13 +10,13 @@
 //! 对外不带卡片地址）。
 
 use super::*;
-use kotone_plugin_api::Visibility;
+use kotone_core::catalog::tool::Visibility;
 
-fn adapter() -> &'static Arc<dyn Plugin> {
-    adapters()
+fn adapter() -> &'static Arc<PluginEntry> {
+    entries()
         .iter()
-        .find(|p| p.manifest().id == kotone_plugin_cs2::ID)
-        .expect("CS2 包成了老插件")
+        .find(|p| p.id == kotone_plugin_cs2::ID)
+        .expect("CS2 在插件表里")
 }
 
 /// 一个工具在老表里的一格一格：（名字，副作用标记，给谁，马上返回，不可信，要哪些数据开关，结果用哪个页面显示）。
@@ -154,7 +154,7 @@ fn cs2_tools_keep_their_old_cells() {
 /// （官方接口）。翻译里有自带的自动化的名字、页面的字。
 #[test]
 fn the_old_manifest_keeps_the_games_and_the_old_pages_move() {
-    let m = adapter().manifest();
+    let m: &PluginEntry = adapter();
     let bridge = kotone_plugin::Manifest::from_toml(kotone_plugin_cs2::MANIFEST).unwrap();
     assert_eq!(m.name, "CS2");
     assert_eq!(m.description, bridge.description);
@@ -162,7 +162,7 @@ fn the_old_manifest_keeps_the_games_and_the_old_pages_move() {
     assert_eq!(m.games, ["cs2"]);
     // 以前老清单的 [[pages]]（7a 照列的外壳页面）：首页 “CS2”、“这一局”、“下包倒数”。7b 起首页是插件清单的 [[pages]]（标题
     // 一样、不要数据开关），后两个是插件的卡片（标题一样）；老表不列
-    assert!(m.pages.is_empty(), "{:?}", m.pages);
+    assert_eq!(m.manifest_view()["pages"], json!([]));
     let pages: Vec<(&str, &str, &[String])> = bridge
         .pages
         .iter()
@@ -231,12 +231,8 @@ fn the_old_manifest_keeps_the_games_and_the_old_pages_move() {
     );
     assert_eq!(described["i18n"]["messages"]["en"]["这一局"], "This match");
     // 内置插件老表里都不列外壳的页面（外壳里的页面 7b 删完了）
-    for plugin in adapters() {
-        assert!(
-            plugin.manifest().pages.is_empty(),
-            "{}",
-            plugin.manifest().id
-        );
+    for plugin in entries() {
+        assert_eq!(plugin.manifest_view()["pages"], json!([]), "{}", plugin.id);
     }
     // 自带的自动化四条都交给宿主
     let bundled = automations();

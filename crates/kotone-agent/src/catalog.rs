@@ -2,7 +2,7 @@
 //!
 //! ADR 058：有哪些工具由地基的能力目录定（[`kotone_core::catalog::CapabilityCatalog`]，外壳把各块的能力合成一份），
 //! 她拿目录里 `exits` 含 Companion 的（[`Catalog::build`]），再加两样还不在目录里的：开着的插件给她的工具（ADR 038，
-//! [`kotone_plugin_api::Offer`]，ADR 065 以后也进目录）和已保存的自动化（每个一个工具 `saved.<id>`，最多
+//! [`kotone_core::catalog::tool::Offer`]，ADR 065 以后也进目录）和已保存的自动化（每个一个工具 `saved.<id>`，最多
 //! [`MAX_SAVED_TOOLS`] 个）。这里登记她自己的能力（[`capabilities`]：内置动作、工作区和后台的事、耳朵、命令和文件、
 //! 浏览器，加上本体用 ToolSpec 登记的 [`crate::body`]），其余只留**伙伴的筛选规则**——“她这一轮拿哪些”，不是“有哪些”：
 //!
@@ -649,9 +649,9 @@ fn section(route: Route) -> u8 {
     }
 }
 
-/// 用 [`kotone_plugin_api::ToolSpec`] 登记的工具（本体的、插件的）→ 条目。标了马上返回（`instant`）的
+/// 用 [`kotone_core::catalog::tool::ToolSpec`] 登记的工具（本体的、插件的）→ 条目。标了马上返回（`instant`）的
 /// 主会话也拿。
-fn spec_entry(spec: &kotone_plugin_api::ToolSpec, source: Source) -> ToolEntry {
+fn spec_entry(spec: &kotone_core::catalog::tool::ToolSpec, source: Source) -> ToolEntry {
     ToolEntry {
         name: spec.name.clone(),
         description: spec.description.clone(),
@@ -668,7 +668,7 @@ fn spec_entry(spec: &kotone_plugin_api::ToolSpec, source: Source) -> ToolEntry {
 }
 
 /// 开着的插件给她的工具（宿主已经按开关、`visibility` 和数据开关挑好）。
-pub fn plugin_entries(offers: &[kotone_plugin_api::Offer]) -> Vec<ToolEntry> {
+pub fn plugin_entries(offers: &[kotone_core::catalog::tool::Offer]) -> Vec<ToolEntry> {
     offers
         .iter()
         .flat_map(|offer| {
@@ -842,7 +842,7 @@ impl Catalog {
     pub fn build(
         catalog: &CapabilityCatalog,
         saved: &[Automation],
-        plugins: &[kotone_plugin_api::Offer],
+        plugins: &[kotone_core::catalog::tool::Offer],
     ) -> Self {
         let mut mine: Vec<&Capability> = catalog.for_exit(Exit::Companion).collect();
         mine.sort_by_key(|c| section(c.route));
@@ -886,7 +886,10 @@ impl Catalog {
 
     /// 自动化用的目录（程序里的 `tool()`、热键）：[`Catalog::build`] 再加上只给自动化的能力（`Capability::programs_only`，
     /// 她的清单里没有）。
-    pub fn for_programs(catalog: &CapabilityCatalog, plugins: &[kotone_plugin_api::Offer]) -> Self {
+    pub fn for_programs(
+        catalog: &CapabilityCatalog,
+        plugins: &[kotone_core::catalog::tool::Offer],
+    ) -> Self {
         let mut this = Self::build(catalog, &[], plugins);
         let programs_only = catalog
             .for_exit(Exit::Automation)

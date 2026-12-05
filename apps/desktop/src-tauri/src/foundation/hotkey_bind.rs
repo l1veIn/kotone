@@ -40,7 +40,7 @@ pub(crate) fn catalog_from(settings: &Settings, capabilities: &CapabilityCatalog
 pub(crate) fn owner_of(settings: &Settings, tool: &str) -> Option<(String, bool)> {
     let prefix = tool.split_once('.').map_or(tool, |(p, _)| p);
     plugins::builtins()
-        .map(|p| p.manifest())
+        .map(|p| &**p)
         .find(|m| m.id == prefix)
         .map(|m| (m.name.clone(), plugins::enabled(settings, m)))
         .or_else(|| {
@@ -54,7 +54,7 @@ pub(crate) fn owner_of(settings: &Settings, tool: &str) -> Option<(String, bool)
 pub(crate) fn sources_off(settings: &Settings, tool: &str) -> Option<String> {
     let (manifest, spec) = plugins::builtins().find_map(|p| {
         let spec = p.tools().into_iter().find(|t| t.name == tool)?;
-        Some((p.manifest(), spec))
+        Some((&**p, spec))
     })?;
     if !plugins::enabled(settings, manifest) {
         return None;
@@ -512,7 +512,7 @@ mod tests {
     fn a_switched_off_plugin_is_off_not_missing() {
         let mut checked = 0;
         for plugin in crate::plugins::plugins::builtins() {
-            let manifest = plugin.manifest();
+            let manifest: &crate::plugins::plugins::PluginEntry = plugin;
             let Some(tool) = plugin.tools().into_iter().find(|t| t.for_model()) else {
                 continue;
             };

@@ -10,7 +10,7 @@
 //! 还在用 `deaths`、`mayhem_with_dead`）。
 //!
 //! 第 4 步 8d-2b：英雄联盟搬上插件桥，旧清单（`kotone_plugin_lol::manifest()`）和旧插件表的事件目录
-//! （`kotone_plugin_api::event_catalog`）删了。事件目录改照启动以后那样拼：本体的加上插件桥的宿主照 0.2 清单登记的
+//! （老插件契约的 `event_catalog`）删了。事件目录改照启动以后那样拼：本体的加上插件桥的宿主照 0.2 清单登记的
 //! （[`lol_events`]，`kotone_plugin::host::catalog_entries`；插件关着时宿主标“「英雄联盟」插件关着”，以前旧插件表写“英雄联盟插件
 //! 关着”）。回放的事件不带对局 id（`in_match`）：插件桥上的插件报的事件和以前旧插件表报到总线的一样，不带对局 id（8d-2a 交接）。
 

@@ -1501,6 +1501,31 @@ pub fn split_download_dest(dest: &str) -> Option<Vec<&str>> {
 mod tests {
     use super::*;
 
+    /// 本地文字识别的状态是 `{state, ...}`（camelCase）。ADR 068 收尾第 9d 期从老插件契约的
+    /// `overlays_are_gone_and_local_ocr_status_serializes` 搬来这一半（外壳以前用那边抄的 `LocalOcr`，现在用这一个），断言一条
+    /// 没改；另一半（清单里写 `[[overlays]]` 读不进来）测的是老清单，跟着它删了。
+    #[test]
+    fn local_ocr_status_serializes() {
+        let missing = LocalOcr::Missing {
+            model: "ppocrv5-ch-mobile".into(),
+            name: "PP-OCRv5 mobile".into(),
+            bytes: 21_450_882,
+        };
+        assert_eq!(
+            serde_json::to_value(&missing).unwrap(),
+            serde_json::json!({"state": "missing", "model": "ppocrv5-ch-mobile", "name": "PP-OCRv5 mobile", "bytes": 21_450_882})
+        );
+        let failed: LocalOcr =
+            serde_json::from_value(serde_json::json!({"state": "failed", "reason": "坏了"}))
+                .unwrap();
+        assert_eq!(
+            failed,
+            LocalOcr::Failed {
+                reason: "坏了".into()
+            }
+        );
+    }
+
     #[test]
     fn error_codes_are_distinct_and_round_trip() {
         let mut codes = std::collections::BTreeSet::new();

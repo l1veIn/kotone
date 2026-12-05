@@ -120,7 +120,7 @@ pub(crate) fn her_catalog(
     capabilities: &kotone_core::catalog::CapabilityCatalog,
     unready: &std::collections::BTreeMap<String, String>,
     automations: &[kotone_script::library::Automation],
-    plugins: &[kotone_plugin_api::Offer],
+    plugins: &[kotone_core::catalog::tool::Offer],
 ) -> Catalog {
     let catalog = Catalog::build(capabilities, automations, plugins).not_ready(unready);
     if settings.browser.enabled {

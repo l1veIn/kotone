@@ -1,7 +1,7 @@
 //! ADR 061 第 3 期、ADR 062 第 2 期的放行：“玩家开的”什么时候标得上；“停下”时入口回调取消、标着“玩家开的”的插件不停。
 //!
-//! 放行规则只有一份：[`HostGate`]（外壳交给插件的那一份 `plugins::PluginScope` 带着的就是它，两种来历一一对应
-//! `PluginScope::background` / `for_call`）。`PluginScope` 本身要一个真的 `AppHandle`，单元测试里起不来；这里直接问
+//! 放行规则只有一份：[`HostGate`]（外壳调内置插件的工具时交给它的那一份 `plugins::PluginScope` 带着的就是它，
+//! `HostGate::for_call`；没有调用范围的一律标不上，是 `PlayerMarks` 默认的那一份）。`PluginScope` 只在外壳调工具时建；这里直接问
 //! `HostGate`，不另写规则。
 //!
 //! ADR 068 收尾（第 9c 期）删了老宿主的 `Host::say` / `Host::synthesize` / `Host::player_says`（走插件桥的插件说话、合成走桥
@@ -14,50 +14,34 @@
 
 use std::sync::Arc;
 
-use kotone_plugin_api::{BoxFuture, Host, Plugin};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::*;
-use crate::plugins::plugins::builtins;
+use crate::plugins::plugins::{builtins, PlayerMarks, PluginEntry};
 
-/// 内置插件（走插件桥的，包成旧 `Plugin`）。
-fn plugin(id: &str) -> &'static Arc<dyn Plugin> {
+/// 内置插件（走插件桥的，插件表里的那一项）。
+fn plugin(id: &str) -> &'static Arc<PluginEntry> {
     builtins()
-        .find(|p| p.manifest().id == id)
+        .find(|p| p.id == id)
         .unwrap_or_else(|| panic!("没有内置插件 {id}"))
 }
 
-/// 页面调用那一次交给插件的宿主（只认插件 id；“玩家开的”这里不标，标的测试直接问 [`HostGate`]）。
-struct TestHost {
-    id: String,
-}
+/// 页面调用那一次交给 `builtin::call_on` 的那一份（“玩家开的”这里不标，用 [`PlayerMarks`] 默认的拒绝；标的测试直接问
+/// [`HostGate`]）。
+struct TestHost;
 
 impl TestHost {
     /// 这个插件自己的页面调工具那一次：走插件桥的插件的页面调用记为玩家（`Caller::Player`），`call_from_page` 补上“是页面”
     /// （`plugins::page_caller`，第 4 步 4a 音乐、6a 同传）。
     fn for_page(id: &str) -> (Arc<Self>, CallEnd) {
         let (_scope, end) = CallScope::open(id, &Caller::Player);
-        (Arc::new(Self { id: id.to_string() }), end)
+        (Arc::new(Self), end)
     }
 }
 
-impl Host for TestHost {
-    fn plugin(&self) -> &str {
-        &self.id
-    }
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn source_enabled(&self, _: &str) -> bool {
-        true
-    }
-    fn settings(&self) -> Value {
-        json!({})
-    }
-    fn spawn(&self, _: BoxFuture<'static, ()>) {}
-}
+impl PlayerMarks for TestHost {}
 
-/// 真宿主里的同传（进程内）：页面调用经它调真插件（`builtin::call_on`，`BridgePlugin::call` 走的就是它；`BridgePlugin::call`
+/// 真宿主里的同传（进程内）：页面调用经它调真插件（`builtin::call_on`，外壳调内置插件的 `builtin::call` 走的就是它；`builtin::call`
 /// 本身要全局的插件桥，单元测试里不起）。
 async fn interpreter_host() -> (kotone_plugin::host::PluginHost, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
@@ -81,7 +65,7 @@ async fn press(
     plugin_host: &kotone_plugin::host::PluginHost,
     host: &Arc<TestHost>,
     tool: &str,
-) -> Result<kotone_plugin_api::ToolResult, String> {
+) -> Result<kotone_core::catalog::tool::ToolResult, String> {
     crate::plugins::host::builtin::call_on(plugin_host, "同传", tool, json!({}), host.as_ref())
         .await
 }
@@ -169,12 +153,15 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
         )
     };
 
-    // 插件自己的后台：玩家刚点过也标不上
+    // 插件自己的后台（没有调用范围的那一份）：玩家刚点过也标不上。第 9d 期起外壳只在调工具时交出带范围的 `PluginScope`，
+    // 没有调用范围的就是 `PlayerMarks` 默认的那一份（以前是 `HostGate::background`，跟着删了）
     clicks.record("music", now);
-    assert_eq!(
-        mark(&HostGate::background("music"), &clicks),
-        (false, false)
-    );
+    struct Background;
+    impl PlayerMarks for Background {}
+    let background = Background.mark_player_started("playing");
+    let marked = marks.any("music");
+    marks.clear("music", "playing");
+    assert_eq!((background.is_ok(), marked), (false, false));
 
     // 自己的页面、刚点了：标得上，点击还在（不用掉）
     let (page, _end) = call(&Caller::plugin("music"), false);
@@ -228,7 +215,7 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
     for id in ["interpreter", "genshin", "lol"] {
         clicks.record(id, now);
         let page = Caller::plugin(id);
-        assert_eq!(plugin(id).manifest().id, id, "是内置插件");
+        assert_eq!(plugin(id).id, id, "是内置插件");
         let (scope, _end) = CallScope::open(id, &page);
         let gate = HostGate::for_call(id, scope);
         assert!(gate.mark_player_started(&marks, "x", &clicks, now).is_err());

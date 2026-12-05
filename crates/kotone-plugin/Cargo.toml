@@ -11,7 +11,7 @@ rust-version = "1.88"
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-# plugin.toml（版本已在工作区锁文件里，和 kotone-plugin-api 同一个）
+# plugin.toml（版本已在工作区锁文件里，和 kotone-core 测试用的同一个）
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 # 清单里的 `version`（semver）和 `kotone`（版本要求，如 ">=0.2"）
 semver = "1"

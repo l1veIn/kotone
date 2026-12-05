@@ -1,5 +1,5 @@
 //! 游戏语音插件（ADR 020、068）：她用虚拟麦克风 VB-CABLE 替玩家在游戏语音里对队友说话。走插件桥（ADR 065），编进 Kotone、在
-//! Kotone 进程里跑（进程内传输），默认关；插件开着 = 转发开着（`activation = "always"`）。第 4 步 3b 从老插件表（`kotone-plugin-api`）
+//! Kotone 进程里跑（进程内传输），默认关；插件开着 = 转发开着（`activation = "always"`）。第 4 步 3b 从老插件表（老插件契约）
 //! 搬上来，只依赖插件桥：
 //!
 //! - [`voice_chat`]：状态、安装 VB-CABLE、切 Windows 默认麦克风、入口 `game_voice.say` 的方法、自检、卸载时改回（[`System`] 后面是

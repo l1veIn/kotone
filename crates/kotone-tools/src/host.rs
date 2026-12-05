@@ -59,7 +59,7 @@ pub trait AppHost: Send + Sync {
     fn supports_invoke(&self) -> bool {
         false
     }
-    /// 开着的插件的工具（ADR 038，`kotone_plugin_api::ToolSpec::service_spec` 的样子：带 `plugin`、
+    /// 开着的插件的工具（ADR 038，`kotone_core::catalog::tool::ToolSpec::service_spec` 的样子：带 `plugin`、
     /// `_meta.ui.visibility` / `resourceUri`）。列在 `system.capabilities` 里，调用经 [`Self::invoke`]。
     /// 插件和它要的数据开关都开着时才列。
     fn plugin_tools(&self) -> Vec<Value> {
@@ -97,7 +97,7 @@ pub trait AppHost: Send + Sync {
         self.invoke_until(tool, args, deadline)
     }
     /// 开着的插件做成 MCP App 的页面（ADR 039 D5）：`resources/list` 的项（`uri`、`name`、`mimeType`、
-    /// `_meta.ui`，`kotone_plugin_api::Resource::listing` 的样子）。列在 `system.capabilities` 的 `resources` 里。
+    /// `_meta.ui`，外壳 `plugins::host::apps::Resource::listing` 的样子）。列在 `system.capabilities` 的 `resources` 里。
     fn resources(&self) -> Vec<Value> {
         Vec::new()
     }

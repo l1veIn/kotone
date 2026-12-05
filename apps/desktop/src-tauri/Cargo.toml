@@ -26,7 +26,6 @@ kotone-core.workspace = true
 kotone-ai.workspace = true
 kotone-agent.workspace = true
 kotone-tts.workspace = true
-kotone-plugin-api.workspace = true
 # 插件桥（ADR 065 第 2 期）：新宿主在 plugins/host/，只有外壳打开 host 特性（第 5 期起第三方插件也由它起，原 kotone-remote-plugin）
 kotone-plugin = { workspace = true, features = ["host"] }
 kotone-plugin-lol.workspace = true

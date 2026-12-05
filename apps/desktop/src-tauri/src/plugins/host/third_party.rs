@@ -1,7 +1,7 @@
 //! 第三方插件在外壳的那一半（ADR 065 第 5 期：原来的 `remote_plugins.rs`，第三方插件改由插件桥的新宿主起；插件本身在
 //! `kotone_plugin::host::third_party`）：
 //!
-//! - **插件表**：内置的是走插件桥、包成旧 `Plugin` 的（`plugins::builtins`），第三方的在这里，读 `KOTONE_HOME/mcp.json` 时对一遍（配置
+//! - **插件表**：内置的是走插件桥的（`plugins::builtins`），第三方的在这里（[`RemotePlugin`]，都是一项 `plugins::PluginEntry`），读 `KOTONE_HOME/mcp.json` 时对一遍（配置
 //!   没变的留着、连接不断；变了的、删掉的从宿主里拿掉）。`plugins::owner`、`offers`、`list`、`call` 两张表一起看。每一项在
 //!   新宿主（[`super::host`]）里登记，进程、降权、生命周期、日志都是宿主的。
 //! - **三种第三方**：0.2 清单的完整走桥（事件、状态、方法、观察项进宿主）；0.1 清单的工具照常能用，事件和观察项不加载，插件页
@@ -9,9 +9,9 @@
 //! - **工具照旧**（玩家已存的自动化里调第三方工具的名字不变）：名字 `<id>.<原名>`（0.2 清单的就是清单里的全名，本来就以 `<id>.`
 //!   开头）；只给页面的不进她的清单；询问规则照方案第七节第 3 条（没标只读的第一次问、可以总是允许；标了只读的，信任这个服务器
 //!   之前也问；0.2 清单 `effect = "read"` 算标了只读）；结果一律不可信；说明和结果剥掉看不见的字符。
-//! - **给第三方的宿主更窄**（[`RemoteHost`]）：只有开关、自己的设置（信任记在这里）、凭据库（`<插件 id>:<名字>`，`mcp.json`
-//!   里 `${input:名字}` 的 Key，和以前一样，经下面的 [`secret`] 等）。替玩家说话、出声、截图识别这些老宿主的本事 ADR 068 收尾
-//!   连同 `Host` 上的方法一起删了。
+//! - **外壳给第三方的更窄**：只看开关、自己的设置（信任记在这里，[`RemotePlugin`] 对开关时读）、凭据库（`<插件 id>:<名字>`，
+//!   `mcp.json` 里 `${input:名字}` 的 Key，和以前一样，经下面的 [`secret`] 等）。替玩家说话、出声、截图识别这些老宿主的本事
+//!   ADR 068 收尾连同 `Host` 上的方法一起删了；第 9d 期老插件契约删了，交给第三方插件的那份 `RemoteHost` 也没了。
 //! - **不进工具服务**（方案第七节第 2 条，隐私）：工具服务、`kotone.exe mcp` 只列内置插件的工具和资源，外部 Agent 调它们被拒。
 //! - id 不能和内置插件、本体工具的前缀撞：撞了的、写法不对的那一项**不进插件表**，另列成“有问题的配置”（[`status`]）。
 //! - 配置变了（指纹不同）或删掉了：“总是允许”的规则跟着清掉（[`forget_rules`]）。
@@ -21,14 +21,15 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use kotone_plugin::host::third_party::csp::public_csp_source;
 use kotone_plugin::host::third_party::{
     self as tp, import, tools as tp_tools, McpFile, Server, ServerSpec, ToolInfo,
 };
 use kotone_plugin::manifest::Audience;
-use kotone_plugin_api::resource::{public_csp_source, Resource, ResourceUi};
-use kotone_plugin_api::{
-    BoxFuture, Host, Manifest, Offer, Plugin, ToolResult, ToolSpec, UiRef, Visibility, APP_MIME,
-};
+
+use super::apps::{Resource, ResourceUi, APP_MIME};
+use crate::plugins::plugins::{PluginEntry, PluginKind};
+use kotone_core::catalog::tool::{Offer, ToolResult, ToolSpec, UiRef, Visibility};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
@@ -37,21 +38,31 @@ pub const EFFECT_ACTION: &str = "third-party-action";
 /// 副作用：第三方插件标了只读、玩家还没信任这个服务器。默认询问。
 pub const EFFECT_UNTRUSTED_READ: &str = "third-party-read";
 
-/// 从配置合成的（老插件表用的）清单：id 是玩家给的短名（`mcp.json` 里的键），名字也是它（服务器自己说的名字是别人写的，
-/// 只在卡片上显示，不进她的系统提示），没有数据开关、默认开。
-pub fn manifest(id: &str, spec: &Result<ServerSpec, String>) -> Manifest {
-    let description = match spec {
+/// 第三方插件在插件页上的说明（ADR 068 收尾第 9d 期以前是合成的老清单的 `description`，原文不变）：怎么连的，配置写错了说哪里不对。
+pub fn description(spec: &Result<ServerSpec, String>) -> String {
+    match spec {
         Ok(spec) if spec.is_stdio() => format!("第三方插件：在你电脑上运行 {}", spec.summary()),
         Ok(spec) => format!("第三方插件：连接 {}", spec.summary()),
         Err(e) => format!("第三方插件（配置不对：{e}）"),
-    };
-    serde_json::from_value(json!({
-        "id": id,
-        "name": id,
-        "description": description,
-        "enabled_by_default": true,
-    }))
-    .expect("合成的清单字段都对")
+    }
+}
+
+/// 第三方插件在插件表里的那一项：id 是玩家给的短名（`mcp.json` 里的键），名字也是它（服务器自己说的名字是别人写的，只在卡片上
+/// 显示，不进她的系统提示），默认开；挂的游戏、0.2 清单的数据开关（`[[sources]]`，插件设置里画开关，事件的 `needs` 照它）和许可
+/// 说明（`[[notices]]`，进“风险和许可”弹窗）照它现在的清单——和内置插件同一套界面。
+pub fn entry(id: &str, server: &Arc<Server>) -> PluginEntry {
+    let (sources, notices) = server.sources_and_notices();
+    PluginEntry {
+        id: id.to_string(),
+        name: id.to_string(),
+        description: description(server.spec()),
+        enabled_by_default: true,
+        games: server.games(),
+        sources,
+        notices,
+        references: Vec::new(),
+        kind: PluginKind::ThirdParty(server.clone()),
+    }
 }
 
 /// 第三方插件在她的能力概览里的那一句（ADR 068 收尾以前写在合成的清单的 `[agent] overview` 里，原文不变）。
@@ -159,140 +170,106 @@ pub fn resource_ui(meta: Option<&Value>) -> Option<ResourceUi> {
     Some(parsed)
 }
 
-/// 从第三方插件现在的清单补上老插件表要的：挂的游戏；0.2 清单的数据开关（`[[sources]]`，插件设置里画开关，事件的 `needs`
-/// 照它）和许可说明（`[[notices]]`，进“风险和许可”弹窗）——和内置插件同一套界面。
-fn fill(manifest: &mut Manifest, server: &Server) {
-    manifest.games = server.games();
-    let (sources, notices) = server.sources_and_notices();
-    manifest.sources = sources
-        .into_iter()
-        .map(|s| kotone_plugin_api::SourceSpec {
-            id: s.id,
-            name: s.name,
-            description: s.description,
-            enabled_by_default: s.enabled_by_default,
-            risk: s.risk,
-        })
-        .collect();
-    manifest.notices = notices
-        .into_iter()
-        .map(|n| kotone_plugin_api::NoticeSpec {
-            id: n.id,
-            title: n.title,
-            body: n.body,
-            links: n.links,
-        })
-        .collect();
-}
-
-/// 一个第三方插件在老插件表里的样子（实现 `Plugin`：插件页、开关、她的工具清单这些现有的路都不另开一套）。连接、进程都在
-/// 新宿主里（[`Server`]）。
+/// 一个第三方插件在插件表里的那一项（[`PluginEntry`]：插件页、开关、她的工具清单这些现有的路都不另开一套），加上上一次看到的
+/// 开关。连接、进程都在新宿主里（[`Server`]）。ADR 068 收尾第 9d 期以前包成老插件契约的 `Plugin`。
 pub struct RemotePlugin {
-    manifest: Manifest,
-    server: Arc<Server>,
+    entry: Arc<PluginEntry>,
     /// 上一次看到的开关（None = 还没看过）：从关到开时马上连。
     switch: Mutex<Option<bool>>,
 }
 
+impl std::ops::Deref for RemotePlugin {
+    type Target = PluginEntry;
+
+    fn deref(&self) -> &PluginEntry {
+        &self.entry
+    }
+}
+
 impl RemotePlugin {
     pub(crate) fn new(id: &str, server: Arc<Server>) -> Self {
-        let mut manifest = manifest(id, server.spec());
-        fill(&mut manifest, &server);
         Self {
-            manifest,
-            server,
+            entry: Arc::new(entry(id, &server)),
             switch: Mutex::new(None),
         }
     }
 
-    pub fn server(&self) -> &Arc<Server> {
-        &self.server
+    /// 插件表里的那一项（她的工具清单、调用、插件页都拿它）。
+    pub fn entry(&self) -> Arc<PluginEntry> {
+        self.entry.clone()
     }
 
-    /// 清单里的 `games`、数据开关、许可说明和建插件时的不一样了（连上以后才知道它的清单）：宿主该用
+    pub fn server(&self) -> &Arc<Server> {
+        match &self.entry.kind {
+            PluginKind::ThirdParty(server) => server,
+            PluginKind::Builtin { .. } => unreachable!("第三方插件的那一项总是 ThirdParty"),
+        }
+    }
+
+    /// 那一项里的 `games`、数据开关、许可说明和建插件时的不一样了（连上以后才知道它的清单）：宿主该用
     /// [`RemotePlugin::refreshed`] 换一个。
     pub fn manifest_stale(&self) -> bool {
-        let mut now = self.manifest.clone();
-        fill(&mut now, &self.server);
-        now != self.manifest
+        let server = self.server();
+        let (sources, notices) = server.sources_and_notices();
+        server.games() != self.games || sources != self.sources || notices != self.notices
     }
 
-    /// 同一个连接（同一个 [`Server`]）、照现在的清单重新合成 `Manifest` 的插件。
+    /// 同一个连接（同一个 [`Server`]）、照现在的清单重新合成那一项的插件。
     pub fn refreshed(&self) -> Self {
-        let mut manifest = self.manifest.clone();
-        fill(&mut manifest, &self.server);
         Self {
-            manifest,
-            server: self.server.clone(),
+            entry: Arc::new(entry(&self.id, self.server())),
             switch: Mutex::new(*self.switch.lock().unwrap()),
         }
     }
 
     /// 对一下开关和信任：开关从关到开 → 连；启动时开着、还不知道它有哪些工具（或者它是一直开着的）→ 连；启动时开着、记着
-    /// 工具清单 → 等第一次用再连；关了 → 断开。
-    fn sync(&self, host: Arc<dyn Host>) {
-        self.server
-            .set_trusted(tp::trusted_in(&host.settings(), self.server.fingerprint()));
-        self.server.ensure_icon();
-        let on = host.enabled();
+    /// 工具清单 → 等第一次用再连；关了 → 断开。登记时（[`reload`]）和设置保存了（[`settings_changed`]）各对一次。
+    fn sync(&self, settings: &kotone_core::settings::Settings) {
+        let own = settings
+            .plugins
+            .get(&self.id)
+            .map(|p| Value::Object(p.settings.clone()))
+            .unwrap_or_else(|| json!({}));
+        let server = self.server().clone();
+        server.set_trusted(tp::trusted_in(&own, server.fingerprint()));
+        server.ensure_icon();
+        let on = settings.plugin_enabled(&self.id, true);
         let before = self.switch.lock().unwrap().replace(on);
-        let server = self.server.clone();
         if !on {
             if before == Some(true) {
-                host.spawn(Box::pin(async move { server.disconnect().await }));
+                tauri::async_runtime::spawn(async move { server.disconnect().await });
             }
             return;
         }
         let switched_on = before == Some(false);
         let first_look = before.is_none() && (!server.has_tools() || server.starts_always());
         if (switched_on || first_look) && server.spec().is_ok() {
-            host.spawn(Box::pin(async move {
+            tauri::async_runtime::spawn(async move {
                 let _ = server.connect(switched_on).await;
-            }));
+            });
         }
     }
 }
 
-impl Plugin for RemotePlugin {
-    fn manifest(&self) -> &Manifest {
-        &self.manifest
-    }
+/// 第三方插件现在的工具（服务器给的，会变；信任照它现在的）：[`PluginEntry::tools`] 走这里。
+pub fn tools_of(id: &str, server: &Server) -> Vec<ToolSpec> {
+    let trusted = server.trusted();
+    server
+        .tool_list()
+        .iter()
+        .map(|t| tool_spec(id, t, trusted))
+        .collect()
+}
 
-    fn tools(&self) -> Vec<ToolSpec> {
-        let id = &self.manifest.id;
-        let trusted = self.server.trusted();
-        self.server
-            .tool_list()
-            .iter()
-            .map(|t| tool_spec(id, t, trusted))
-            .collect()
-    }
-
-    fn call<'a>(
-        &'a self,
-        _host: Arc<dyn Host>,
-        tool: &'a str,
-        arguments: &'a Value,
-    ) -> BoxFuture<'a, Result<ToolResult, String>> {
-        Box::pin(async move {
-            let page = self
-                .server
-                .tool_list()
-                .into_iter()
-                .find(|t| t.name == tool)
-                .and_then(|t| t.page);
-            let result = self.server.call(tool, arguments).await?;
-            to_result(result, page)
-        })
-    }
-
-    fn start(self: Arc<Self>, host: Arc<dyn Host>) {
-        self.sync(host);
-    }
-
-    fn settings_changed(&self, host: Arc<dyn Host>) {
-        self.sync(host);
-    }
+/// 调第三方插件的一个工具（`plugins::call` 照 [`PluginKind::ThirdParty`] 分发到这里）：经它的连接调，结果照 [`to_result`]。
+pub async fn call(server: &Server, tool: &str, arguments: &Value) -> Result<ToolResult, String> {
+    let page = server
+        .tool_list()
+        .into_iter()
+        .find(|t| t.name == tool)
+        .and_then(|t| t.page);
+    let result = server.call(tool, arguments).await?;
+    to_result(result, page)
 }
 
 fn table() -> &'static RwLock<Vec<Arc<RemotePlugin>>> {
@@ -339,21 +316,18 @@ pub fn plugins() -> Vec<Arc<RemotePlugin>> {
     table().read().unwrap().clone()
 }
 
-/// 同上，当成一般的插件。
-pub fn as_plugins() -> Vec<Arc<dyn Plugin>> {
-    plugins()
-        .into_iter()
-        .map(|p| p as Arc<dyn Plugin>)
-        .collect()
+/// 同上，插件表里的那一项（[`PluginEntry`]）。
+pub fn entries() -> Vec<Arc<PluginEntry>> {
+    plugins().into_iter().map(|p| p.entry()).collect()
 }
 
 pub fn find(id: &str) -> Option<Arc<RemotePlugin>> {
-    plugins().into_iter().find(|p| p.manifest().id == id)
+    plugins().into_iter().find(|p| p.id == id)
 }
 
 /// 内置插件的 id（走插件桥的；一期的静态表 ADR 068 收尾删了。第三方插件本来就不能用内置插件的名字，[`check_existing_id`]）。
 fn builtin(id: &str) -> bool {
-    crate::plugins::plugins::builtins().any(|p| p.manifest().id == id)
+    crate::plugins::plugins::builtins().any(|p| p.id == id)
 }
 
 /// 这个 id 是第三方插件。**先看内置表**：内置插件的 id 永远不算第三方。
@@ -387,7 +361,7 @@ fn builtin_names() -> &'static HashSet<String> {
         }
         // 内置插件：老表里的和走插件桥的（第 4 步 4a：网易云音乐搬上桥以后 `music` 照旧占着）
         for plugin in crate::plugins::plugins::builtins() {
-            add(&plugin.manifest().id);
+            add(&plugin.id);
             for tool in plugin.tools() {
                 add(&tool.name);
             }
@@ -449,12 +423,6 @@ pub fn check_new_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 第三方插件拿到的那份宿主能力（更窄，见模块说明）：只有开关、自己的设置、后台任务。
-pub(crate) struct RemoteHost {
-    app: AppHandle,
-    id: String,
-}
-
 fn settings(app: &AppHandle) -> kotone_core::settings::Settings {
     use tauri::Manager;
     app.try_state::<crate::SharedState>()
@@ -486,41 +454,6 @@ pub fn delete_secret(id: &str, name: &str) {
     let _ = kotone_ai::secrets::KeyringSecretStore.delete(&secret_id(id, name));
 }
 
-impl Host for RemoteHost {
-    fn plugin(&self) -> &str {
-        &self.id
-    }
-
-    fn enabled(&self) -> bool {
-        settings(&self.app).plugin_enabled(&self.id, true)
-    }
-
-    /// 第三方插件没有老宿主的数据开关（0.2 清单的数据开关在新宿主里）。
-    fn source_enabled(&self, _source: &str) -> bool {
-        false
-    }
-
-    fn settings(&self) -> Value {
-        settings(&self.app)
-            .plugins
-            .get(&self.id)
-            .map(|p| Value::Object(p.settings.clone()))
-            .unwrap_or_else(|| json!({}))
-    }
-
-    fn spawn(&self, task: BoxFuture<'static, ()>) {
-        tauri::async_runtime::spawn(task);
-    }
-}
-
-/// 第三方插件的宿主（包成旧 `Plugin` 那一份：开关、设置）。
-pub fn host(app: &AppHandle, id: &str) -> Arc<dyn Host> {
-    Arc::new(RemoteHost {
-        app: app.clone(),
-        id: id.to_string(),
-    })
-}
-
 /// 能加进插件表的一项：id 和读出来的配置（配置写错了也算，是一张说清哪里不对的卡片）。
 type Entry = (String, Result<ServerSpec, String>);
 
@@ -530,7 +463,7 @@ fn split_entries(file: &McpFile) -> (Vec<Entry>, Vec<Problem>) {
     let mut problems = Vec::new();
     for id in file.ids() {
         if let Err(error) = check_existing_id(&id) {
-            let kind = if kotone_plugin_api::valid_id(&id) {
+            let kind = if kotone_plugin::naming::valid_id(&id) {
                 "taken"
             } else {
                 "invalid"
@@ -585,7 +518,7 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
         .filter(|p| {
             !entries
                 .iter()
-                .any(|(id, spec)| p.manifest().id == *id && same_spec(p, spec))
+                .any(|(id, spec)| p.id == *id && same_spec(p, spec))
         })
         .cloned()
         .collect();
@@ -595,9 +528,9 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
     let mut next: Vec<Arc<RemotePlugin>> = Vec::new();
     let mut started: Vec<Arc<RemotePlugin>> = Vec::new();
     for (id, spec) in entries {
-        let same = old.iter().find(|p| {
-            p.manifest().id == id && same_spec(p, &spec) && !gone.iter().any(|g| Arc::ptr_eq(g, p))
-        });
+        let same = old
+            .iter()
+            .find(|p| p.id == id && same_spec(p, &spec) && !gone.iter().any(|g| Arc::ptr_eq(g, p)));
         match same {
             // 清单里的 games 变了：换一个插件（同一个连接，不断开）
             Some(plugin) if plugin.manifest_stale() => {
@@ -627,7 +560,7 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
     // 配置和上次连过的不一样了：“总是允许”的规则不留给新的那份配置
     for plugin in &started {
         if let Some(before) = plugin.server().replaced_fingerprint() {
-            let id = &plugin.manifest().id;
+            let id = &plugin.id;
             kotone_core::log::log(&format!(
                 "第三方插件 {id} 的配置变了（{before} → {}），清掉它的“总是允许”",
                 plugin.server().fingerprint()
@@ -637,7 +570,7 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
         }
     }
     for plugin in started {
-        let id = plugin.manifest().id.clone();
+        let id = plugin.id.clone();
         kotone_core::log::log(&format!(
             "第三方插件 {id} 登记了（{}）",
             match plugin.server().kind() {
@@ -647,7 +580,7 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
             }
         ));
         watch_manifest(app, &plugin);
-        plugin.clone().start(host(app, &id));
+        plugin.sync(&settings(app));
     }
     Ok(())
 }
@@ -761,9 +694,9 @@ pub fn init(app: &AppHandle) {
 
 /// 设置保存了：每个第三方插件对一下开关和信任。
 pub fn settings_changed(app: &AppHandle) {
+    let current = settings(app);
     for plugin in plugins() {
-        let id = plugin.manifest().id.clone();
-        plugin.settings_changed(host(app, &id));
+        plugin.sync(&current);
     }
 }
 
@@ -772,14 +705,14 @@ pub fn settings_changed(app: &AppHandle) {
 /// 上限时主会话也拿（慢了自动转后台），超过了都只给后台、后台按关键词找（`tools.find`）。
 pub fn offers(
     settings: &kotone_core::settings::Settings,
-    plugins: &[Arc<dyn Plugin>],
+    plugins: &[Arc<PluginEntry>],
     audience: Audience,
 ) -> Vec<Offer> {
     let mut offers: Vec<Offer> = plugins
         .iter()
-        .filter(|p| settings.plugin_enabled(&p.manifest().id, true))
+        .filter(|p| settings.plugin_enabled(&p.id, true))
         .map(|p| {
-            let m = p.manifest();
+            let m: &PluginEntry = p;
             Offer {
                 plugin: m.id.clone(),
                 name: m.name.clone(),
@@ -837,7 +770,7 @@ pub fn legacy_catalog_entries() -> Vec<kotone_core::catalog::CatalogEntry> {
     plugins()
         .iter()
         .flat_map(|plugin| {
-            let id = plugin.manifest().id.clone();
+            let id = plugin.id.clone();
             let games = plugin.server().games();
             plugin
                 .server()
@@ -870,7 +803,7 @@ pub fn legacy_catalog_entries() -> Vec<kotone_core::catalog::CatalogEntry> {
 /// 插件卡片要的（`plugins_list` 每项的 `remote`）：怎么连、要哪些 Key（填了没有）、信任没有、连接状态、服务器说的自己、
 /// 它的 MCP App 页面、三种第三方的哪一种（0.1 的 `needsUpgrade`）、清单（`kotoneManifest`）、观察项。
 pub fn describe(plugin: &RemotePlugin) -> Value {
-    let id = &plugin.manifest().id;
+    let id = &plugin.id;
     let server = plugin.server();
     let mut out = server.describe();
     match server.spec() {
@@ -982,7 +915,7 @@ pub fn preview(
             out["alreadyAdded"] = json!(plugins()
                 .iter()
                 .find(|p| p.server().spec().as_ref().is_ok_and(|s| *s == spec))
-                .map(|p| p.manifest().id.clone()));
+                .map(|p| p.id.clone()));
         }
         Err(error) => out["error"] = json!(error),
     }
@@ -1043,15 +976,15 @@ pub(crate) fn insert_for_test(plugin: Arc<RemotePlugin>) {
 
 #[cfg(test)]
 pub(crate) fn remove_for_test(id: &str) {
-    table().write().unwrap().retain(|p| p.manifest().id != id);
+    table().write().unwrap().retain(|p| p.id != id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn remote(id: &str, count: usize) -> Arc<dyn Plugin> {
-        test_plugin(id, count)
+    fn remote(id: &str, count: usize) -> Arc<PluginEntry> {
+        test_plugin(id, count).entry()
     }
 
     /// ADR 060：电脑操作的原语登记进目录、出口都关着时不占第三方插件的名字（出口开了再保留）。`input`、`screen` 两个前缀
@@ -1128,7 +1061,7 @@ mod tests {
         insert_for_test(test_plugin("model", 1));
         assert!(is_remote("model"));
         assert!(
-            as_plugins().iter().any(|p| p.manifest().id == "model"),
+            super::entries().iter().any(|p| p.id == "model"),
             "插件列表里有它"
         );
         assert_eq!(
@@ -1270,11 +1203,7 @@ mod tests {
         assert_eq!(card["needsUpgrade"], true);
         assert_eq!(card["kind"], "legacy");
         assert_eq!(card["watches"], json!([]));
-        assert_eq!(
-            plugin.manifest().games,
-            ["lol", "zzz"],
-            "0.1 清单的游戏照旧"
-        );
+        assert_eq!(plugin.games, ["lol", "zzz"], "0.1 清单的游戏照旧");
         // 工具照常（名字 <id>.<原名>）
         assert_eq!(
             plugin
@@ -1291,7 +1220,7 @@ mod tests {
         assert_eq!(none["needsUpgrade"], false);
         assert_eq!(none["problems"], json!([]));
         assert!(none["manifest"]["risk"].is_null());
-        assert!(plain.manifest().games.is_empty());
+        assert!(plain.games.is_empty());
     }
 
     /// 事件目录里的第三方事件来自新宿主：适配清单（和 0.2 清单）登记的进目录，挂在它的游戏上；插件关着时标着为什么不会
@@ -1591,10 +1520,13 @@ mod tests {
         let plugin = RemotePlugin::new("broken", server);
         assert!(plugin.tools().is_empty());
         assert_eq!(plugin.server().status(), tp::Status::Failed);
-        assert!(plugin.manifest().description.contains("配置不对"));
+        assert!(plugin.description.contains("配置不对"));
         assert!(plugin.server().error().unwrap().contains("要写 command"));
-        let m = plugin.manifest();
-        assert!(m.enabled_by_default && m.sources.is_empty() && m.pages.is_empty());
+        let m: &PluginEntry = &plugin;
+        // 页面：插件页拿到的清单里一直是空的（第 9d 期以前查的是合成的老清单的 `pages`，那就是这一份）
+        assert!(
+            m.enabled_by_default && m.sources.is_empty() && m.manifest_view()["pages"] == json!([])
+        );
         assert!(overview(&m.id).contains("只当数据"));
         // 0.2 清单的（接桥的）：数据开关和许可说明带进卡片（插件设置画开关、“风险和许可”里列出来），和内置插件同一套
         let bridged = test_plugin_with(
@@ -1609,7 +1541,7 @@ mod tests {
             }).to_string()}),
         );
         assert_eq!(bridged.server().kind(), tp::Kind::Bridge);
-        let m = bridged.manifest();
+        let m: &PluginEntry = &bridged;
         assert_eq!(m.sources.len(), 1);
         assert_eq!(m.sources[0].id, "activity");
         assert_eq!(m.sources[0].name, "收成的事件");
@@ -1619,14 +1551,21 @@ mod tests {
         assert_eq!(m.notices[0].links, ["https://example.com/farm"]);
         assert!(!bridged.manifest_stale());
         // 以前这里还查三种配置合成的清单都没有发到游戏的发法（`send_to_game` 空）：第 4 步 8d-3 旧清单里这个字段连同老的
-        // `[[send_to_game]]` 一起删了（ADR 068），谁都登记不了，不用再查；合成照旧不出错
-        for spec in [
-            Err("要写 command".to_string()),
-            ServerSpec::parse(&json!({"command": "npx", "args": ["-y", "x"]})),
-            ServerSpec::parse(&json!({"url": "https://example.com/mcp"})),
+        // `[[send_to_game]]` 一起删了（ADR 068），谁都登记不了，不用再查。以前还查三种配置合成老清单不出错（id 是给的短名）：
+        // 第 9d 期那一项直接写字段（[`entry`]，id 就是给的短名，出不了错），改查三种配置的说明各是哪一句
+        for (spec, expected) in [
+            (Err("要写 command".to_string()), "第三方插件（配置不对："),
+            (
+                ServerSpec::parse(&json!({"command": "npx", "args": ["-y", "x"]})),
+                "第三方插件：在你电脑上运行 ",
+            ),
+            (
+                ServerSpec::parse(&json!({"url": "https://example.com/mcp"})),
+                "第三方插件：连接 ",
+            ),
         ] {
-            let m = manifest("srv", &spec);
-            assert_eq!(m.id, "srv", "{m:?}");
+            let text = description(&spec);
+            assert!(text.starts_with(expected), "{text}");
         }
     }
 }
@@ -1656,22 +1595,14 @@ mod review_tests {
         );
         insert_for_test(plugin.clone());
         let settings = kotone_core::settings::Settings::default();
-        let hers = offers(
-            &settings,
-            &[plugin.clone() as Arc<dyn Plugin>],
-            Audience::Companion,
-        );
+        let hers = offers(&settings, &[plugin.entry()], Audience::Companion);
         let names: Vec<&str> = hers[0].tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, [format!("{id}.both"), format!("{id}.her")]);
         assert!(for_companion(id, &format!("{id}.both")));
         assert!(!for_companion(id, &format!("{id}.auto")));
         // 自动化的目录（程序里的 `tool()`、热键）：只给自动化的在，只给她的不在（第 3 步留下的旧问题：以前先按她的过滤，
         // 只给自动化的反而进不了自动化）
-        let automation = offers(
-            &settings,
-            &[plugin.clone() as Arc<dyn Plugin>],
-            Audience::Automation,
-        );
+        let automation = offers(&settings, &[plugin.entry()], Audience::Automation);
         let names: Vec<&str> = automation[0]
             .tools
             .iter()
@@ -1710,24 +1641,37 @@ mod review_tests {
         remove_for_test(id);
     }
 
-    /// 插件桥（`kotone_plugin::host::third_party::csp`）和外壳（`kotone_plugin_api::resource`）丢掉的 CSP 地址一样。
+    /// 外壳读第三方页面的 CSP 声明时丢掉哪些地址（规则在 `kotone_plugin::host::third_party::csp`）。第 9d 期以前外壳用老插件契约
+    /// 里抄的那一份，这条测试（原名 `both_csp_rules_agree`）对拍两份；老契约删了，外壳（[`resource_ui`]）也用插件桥那一份（只剩
+    /// 一份）：改成逐条写明这一份的结果（同一批地址一个不少，结果就是以前两份共同的结果），并查外壳读声明时用的确实是它。
     #[test]
-    fn both_csp_rules_agree() {
-        for source in [
-            "https://cdn.example.com/x.js",
-            "http://127.0.0.1:8080",
-            "localhost:3000",
-            "https://192.168.1.2",
-            "http://router.local",
-            "*.example.com",
-            "*",
-            "wss://live.example.com",
-            "http://100.80.0.1",
-            "ftp://x.example.com",
+    fn third_party_page_csp_drops_what_the_bridge_rule_drops() {
+        for (source, expected) in [
+            (
+                "https://cdn.example.com/x.js",
+                Some("https://cdn.example.com"),
+            ),
+            ("http://127.0.0.1:8080", None),
+            ("localhost:3000", None),
+            ("https://192.168.1.2", None),
+            ("http://router.local", None),
+            ("*.example.com", Some("*.example.com")),
+            ("*", None),
+            ("wss://live.example.com", Some("wss://live.example.com")),
+            ("http://100.80.0.1", None),
+            ("ftp://x.example.com", None),
         ] {
             assert_eq!(
-                kotone_plugin::host::third_party::csp::public_csp_source(source),
-                kotone_plugin_api::resource::public_csp_source(source),
+                kotone_plugin::host::third_party::csp::public_csp_source(source).as_deref(),
+                expected,
+                "{source}"
+            );
+            // 外壳读第三方页面的 `_meta.ui.csp` 走的就是这一份
+            let ui =
+                resource_ui(Some(&json!({"ui": {"csp": {"connectDomains": [source]}}}))).unwrap();
+            assert_eq!(
+                ui.csp.connect_domains,
+                expected.map(str::to_string).into_iter().collect::<Vec<_>>(),
                 "{source}"
             );
         }

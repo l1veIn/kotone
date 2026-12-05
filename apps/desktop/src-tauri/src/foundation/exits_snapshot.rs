@@ -2836,7 +2836,7 @@ fn known_tool_names() -> BTreeSet<String> {
         .map(|c| c.name.clone())
         .collect();
     // 走插件桥的内置插件（ADR 069 起；一期的老插件表 ADR 068 收尾删了）
-    for plugin in crate::plugins::host::builtin::adapters() {
+    for plugin in crate::plugins::host::builtin::entries() {
         names.extend(plugin.tools().into_iter().map(|t| t.name));
     }
     names

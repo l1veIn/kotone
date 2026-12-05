@@ -1,5 +1,5 @@
 //! Kotone 插件桥（ADR 065）：插件只有一种——照 Kotone 插件标准（`docs/plugin-standard.md`，0.2）写的 MCP 服务器。
-//! 这个 crate 是标准的官方 Rust 实现，以后替掉 `kotone-plugin-api`（第 4 步）；原来的 `kotone-remote-plugin` 第 5 期并进了
+//! 这个 crate 是标准的官方 Rust 实现，第 4 步替掉了老插件契约（ADR 068 收尾第 9d 期删了那个 crate）；原来的 `kotone-remote-plugin` 第 5 期并进了
 //! `host::third_party`（玩家 `mcp.json` 里的第三方插件由新宿主起）。
 //!
 //! 现在（ADR 065 第 1 期）只有**标准里的类型**（默认特性）：

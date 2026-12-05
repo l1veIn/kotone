@@ -87,7 +87,7 @@ fn ready(capability: &Capability, readiness: &Readiness) -> (bool, Option<String
 }
 
 /// capabilities 里的一条（`tools` 数组的项）。本体用 ToolSpec 登记的（带 `_meta`）另有 `untrustedResult` 和 `_meta`，
-/// 和插件的工具一样（`kotone_plugin_api::ToolSpec::body_service_spec`）。
+/// 和插件的工具一样（`kotone_core::catalog::tool::ToolSpec::body_service_spec`）。
 pub fn service_spec(capability: &Capability, readiness: &Readiness) -> Value {
     let (ready, reason) = ready(capability, readiness);
     let mut spec = json!({

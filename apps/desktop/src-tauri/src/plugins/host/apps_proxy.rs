@@ -26,8 +26,12 @@ use hyper::header::{
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use kotone_plugin_api::resource::normalize_csp_source;
-use kotone_plugin_api::{valid_asset_path, Asset, BoxFuture, Csp, Resource};
+/// 素材路径的写法（`kotone_plugin::assets::valid_path`，插件桥那边查的是同一份）。
+pub(crate) use kotone_plugin::assets::valid_path as valid_asset_path;
+use kotone_plugin::host::third_party::csp::normalize_csp_source;
+
+use super::apps::{Asset, Csp, Resource};
+use crate::plugins::plugins::BoxFuture;
 use kotone_tools::ids::SecretToken;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -332,10 +336,18 @@ mod tests {
             let resource = if page != "tier" {
                 Err("不是 App".into())
             } else {
-                Ok(Resource::app("ui://kotone/lol/tier", HTML).csp(Csp {
-                    resource_domains: vec!["https://raw.communitydragon.org".into()],
-                    ..Csp::default()
-                }))
+                Ok(Resource {
+                    uri: "ui://kotone/lol/tier".into(),
+                    mime_type: super::super::apps::APP_MIME.into(),
+                    text: HTML.into(),
+                    ui: super::super::apps::ResourceUi {
+                        csp: Csp {
+                            resource_domains: vec!["https://raw.communitydragon.org".into()],
+                            ..Csp::default()
+                        },
+                        prefers_border: None,
+                    },
+                })
             };
             Box::pin(async move { resource })
         }

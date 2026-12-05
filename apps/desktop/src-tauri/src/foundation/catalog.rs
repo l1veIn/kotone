@@ -280,8 +280,8 @@ impl Reply {
     }
 }
 
-impl From<kotone_plugin_api::ToolResult> for Reply {
-    fn from(result: kotone_plugin_api::ToolResult) -> Self {
+impl From<kotone_core::catalog::tool::ToolResult> for Reply {
+    fn from(result: kotone_core::catalog::tool::ToolResult) -> Self {
         Self {
             content: result.content,
             structured: result.structured_content,
@@ -552,12 +552,13 @@ mod tests {
     /// 程序拿到的是结构化结果（`lol.match` 的那份），没有就是给她的那份；热键弹幕那一行看给她的那份。
     #[test]
     fn programs_get_the_structured_result_when_there_is_one() {
-        let mut result = kotone_plugin_api::ToolResult::content(json!("这局 12:30，3 比 5"));
+        let mut result =
+            kotone_core::catalog::tool::ToolResult::content(json!("这局 12:30，3 比 5"));
         result.structured_content = Some(json!({"status": "ok", "gameTime": 750}));
         let reply = Reply::from(result);
         assert_eq!(reply.for_program()["gameTime"], 750);
         assert_eq!(reply.content, json!("这局 12:30，3 比 5"));
-        let plain = Reply::from(kotone_plugin_api::ToolResult::content(
+        let plain = Reply::from(kotone_core::catalog::tool::ToolResult::content(
             json!({"status": "need_login"}),
         ));
         assert_eq!(plain.for_program(), &json!({"status": "need_login"}));

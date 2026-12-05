@@ -3,13 +3,13 @@
 //! 风险说明、许可照清单；首页 5b 搬进插件（以前的地址改到插件的首页）；以前推送的卡片地址显示成插件的卡片。
 
 use super::*;
-use kotone_plugin_api::Visibility;
+use kotone_core::catalog::tool::Visibility;
 
-fn adapter() -> &'static Arc<dyn Plugin> {
-    adapters()
+fn adapter() -> &'static Arc<PluginEntry> {
+    entries()
         .iter()
-        .find(|p| p.manifest().id == kotone_plugin_genshin::ID)
-        .expect("原神包成了老插件")
+        .find(|p| p.id == kotone_plugin_genshin::ID)
+        .expect("原神在插件表里")
 }
 
 /// 一个工具在老表里的一格一格：（名字，副作用标记，给谁，马上返回，不可信，要哪些数据开关）。
@@ -103,7 +103,7 @@ fn genshin_tools_keep_their_old_cells() {
 /// 清单 `[[pages]]` 放插件自己的首页；以前的首页地址和以前推送的卡片地址都改到插件的（`ui.open`、旧对话里的卡片）。
 #[test]
 fn the_old_manifest_carries_sources_notices_and_the_moved_home_page() {
-    let m = adapter().manifest();
+    let m: &PluginEntry = adapter();
     let bridge = kotone_plugin::Manifest::from_toml(kotone_plugin_genshin::MANIFEST).unwrap();
     assert_eq!(m.name, "原神");
     assert_eq!(m.description, bridge.description);
@@ -124,7 +124,7 @@ fn the_old_manifest_carries_sources_notices_and_the_moved_home_page() {
     assert_eq!(m.notices.len(), 1);
     assert_eq!(m.notices[0].title, "BetterGI（GPL-3.0）");
     // 外壳里的页面删完了（5b）：老表不列页面，首页是插件清单里的
-    assert!(m.pages.is_empty(), "{:?}", m.pages);
+    assert_eq!(m.manifest_view()["pages"], json!([]));
     assert_eq!(
         page_of(kotone_plugin_genshin::HOME_PAGE),
         Some((kotone_plugin_genshin::ID.to_string(), "原神".to_string()))
@@ -163,15 +163,19 @@ fn the_old_manifest_carries_sources_notices_and_the_moved_home_page() {
 /// “驱动 BetterGI”关着：她、自动化、外部 Agent、页面的工具清单里没有 genshin.*（老表照 `needs` 认）；调了回以前那句（不叫插件）。
 #[test]
 fn the_source_switch_hides_and_refuses_the_tools() {
-    let plugin = BridgePlugin::new(find(kotone_plugin_genshin::ID).unwrap());
+    let builtin = find(kotone_plugin_genshin::ID).unwrap();
+    let plugin = entry_of(builtin);
+    let PluginKind::Builtin { tools, needs } = &plugin.kind else {
+        unreachable!("内置插件")
+    };
     let mut settings = kotone_core::settings::Settings::default();
     let entry = settings
         .plugins
         .entry(kotone_plugin_genshin::ID.into())
         .or_default();
     entry.enabled = Some(true);
-    let m = &plugin.manifest;
-    for tool in &plugin.tools {
+    let m = &plugin;
+    for tool in tools {
         assert!(
             crate::plugins::plugins::source_enabled(&settings, m, &tool.needs[0]),
             "{}",
@@ -196,15 +200,18 @@ fn the_source_switch_hides_and_refuses_the_tools() {
         kotone_plugin_genshin::TOOL_STOP,
         kotone_plugin_genshin::TOOL_WEBHOOK,
     ] {
-        let refused = plugin.source_off(tool, |_| false).expect(tool);
+        let refused = source_off(&plugin, needs, tool, |_| false).expect(tool);
         assert_eq!(
             refused.content,
             json!({"status": "disabled", "text": "原神插件的“驱动 BetterGI”关着"}),
             "{tool}"
         );
-        assert!(plugin.source_off(tool, |_| true).is_none(), "{tool}");
+        assert!(
+            source_off(&plugin, needs, tool, |_| true).is_none(),
+            "{tool}"
+        );
     }
     // 别的插件的工具没写 needs：不挡
-    let music = BridgePlugin::new(find("music").unwrap());
-    assert!(music.source_off("music.state", |_| false).is_none());
+    let music = find("music").unwrap();
+    assert!(source_off(&entry_of(music), music.needs, "music.state", |_| false).is_none());
 }

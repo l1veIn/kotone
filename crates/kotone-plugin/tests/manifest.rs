@@ -1042,6 +1042,34 @@ fn sources_and_notices_rejections() {
         &with("[[sources]]\nid = \"cloud\"\nname = \"云\"\nprivate = true\n"),
         "private",
     );
+    // 许可说明（第 9d 期审查补的，以前老插件契约的 `notices_are_parsed_and_checked` 查过）：id 的写法、id 重名、没有正文、
+    // 只写了 `https://`、链接里有空白、不认得的字段
+    rejects(
+        &with("[[notices]]\nid = \"Icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\n"),
+        "notices[0].id",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\n[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\n"),
+        "notices[1].id",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"  \"\n"),
+        "notices[0]",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\nlinks = [\"https://\"]\n"),
+        "notices[0].links[0]",
+    );
+    rejects(
+        &with("[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\nlinks = [\"https://example.com/a b\"]\n"),
+        "notices[0].links[0]",
+    );
+    unreadable(
+        &with(
+            "[[notices]]\nid = \"icons\"\ntitle = \"图标\"\nbody = \"CC BY\"\nlicense = \"MIT\"\n",
+        ),
+        "license",
+    );
 }
 
 #[test]

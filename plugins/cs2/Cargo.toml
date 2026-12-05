@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 # 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
-# （`cargo tree -p kotone-plugin-cs2` 里没有 kotone-core、kotone-platform-windows、kotone-plugin-api）。事件、状态表、数据源状态、
+# （`cargo tree -p kotone-plugin-cs2` 里没有 kotone-core、kotone-platform-windows）。事件、状态表、数据源状态、
 # 设置、日志都经桥（宿主服务）；找 Steam 里的 CS2（读注册表、libraryfolders.vdf、appmanifest_730.acf）、看 CS2 开着没有的那一小段
 # 平台代码在自己的 src/steam.rs、src/system.rs（第 4 步 7a 以前由外壳从游戏库插件交进来）。
 [dependencies]

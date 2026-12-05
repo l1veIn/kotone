@@ -400,7 +400,7 @@ fn regroup<M: Entry>(moved: &[M], removed: &[M]) -> Vec<M> {
     out
 }
 
-// ---------- 卡片的样子（以前 `kotone_plugin_api` 的 `PushCard` / `PushLine` / `PushCell` / `PushTone` / `PushOutcome`） ----------
+// ---------- 卡片的样子（以前老插件契约的 `PushCard` / `PushLine` / `PushCell` / `PushTone` / `PushOutcome`） ----------
 
 /// 一行字：几格（最多 [`Line::MAX_CELLS`] 格）。存进对话记录的 `line`（`{cells: [{text, tone?}]}`），悬浮窗的气泡里显示它。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -746,7 +746,7 @@ mod tests {
         .is_none());
     }
 
-    /// 卡片记进聊天前截字（以前 `kotone_plugin_api::Push::shaped` 里不看清单的那一半，第 9b 期搬来）：一行最多 3 格、空的格
+    /// 卡片记进聊天前截字（以前老插件契约的 `Push::shaped` 里不看清单的那一半，第 9b 期搬来）：一行最多 3 格、空的格
     /// 去掉、每格最多 12 个字；只有一格的一行是一整句（同传翻好的一句），最多 40 个字；摘要最多 160 字；key、页面名字去掉空白。
     #[test]
     fn posts_are_shaped_before_they_are_recorded() {

@@ -2650,7 +2650,6 @@ dependencies = [
  "kotone-ai",
  "kotone-core",
  "kotone-exec",
- "kotone-plugin-api",
  "kotone-script",
  "kotone-tools",
  "serde",
@@ -2814,16 +2813,6 @@ dependencies = [
  "tower-service",
  "windows 0.61.3",
  "zip",
-]
-
-[[package]]
-name = "kotone-plugin-api"
-version = "0.1.0"
-dependencies = [
- "kotone-core",
- "serde",
- "serde_json",
- "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -3010,7 +2999,6 @@ dependencies = [
  "kotone-ocr",
  "kotone-platform-windows",
  "kotone-plugin",
- "kotone-plugin-api",
  "kotone-plugin-cs2",
  "kotone-plugin-game-library",
  "kotone-plugin-game-voice",

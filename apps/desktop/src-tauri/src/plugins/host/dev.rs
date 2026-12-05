@@ -358,7 +358,6 @@ mod tests {
         use kotone_core::catalog::{Caller, EventCatalog};
         use kotone_plugin::host::third_party::{Kind, Server, ServerSpec};
         use kotone_plugin::host::{HostConfig, PluginHost};
-        use kotone_plugin_api::Plugin;
         use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Triggers};
         use serde_json::{json, Value};
 
@@ -434,7 +433,6 @@ mod tests {
             // 数据开关带进插件卡片（默认关）
             let plugin = super::super::third_party::RemotePlugin::new("steam", server.clone());
             let source = plugin
-                .manifest()
                 .sources
                 .iter()
                 .find(|s| s.id == "activity")
@@ -486,7 +484,6 @@ mod tests {
 
         use kotone_plugin::host::third_party::{Kind, Server, ServerSpec};
         use kotone_plugin::host::{HostConfig, NoServices, PluginHost};
-        use kotone_plugin_api::Plugin;
         use serde_json::{json, Value};
 
         let repo = |var: &str| {

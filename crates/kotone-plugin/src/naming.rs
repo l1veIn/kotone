@@ -237,6 +237,16 @@ pub fn valid_language_tag(tag: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// 插件 id 的写法（ADR 068 收尾第 9d 期从老插件契约的 `ids` 搬来：外壳给第三方插件分“名字撞了 / 写法
+    /// 不对”以前用那一份 `valid_id`，现在用这一份），断言一条没改。
+    #[test]
+    fn valid_ids() {
+        assert!(valid_id("game-voice"));
+        assert!(!valid_id("Voice"));
+        assert!(!valid_id("-a"));
+        assert!(!valid_id(""));
+    }
+
     #[test]
     fn ids() {
         for ok in ["hello", "steam", "my-plugin", "a1", "x"] {

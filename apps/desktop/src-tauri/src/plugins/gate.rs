@@ -186,8 +186,8 @@ pub fn player_started() -> &'static kotone_core::stop::PlayerStarted {
     MARKS.get_or_init(Default::default)
 }
 
-/// 宿主交给一个插件的那一份（`plugins::PluginScope`）里管放行的部分：标“玩家开的”先问它（拒绝时它记日志）。两种来历：插件自己的
-/// 后台（[`HostGate::background`]）、调插件工具的那一次（[`HostGate::for_call`]）。只拿插件 id（ADR 068 收尾以前拿整份旧清单，
+/// 宿主交给一个插件的那一份（`plugins::PluginScope`）里管放行的部分：标“玩家开的”先问它（拒绝时它记日志）。来历：调插件工具的
+/// 那一次（[`HostGate::for_call`]）；没有调用范围的（`plugins::PlayerMarks` 默认的那一份）一律标不上。只拿插件 id（ADR 068 收尾以前拿整份旧清单，
 /// 名字给 `Host::say` 的拒绝用，那道门删了）。
 #[derive(Clone)]
 pub struct HostGate {
@@ -196,14 +196,6 @@ pub struct HostGate {
 }
 
 impl HostGate {
-    /// 插件自己的后台（设置变了）那一份：没有调用范围。
-    pub fn background(plugin: &str) -> Self {
-        Self {
-            plugin: plugin.to_string(),
-            call: None,
-        }
-    }
-
     /// 调插件工具那一次的那一份。
     pub fn for_call(plugin: &str, scope: CallScope) -> Self {
         Self {
@@ -217,7 +209,7 @@ impl HostGate {
         Err(refusal)
     }
 
-    /// `Host::mark_player_started`：照这一次调用的来历（[`started_by`]）在 `marks` 里标上；不是那两种时机就拒绝（记日志）。
+    /// `PlayerMarks::mark_player_started`：照这一次调用的来历（[`started_by`]）在 `marks` 里标上；不是那两种时机就拒绝（记日志）。
     pub fn mark_player_started(
         &self,
         marks: &kotone_core::stop::PlayerStarted,
@@ -244,7 +236,7 @@ impl HostGate {
         }
     }
 
-    /// `Host::clear_player_started`。
+    /// `PlayerMarks::clear_player_started`。
     pub fn clear_player_started(&self, marks: &kotone_core::stop::PlayerStarted, key: &str) {
         marks.clear(&self.plugin, key);
     }

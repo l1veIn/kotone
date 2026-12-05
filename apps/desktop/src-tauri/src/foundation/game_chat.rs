@@ -231,7 +231,7 @@ pub async fn body_tool(
     caller: &str,
     who: kotone_core::catalog::Caller,
     deadline: Option<Instant>,
-) -> Result<kotone_plugin_api::ToolResult, String> {
+) -> Result<kotone_core::catalog::tool::ToolResult, String> {
     match tool {
         kotone_agent::body::TOOL_GAME_CHAT => {
             let auto_send = app
@@ -246,7 +246,7 @@ pub async fn body_tool(
             request.deadline = deadline.map(service_deadline);
             send_to_game_chat(app, caller, request)
                 .await
-                .map(kotone_plugin_api::ToolResult::content)
+                .map(kotone_core::catalog::tool::ToolResult::content)
         }
         _ => Err(format!("本体没有 {tool} 这个工具")),
     }

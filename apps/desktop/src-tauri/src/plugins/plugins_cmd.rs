@@ -31,7 +31,7 @@ pub async fn plugin_call(
 /// 开的”）。6b 以前还能替玩家对她说一句（`Host::player_says`，同传页面的开始 / 停止），换成首页跑同传自带的自动化以后删了。
 #[tauri::command]
 pub fn plugin_page_clicked(plugin: String) {
-    if super::plugins::builtins().any(|p| p.manifest().id == plugin) {
+    if super::plugins::builtins().any(|p| p.id == plugin) {
         super::gate::page_clicks().record(&plugin, std::time::Instant::now());
     }
 }

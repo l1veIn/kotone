@@ -183,9 +183,11 @@ pub fn screen_text(
     process: &str,
     region: [f64; 4],
     local_only: bool,
-) -> Result<Vec<kotone_plugin_api::ScreenText>, String> {
+) -> Result<Vec<kotone_plugin::bridge::ScreenText>, String> {
     if local_only {
-        if let kotone_plugin_api::LocalOcr::Missing { .. } = super::ocr_engines::local_status(app) {
+        if let kotone_plugin::bridge::LocalOcr::Missing { .. } =
+            super::ocr_engines::local_status(app)
+        {
             return Err("没有装好的本地文字识别模型".into());
         }
     }
@@ -210,7 +212,7 @@ pub fn screen_text(
         .into_iter()
         .filter_map(|(text, rect)| {
             let [x, y, w, h] = rect?;
-            Some(kotone_plugin_api::ScreenText {
+            Some(kotone_plugin::bridge::ScreenText {
                 text,
                 rect: [rx + x * rw, ry + y * rh, w * rw, h * rh],
             })

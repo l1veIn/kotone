@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 # 插件只依赖插件桥（锚点文件夹规矩 2、ADR 068）：kotone-plugin 的默认特性，不带 Kotone 本体
-# （`cargo tree -p kotone-plugin-music` 里没有 kotone-core、kotone-plugin-api、kotone-platform-windows）。登录小窗、
+# （`cargo tree -p kotone-plugin-music` 里没有 kotone-core、kotone-platform-windows）。登录小窗、
 # 小窗里的 Cookie、登录凭据（凭据库）、日志、伙伴在不在出声、“玩家开的”标记都经桥（宿主服务）；接口请求、边下边放的
 # 音频流、解码和放音在自己的 src/。
 [dependencies]

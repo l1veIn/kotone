@@ -9,10 +9,10 @@
 
 use std::time::Instant;
 
+use kotone_core::catalog::tool::ToolResult;
 use kotone_core::catalog::Caller;
 use kotone_core::input_lock::INPUT_LOCK_WAIT;
 use kotone_core::output::method::{Method, MethodCall, MethodChoices, MethodTable, GAME_VOICE_SAY};
-use kotone_plugin_api::ToolResult;
 use serde_json::json;
 use tauri::{AppHandle, Manager};
 

@@ -358,7 +358,7 @@ pub(crate) fn take_ask(automation: &str, namespace: &str) -> Result<(), String> 
 pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
     crate::plugins::plugins::builtins()
         .map(|plugin| {
-            let manifest = plugin.manifest();
+            let manifest: &crate::plugins::plugins::PluginEntry = plugin;
             (manifest.id.clone(), manifest.games.clone())
         })
         .collect()
@@ -369,8 +369,7 @@ pub(crate) fn builtin_game_plugins() -> Vec<(String, Vec<String>)> {
 fn game_plugins() -> GamePlugins {
     let mut plugins = builtin_game_plugins();
     for plugin in crate::plugins::host::third_party::plugins() {
-        let manifest = kotone_plugin_api::Plugin::manifest(plugin.as_ref());
-        plugins.push((manifest.id.clone(), manifest.games.clone()));
+        plugins.push((plugin.id.clone(), plugin.games.clone()));
     }
     if let Some(host) = crate::plugins::host::host() {
         for id in host.ids() {

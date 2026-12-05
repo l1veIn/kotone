@@ -21,9 +21,8 @@ kotone-tools = { path = "crates/kotone-tools" }
 kotone-ocr = { path = "crates/kotone-ocr" }
 kotone-script = { path = "crates/kotone-script" }
 kotone-exec = { path = "crates/kotone-exec" }
-kotone-plugin-api = { path = "crates/kotone-plugin-api" }
 # 插件桥（ADR 065）：插件标准 0.2 的类型、清单检查、SDK 和宿主（第三方插件也在宿主里，原 kotone-remote-plugin 第 5 期并进来）；
-# 第 4 步再替掉 kotone-plugin-api
+# 第 4 步替掉了老插件契约（ADR 068 收尾第 9d 期删了那个 crate）
 kotone-plugin = { path = "crates/kotone-plugin" }
 # 跑通插件桥的小插件（ADR 065 第 4 期）：kotone-plugin 和外壳的测试拿它在真宿主里跑；正式版不带它（只是 dev-dependency）
 hello = { path = "crates/kotone-plugin/examples/hello" }

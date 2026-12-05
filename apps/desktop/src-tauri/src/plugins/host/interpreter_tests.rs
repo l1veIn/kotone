@@ -5,22 +5,22 @@
 //! 和外壳替它做的过渡那一层：这里锁它们都没了，旧对话里的旧卡片地址经 `OLD_PAGES` 落到她用 card 放的那一种样子。
 //!
 //! 以前在插件 crate 里（`src/lib.rs` 的 `manifest_and_tools_agree`、`messages_match_the_manifest`）：它们要老插件契约
-//! （`kotone-plugin-api`）的清单和宿主，插件搬上桥以后只依赖 `kotone-plugin`，所以搬到外壳这边；改了的写在旁边。
+//! （第 9d 期删了）的清单和宿主，插件搬上桥以后只依赖 `kotone-plugin`，所以搬到外壳这边；改了的写在旁边。
 
+use kotone_core::catalog::tool::Visibility;
 use kotone_core::catalog::Caller;
 use kotone_plugin::host::{HostConfig, PluginHost, Services};
-use kotone_plugin_api::Visibility;
 use kotone_plugin_interpreter as interpreter;
 use serde_json::Map;
 
 use super::*;
 use crate::plugins::gate::{CallEnd, CallScope};
 
-fn adapter() -> &'static Arc<dyn Plugin> {
-    adapters()
+fn adapter() -> &'static Arc<PluginEntry> {
+    entries()
         .iter()
-        .find(|p| p.manifest().id == interpreter::ID)
-        .expect("同传包成了老插件")
+        .find(|p| p.id == interpreter::ID)
+        .expect("同传在插件表里")
 }
 
 /// 一个工具在老表里的一格一格：（名字，副作用标记，给谁，马上返回，不可信，要哪些数据开关）。
@@ -180,7 +180,7 @@ fn interpreter_tools_keep_their_old_cells() {
 /// 里写着同传、不再写推送。
 #[test]
 fn the_old_manifest_parts_carry_over() {
-    let m = adapter().manifest();
+    let m: &PluginEntry = adapter();
     let bridge = parse(find(interpreter::ID).unwrap());
     assert_eq!(m.id, "interpreter");
     assert_eq!(
@@ -188,9 +188,24 @@ fn the_old_manifest_parts_carry_over() {
         (&bridge.name, &bridge.description)
     );
     assert!(m.enabled_by_default, "同传以前一直能用：默认开");
-    assert!(m.pages.is_empty() && m.events.is_empty());
+    let view = m.manifest_view();
+    assert!(view["pages"] == json!([]) && view["events"] == json!([]));
     // 给她的规矩并进了技能（以前查清单 `[agent]` 段的 rule 是空的；那一段 ADR 068 收尾整个删了，清单里写不了规矩）
-    m.check_tools(&adapter().tools()).unwrap();
+    // 工具的检查（老插件契约的 `Manifest::check_tools`，第 9d 期跟着契约删了，照原样写在这里）：名字以 `<id>.` 开头（或就是
+    // id）、不重名，至少给她或给页面，页面是清单里的（清单不列页面：就是没有），要的开关是自己的，参数顶层是 object
+    let mut names = std::collections::HashSet::new();
+    for tool in adapter().tools() {
+        let ours = tool.name == m.id || tool.name.starts_with(&format!("{}.", m.id));
+        assert!(ours && names.insert(tool.name.clone()), "{}", tool.name);
+        assert!(!tool.visibility.is_empty(), "{}", tool.name);
+        assert!(tool.page.is_none(), "{}", tool.name);
+        assert!(
+            tool.needs.iter().all(|n| m.source(n).is_some()),
+            "{}",
+            tool.name
+        );
+        assert_eq!(tool.parameters["type"], "object", "{}", tool.name);
+    }
     // 她的做法（技能）：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用新的听的工具、每句用 card 原地更新
     // “这局的同传”（要弹幕时再用 danmaku）、玩家说“停止同传 / 别听了”时 agent.stop；写明不要拿伙伴的“听某个程序”当同传
     let (_, skill) = interpreter::SKILLS
@@ -213,7 +228,11 @@ fn the_old_manifest_parts_carry_over() {
     }
     assert!(!skill.contains("interpreter.show"), "技能里没有旧工具");
     assert!(
-        m.page("ui://kotone/interpreter/home").is_none(),
+        !view["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["uri"] == "ui://kotone/interpreter/home"),
         "旧首页换成 MCP App 首页"
     );
     assert_eq!(
@@ -230,8 +249,8 @@ fn the_old_manifest_parts_carry_over() {
         moved_page("ui://kotone/interpreter/lines"),
         Some("ui://kotone/companion/lines")
     );
-    assert!(m.adapter.is_none());
-    assert_eq!(m.event_scope(), m.id);
+    // 没有适配器（老清单的 `adapter`；事件的范围就是插件 id）：发给界面的清单里这一项是 null，不是缺着
+    assert_eq!(view.get("adapter"), Some(&Value::Null));
     assert!(m.games.is_empty());
     // 新清单：只有“听到一句”（不可信、不给外部 Agent）
     let names: Vec<&str> = bridge.events.iter().map(|e| e.name.as_str()).collect();
@@ -280,7 +299,7 @@ async fn plugin_host(settings: Value) -> (PluginHost, tempfile::TempDir) {
     (host, home)
 }
 
-/// 一次调用的那份宿主（外壳的 `plugins::PluginScope::for_call`，这里不用 `AppHandle`）。第 9c 期以前它还把报到游戏上的事记下来
+/// 一次调用的那一份（外壳的 `plugins::PluginScope::for_call`；“玩家开的”这里不标，用 `PlayerMarks` 默认的拒绝）。第 9c 期以前它还把报到游戏上的事记下来
 /// （同传不该报）：老宿主报事件（`Host::game_event`）那一路 ADR 068 收尾删了，同传的事件走插件桥。
 struct Scope;
 
@@ -292,21 +311,7 @@ impl Scope {
     }
 }
 
-impl Host for Scope {
-    fn plugin(&self) -> &str {
-        interpreter::ID
-    }
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn source_enabled(&self, _: &str) -> bool {
-        true
-    }
-    fn settings(&self) -> Value {
-        json!({})
-    }
-    fn spawn(&self, _: BoxFuture<'static, ()>) {}
-}
+impl crate::plugins::plugins::PlayerMarks for Scope {}
 
 async fn call(
     host: &PluginHost,
