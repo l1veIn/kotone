@@ -673,6 +673,8 @@ fn only_the_allowlist_can_be_set_directly() {
         [
             "kotone.assistant.speech_rate",
             "kotone.assistant.speech_volume",
+            "kotone.output.bubble.card_mode",
+            "kotone.output.chat_stream_fold",
             "kotone.output.danmaku.color",
             "kotone.output.danmaku.emote",
             "kotone.output.danmaku.font_size",
@@ -2108,4 +2110,176 @@ fn switching_an_automation_is_judged_like_set_params() {
     )
     .unwrap_err();
     assert!(error.contains("配置目录里没有"), "{error}");
+}
+
+/// 主聊天页轻流水收纳与小窗卡片显示模式接入配置目录：口语可搜到、在白名单内、改后生成可读回执且可按 change_id / keys 撤销。
+#[test]
+fn chat_stream_fold_and_bubble_card_mode_config_ops_roundtrip() {
+    use crate::output::settings::{BubbleCardMode, ChatStreamFold};
+
+    const CHAT_FOLD: &str = "kotone.output.chat_stream_fold";
+    const CARD_MODE: &str = "kotone.output.bubble.card_mode";
+
+    let f = fixture();
+    let her = Caller::companion();
+    let settings = f.store.settings();
+
+    // 口语搜索可命中两项
+    let card_hit = search(kotone(), &settings, "小窗改成只显示摘要", None, false);
+    assert!(
+        card_hit.fields.iter().any(|item| item["key"] == CARD_MODE),
+        "{card_hit:?}"
+    );
+    let fold_hit = search(kotone(), &settings, "聊天流水全部展开", None, false);
+    assert!(
+        fold_hit.fields.iter().any(|item| item["key"] == CHAT_FOLD),
+        "{fold_hit:?}"
+    );
+
+    let card_desc = describe(kotone(), kotone().get(CARD_MODE).unwrap(), &settings);
+    assert_eq!(card_desc["settable"], true);
+    assert_eq!(card_desc["default"], "full");
+    assert_eq!(card_desc["options"], json!(["full", "summary"]));
+    assert_eq!(card_desc["optionNames"]["summary"], "仅显示摘要");
+
+    let fold_desc = describe(kotone(), kotone().get(CHAT_FOLD).unwrap(), &settings);
+    assert_eq!(fold_desc["settable"], true);
+    assert_eq!(fold_desc["default"], "live");
+    assert_eq!(
+        fold_desc["options"],
+        json!(["live", "after_turn", "expand", "hide"])
+    );
+    assert_eq!(fold_desc["optionNames"]["after_turn"], "稍后收纳");
+
+    // 非法枚举值被整批拒绝，不落盘、不记历史
+    let bad = set(
+        kotone(),
+        &f.store,
+        &f.history,
+        &her,
+        &[
+            change(CHAT_FOLD, json!("expand")),
+            change(CARD_MODE, json!("compact")),
+        ],
+        "试试非法枚举",
+    )
+    .unwrap_err();
+    assert!(
+        bad.starts_with(NOTHING_CHANGED) && bad.contains(CARD_MODE),
+        "{bad}"
+    );
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::Live
+    );
+    assert_eq!(
+        f.store.snapshot().output.bubble.card_mode,
+        BubbleCardMode::Full
+    );
+    assert!(f.history.read().is_empty());
+
+    // 正常修改两项 → 回执带选项中文名、diff 准确列出
+    let outcome = set(
+        kotone(),
+        &f.store,
+        &f.history,
+        &her,
+        &[
+            change(CHAT_FOLD, json!("expand")),
+            change(CARD_MODE, json!("summary")),
+        ],
+        "玩家说小窗改成只显示摘要，聊天流水全部展开",
+    )
+    .unwrap();
+    let change_id = outcome.change_id.clone().unwrap();
+    assert_eq!(
+        outcome.summary,
+        "把聊天轻流水收纳方式 「实时收纳」 → 「全部展开」；把小窗卡片显示模式 「完整内容」 → 「仅显示摘要」"
+    );
+    assert_eq!(
+        outcome.paths,
+        ["output.chatStreamFold", "output.bubble.cardMode"]
+    );
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::Expand
+    );
+    assert_eq!(
+        f.store.snapshot().output.bubble.card_mode,
+        BubbleCardMode::Summary
+    );
+
+    let settings = f.store.settings();
+    let diffed = diff(kotone(), &settings, &f.history, None);
+    let keys: Vec<&str> = diffed["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [CARD_MODE, CHAT_FOLD]);
+
+    // 按 change_id 撤销 → 完全恢复默认
+    let undone = revert(
+        kotone(),
+        &f.store,
+        &f.history,
+        &Caller::Player,
+        &RevertTarget::Change(change_id),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        undone.summary,
+        "把聊天轻流水收纳方式 「全部展开」 → 「实时收纳」；把小窗卡片显示模式 「仅显示摘要」 → 「完整内容」"
+    );
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::Live
+    );
+    assert_eq!(
+        f.store.snapshot().output.bubble.card_mode,
+        BubbleCardMode::Full
+    );
+
+    // 改到 after_turn / hide 再按键恢复默认
+    set(
+        kotone(),
+        &f.store,
+        &f.history,
+        &her,
+        &[change(CHAT_FOLD, json!("after_turn"))],
+        "稍后收纳",
+    )
+    .unwrap();
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::AfterTurn
+    );
+    set(
+        kotone(),
+        &f.store,
+        &f.history,
+        &her,
+        &[change(CHAT_FOLD, json!("hide"))],
+        "隐藏轻流水",
+    )
+    .unwrap();
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::Hide
+    );
+    revert(
+        kotone(),
+        &f.store,
+        &f.history,
+        &her,
+        &RevertTarget::Keys(vec![CHAT_FOLD.into()]),
+        Some("恢复默认收纳"),
+    )
+    .unwrap();
+    assert_eq!(
+        f.store.snapshot().output.chat_stream_fold,
+        ChatStreamFold::Live
+    );
 }

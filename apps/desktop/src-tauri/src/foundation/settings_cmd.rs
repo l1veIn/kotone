@@ -223,6 +223,12 @@ fn apply_update(
     fillers::refresh(&app);
     // 引擎/模型/模式可能经 patch 变更 → restartNeeded 推导依赖最新配置，推送全量状态
     runtime::snapshot_and_emit(&app, None);
+    // 统一广播设置变更（前端 patchSettings / settings.update / config.set / config.revert 都走这里），
+    // 确保主窗口与悬浮窗都能及时同步最新配置（如小窗卡片显示模式、轻流水收纳方式）。
+    {
+        use tauri::Emitter as _;
+        let _ = app.emit("kotone://settings-changed", &updated);
+    }
     Ok(updated)
 }
 
@@ -240,10 +246,7 @@ pub(crate) fn update_settings_expecting(
     patch: serde_json::Value,
     expect: &[(String, serde_json::Value)],
 ) -> Result<Settings, String> {
-    use tauri::Emitter as _;
-    let updated = apply_update(app.clone(), app.state(), patch, expect)?;
-    let _ = app.emit("kotone://settings-changed", &updated);
-    Ok(updated)
+    apply_update(app.clone(), app.state(), patch, expect)
 }
 
 #[tauri::command]

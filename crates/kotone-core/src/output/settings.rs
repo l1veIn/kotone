@@ -30,6 +30,9 @@ pub struct OutputConfig {
     pub overlay: OverlayConfig,
     /// 说话队列的参数（ADR 073 第 1 期从写死的常量开放成配置）。新字段，缺省和以前写死的一样。
     pub speech: SpeechSettings,
+    /// 主聊天页局内轻流水的收纳方式（新字段，缺省 `live` = 实时收纳）。
+    #[serde(default)]
+    pub chat_stream_fold: ChatStreamFold,
 }
 
 impl Default for OutputConfig {
@@ -40,8 +43,25 @@ impl Default for OutputConfig {
             bubble: BubbleConfig::default(),
             overlay: OverlayConfig::default(),
             speech: SpeechSettings::default(),
+            chat_stream_fold: ChatStreamFold::default(),
         }
     }
+}
+
+/// 主聊天页局内轻流水的收纳方式（`output.chatStreamFold`）。不认识的值按实时收纳处理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatStreamFold {
+    /// 稍后收纳：当前最底部的流水保持展开，出现新对话或大卡片后自动折叠之前的连续轻流水。
+    AfterTurn,
+    /// 全部展开：不自动折叠。
+    Expand,
+    /// 隐藏轻流水：主聊天流隐藏轻流水提醒，仅保留对话、大卡片与带操作按钮的卡片。
+    Hide,
+    /// 实时收纳（默认）：聊天流里连续的轻流水自动折叠，最底部仅露最新 2 条。
+    #[default]
+    #[serde(other)]
+    Live,
 }
 
 /// 说话队列的参数（`output.speech`，配置目录 `kotone.output.speech.*`，ADR 073“地基硬编码参数借此开放为配置”）。缺省就是
@@ -291,6 +311,18 @@ pub enum BubbleCorner {
     BottomRight,
 }
 
+/// 悬浮窗聊天小窗里的卡片显示模式（`output.bubble.cardMode`）。不认识的值按完整内容处理。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BubbleCardMode {
+    /// 仅显示摘要：小窗里不放卡片内容，只显示一句摘要，最省内存。
+    Summary,
+    /// 完整内容（默认）：小窗里正常渲染插件卡片的紧凑视图。
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
 /// 悬浮窗（ADR 043 D6）：她在听、在想、在说，插件推送的一行（气泡），推送的卡片（小窗）。设置在 `output.bubble`（ADR 061
 /// 第 5 期从 `assistant.bubble` 挪过来）；字段名是只有对话气泡时起的，不改：`enabled` = 显示悬浮窗；`corner` / `offset_y` = 没拖过时摆在哪个角、离边多远；
 /// 玩家拖过就用 `position`。回答默认不再走弹幕。
@@ -315,6 +347,9 @@ pub struct BubbleConfig {
     /// 聊天小窗最高占游戏所在那块屏工作区（去掉任务栏）高度的百分之几。新字段，缺省 75（rc.16 的上限）。不管设多少，
     /// 连同头像、边距都不超出工作区（`floating/mod.rs` 再夹一次）。
     pub mini_max_height_percent: u32,
+    /// 聊天小窗里的卡片显示模式（新字段，缺省 `full` = 完整内容；`summary` = 仅显示摘要，最省内存）。
+    #[serde(default)]
+    pub card_mode: BubbleCardMode,
 }
 
 /// 悬浮窗拖到的地方，按屏幕工作区（去掉任务栏）记，换一块屏幕、换分辨率照样用：窗口的哪个角（`corner`，拖完时窗口在
@@ -361,6 +396,7 @@ impl Default for BubbleConfig {
             mini_seconds: DEFAULT_MINI_SECONDS,
             mini_width: DEFAULT_MINI_WIDTH,
             mini_max_height_percent: DEFAULT_MINI_MAX_HEIGHT_PERCENT,
+            card_mode: BubbleCardMode::default(),
         }
     }
 }
@@ -659,5 +695,58 @@ mod tests {
         assert_eq!(queue.merge_window, std::time::Duration::from_millis(3_000));
         assert_eq!(queue.merge_max_items, 1);
         assert_eq!(queue.queue_max_len, 20);
+    }
+
+    /// 聊天轻流水收纳方式（`output.chatStreamFold`）与小窗卡片显示模式（`output.bubble.cardMode`）：
+    /// 旧配置缺省时自动落到 `live` 与 `full`，四种 / 两种枚举值可无损往返，未知值宽容回落默认。
+    #[test]
+    fn chat_stream_fold_and_bubble_card_mode_defaults_and_roundtrip() {
+        let old = output(serde_json::json!({
+            "bubble": {"enabled": true, "corner": "bottom-right", "offsetY": 0, "alsoDanmaku": false}
+        }));
+        assert_eq!(old.chat_stream_fold, ChatStreamFold::Live);
+        assert_eq!(old.bubble.card_mode, BubbleCardMode::Full);
+        old.validate().unwrap();
+        let json = serde_json::to_value(&old).unwrap();
+        assert_eq!(json["chatStreamFold"], "live");
+        assert_eq!(json["bubble"]["cardMode"], "full");
+
+        for (raw, expected) in [
+            ("live", ChatStreamFold::Live),
+            ("after_turn", ChatStreamFold::AfterTurn),
+            ("expand", ChatStreamFold::Expand),
+            ("hide", ChatStreamFold::Hide),
+        ] {
+            let parsed = output(serde_json::json!({"chatStreamFold": raw}));
+            assert_eq!(parsed.chat_stream_fold, expected, "{raw}");
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap()["chatStreamFold"],
+                raw
+            );
+            parsed.validate().unwrap();
+        }
+        assert_eq!(
+            output(serde_json::json!({"chatStreamFold": "future_mode"})).chat_stream_fold,
+            ChatStreamFold::Live
+        );
+
+        for (raw, expected) in [
+            ("full", BubbleCardMode::Full),
+            ("summary", BubbleCardMode::Summary),
+        ] {
+            let parsed = output(serde_json::json!({"bubble": {"cardMode": raw}}));
+            assert_eq!(parsed.bubble.card_mode, expected, "{raw}");
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap()["bubble"]["cardMode"],
+                raw
+            );
+            parsed.validate().unwrap();
+        }
+        assert_eq!(
+            output(serde_json::json!({"bubble": {"cardMode": "future_mode"}}))
+                .bubble
+                .card_mode,
+            BubbleCardMode::Full
+        );
     }
 }

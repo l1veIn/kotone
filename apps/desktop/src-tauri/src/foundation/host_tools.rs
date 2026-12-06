@@ -241,7 +241,6 @@ pub(crate) async fn invoke(
             let before = settings_snapshot(app);
             let updated =
                 crate::update_settings(app.clone(), app.state(), patch).map_err(settings_error)?;
-            settings_changed(app);
             let after = serde_json::to_value(&updated).unwrap_or(Value::Null);
             let hearing = hearing_snapshot(app);
             let effects = kotone_core::config::foundation::effects(

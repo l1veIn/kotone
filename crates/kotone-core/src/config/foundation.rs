@@ -92,6 +92,11 @@ impl Field {
         } else {
             Vec::new()
         };
+        let tags: Vec<String> = TAGS
+            .iter()
+            .find(|(path, _)| *path == self.path)
+            .map(|(_, list)| list.iter().map(|t| (*t).to_string()).collect())
+            .unwrap_or_default();
         super::registry::Entry::settings(
             self.path,
             FieldSpec {
@@ -107,7 +112,7 @@ impl Field {
                 show_if: None,
                 group: None,
                 common: true,
-                tags: Vec::new(),
+                tags,
                 effect: self.effect,
             },
             Some(self.page),
@@ -274,6 +279,28 @@ const RECORD_SOUNDS: &[(&str, &str)] = &[
     ("knock", "敲击"),
     ("ding-down", "叮（降）"),
 ];
+const CHAT_STREAM_FOLDS: &[(&str, &str)] = &[
+    (
+        "live",
+        "实时收纳：连续的轻流水自动折叠，最底部仅露最新 2 条（默认）",
+    ),
+    (
+        "after_turn",
+        "稍后收纳：当前最底部的流水保持展开，出现新对话或大卡片后自动折叠之前的连续轻流水",
+    ),
+    ("expand", "全部展开：不自动折叠"),
+    (
+        "hide",
+        "隐藏轻流水：主聊天流隐藏轻流水提醒，仅保留对话、大卡片与带操作按钮的卡片",
+    ),
+];
+const BUBBLE_CARD_MODES: &[(&str, &str)] = &[
+    ("full", "完整内容：小窗里正常渲染插件卡片的紧凑视图（默认）"),
+    (
+        "summary",
+        "仅显示摘要：小窗里不放卡片内容，只显示一句摘要，最省内存",
+    ),
+];
 
 pub const FIELDS: &[Field] = &[
     // ---- 听（语音识别）和热键；语音输入跟着 ADR 056 第 2 期删了，ADR 070 重写 ----
@@ -398,6 +425,22 @@ pub const FIELDS: &[Field] = &[
         "琴音 → 交互 → 悬浮窗",
         "百分比，30–95，缺省 75（设置页可选 40 / 55 / 75 / 90）。聊天小窗最高占游戏所在屏幕高度（去掉任务栏）的百分之几；内容少时照样只有内容那么高，卡片比这还高时底部渐隐、点“在 Kotone 里看完整的”。连同头像和边距不会超出屏幕。玩家说“小窗太高了挡视野”“卡片总是显示不全”就改这里；改了马上生效。",
         NONE,
+        NOW,
+    ),
+    f(
+        "output.bubble.cardMode",
+        "小窗卡片显示模式",
+        "琴音 → 交互 → 悬浮窗",
+        "悬浮窗聊天小窗里插件卡片怎么显示，缺省 full（完整内容）。full = 完整内容，小窗里正常渲染插件卡片的紧凑视图；summary = 仅显示摘要，小窗里不放卡片内容，只显示一句摘要，最省内存（点卡片照样可以打开 Kotone 看完整的）。玩家说“小窗改成只显示摘要”“小窗省点内存”“小窗显示完整卡片”就改这里；改了马上生效。",
+        BUBBLE_CARD_MODES,
+        NOW,
+    ),
+    f(
+        "output.chatStreamFold",
+        "聊天轻流水收纳方式",
+        "琴音 → 交互",
+        "主聊天页里局内轻流水（连续的一行字、小字提醒）怎么收纳，缺省 live（实时收纳）。live = 实时收纳，聊天流里连续的轻流水自动折叠、最底部仅露最新 2 条；after_turn = 稍后收纳，当前最底部的流水保持展开，出现新对话或大卡片后自动折叠之前的连续轻流水；expand = 全部展开，不自动折叠；hide = 隐藏轻流水，主聊天流隐藏轻流水提醒，仅保留对话、大卡片与带操作按钮的卡片。玩家说“聊天流水全部展开”“把轻流水收起来”“别在聊天里刷轻流水”就改这里；改了马上生效。",
+        CHAT_STREAM_FOLDS,
         NOW,
     ),
     f(
@@ -589,6 +632,41 @@ pub const AGENT_SETTABLE: &[&str] = &[
     "kotone.sound_feedback.record.enabled",
     "kotone.sound_feedback.record.volume",
     "kotone.sound_feedback.record.sound_id",
+    // 主聊天页轻流水收纳与悬浮窗小窗卡片显示模式
+    "kotone.output.chat_stream_fold",
+    "kotone.output.bubble.card_mode",
+];
+
+/// 说明表里部分项的附加搜索标签（点分路径，标签列表）：让 `config.search` 对玩家口语说法也能直接命中。
+pub const TAGS: &[(&str, &[&str])] = &[
+    (
+        "output.chatStreamFold",
+        &[
+            "聊天",
+            "流水",
+            "轻流水",
+            "收纳",
+            "折叠",
+            "展开",
+            "隐藏",
+            "刷屏",
+            "一行字",
+            "提醒",
+        ],
+    ),
+    (
+        "output.bubble.cardMode",
+        &[
+            "小窗",
+            "悬浮窗",
+            "卡片",
+            "摘要",
+            "完整",
+            "内存",
+            "省内存",
+            "紧凑",
+        ],
+    ),
 ];
 
 /// 说明表里数值项的范围（点分路径，最小，最大）：照说明里写的、也是设置自己校验的范围；配置目录里这几项带 `min` / `max`，
@@ -1308,6 +1386,9 @@ mod tests {
     /// 第 4 步 9b（ADR 068 收尾，删推送）：旧的“自动卡片”总开关 `agent.autoCards.enabled` 只有推送的开关在读，跟着删了。
     const INTERNAL_REMOVED_AFTER_073: &[&str] =
         &["history", "postProcessing", "agent.autoCards.enabled"];
+    /// 迁进配置目录以后往说明表（`FIELDS`）里新加的设置：比对 073 快照前先查它们都在表里、说明非空，再拿掉比其余各项，
+    /// 快照不重新生成。
+    const ADDED_AFTER_073: &[&str] = &["output.bubble.cardMode", "output.chatStreamFold"];
     /// 迁进配置目录以后往那张表（`INTERNAL`）里加的：配置的版本 `configVersion`（ADR 072，第 4 步 10b）。比的时候先拿掉，
     /// 快照不重新生成。
     const INTERNAL_ADDED_AFTER_073: &[&str] = &["configVersion"];
@@ -1457,13 +1538,34 @@ mod tests {
             REMOVED_AFTER_073.len(),
             "删掉的设置都在快照里"
         );
-        let new = fields.as_array().unwrap();
-        assert!(new
+        let new_raw = fields.as_array().unwrap();
+        assert!(new_raw
             .iter()
             .all(|f| !REMOVED_AFTER_073.contains(&f["path"].as_str().unwrap())));
+        let new: Vec<&Value> = new_raw
+            .iter()
+            .filter(|f| !ADDED_AFTER_073.contains(&f["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            new_raw.len() - new.len(),
+            ADDED_AFTER_073.len(),
+            "新加的设置都在说明表里"
+        );
+        for added in ADDED_AFTER_073 {
+            let item = new_raw
+                .iter()
+                .find(|f| f["path"].as_str() == Some(*added))
+                .unwrap_or_else(|| panic!("说明表里缺少 {added}"));
+            assert!(
+                item["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.trim().is_empty()),
+                "{added} 的说明不能为空"
+            );
+        }
         assert_eq!(old.len(), new.len());
         let mut filled = Vec::new();
-        for (old, new) in old.iter().zip(new) {
+        for (old, new) in old.iter().zip(new.iter().copied()) {
             let mut old_rest = old.clone();
             let mut new_rest = new.clone();
             let old_description = old_rest.as_object_mut().unwrap().remove("description");
