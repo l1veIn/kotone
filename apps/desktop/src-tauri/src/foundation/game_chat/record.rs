@@ -388,37 +388,47 @@ fn case(
     }
 }
 
-/// 游戏库自带的这个游戏的聊天键拼成的一行发法（游戏库关着时的数据退路读的同一份；[`NO_GAME_ID`] 是没对上游戏时那一份）。
-/// 以前是本体自带的同 id 的游戏配置（ADR 069 第 4 期删了）。
+/// 语音输入插件自带的这个游戏方案拼成的一行发法（[`NO_GAME_ID`] 对应通用方案 `*`）。
 ///
 /// [`NO_GAME_ID`]: kotone_core::known_games::NO_GAME_ID
 fn builtin(id: &str) -> ChatTarget {
     use kotone_core::known_games::{NO_GAME_ID, NO_GAME_NAME};
-    use kotone_core::output::method::ChatGame;
-    use kotone_plugin_game_library::{chat::ANY, library::Library};
-    let library = Library::builtin_only();
-    let (key, game) = if id == NO_GAME_ID {
-        (
-            ANY,
-            ChatGame {
-                id: NO_GAME_ID.into(),
-                name: NO_GAME_NAME.into(),
-                process_names: Vec::new(),
-            },
-        )
-    } else {
-        let known = library.get(id).expect("游戏库自带这个游戏");
-        (
-            id,
-            ChatGame {
-                id: known.id,
-                name: known.name,
-                process_names: known.process_names,
-            },
-        )
-    };
-    let chat = library.chat(key).expect("游戏库有这个游戏的聊天键");
-    kotone_plugin::host::chat_keys(&chat.keys).wire(&game)
+    use kotone_core::output::game_chat::ChannelSpec;
+    use kotone_plugin_voice_input::profiles::{builtin_profile, GENERIC_ID};
+    let key = if id == NO_GAME_ID { GENERIC_ID } else { id };
+    let profile = builtin_profile(key).expect("语音输入内置该游戏方案");
+    ChatTarget {
+        id: if key == GENERIC_ID {
+            NO_GAME_ID.into()
+        } else {
+            profile.id
+        },
+        display_name: if key == GENERIC_ID {
+            NO_GAME_NAME.into()
+        } else {
+            profile.name
+        },
+        process_names: profile.process_names,
+        open_chat_key: profile.open_key,
+        send_key: profile.send_key,
+        pre_open_delay_ms: profile.pre_open_ms,
+        pre_paste_delay_ms: profile.pre_paste_ms,
+        pre_send_delay_ms: profile.pre_send_ms,
+        prefer_clipboard_paste: profile.prefer_clipboard_paste,
+        channels: profile
+            .channels
+            .into_iter()
+            .map(|c| ChannelSpec {
+                id: c.id,
+                display_name: c.label,
+                open_chat_key: c.open_key,
+                text_prefix: c.text_prefix,
+                default: c.default,
+                console_command: None,
+            })
+            .collect(),
+        console_chat: None,
+    }
 }
 
 /// Dota 2 声明了控制台通道（队伍 `say_team`、所有人 `say`）。
@@ -840,16 +850,11 @@ fn the_keys_method_sends_the_same_as_before() {
     }
 }
 
-/// 游戏库停着（关掉、崩了、还没起：状态表里没有它写的认得的游戏，插件桥也没登记它的按键方法）时，发聊天退回游戏库关着时的
-/// 数据退路，读游戏库的数据（ADR 069 第 2 期下半审查：**锚点第 68 行与原则 6 的取舍待玩家定**，定之前“玩家看到的不变”）：认游戏
-/// 照游戏库的数据，按键和照这个游戏的聊天键直接发的一模一样（以前比的是旧的游戏配置，ADR 069 第 4 期删了）；热词也还在。游戏库
-/// 在跑时不退回（插件桥登记着，不会两份）。
-///
-/// 这条原来叫 `without_the_game_library_nothing_is_pressed`（游戏库关着时回执“没有方法”、一个键都不按）：审查按锚点第 68 行改成
-/// 现在的退回行为，不是放宽。
+/// 游戏库停着时 `known_games::games_or_library_in` 仍经 `DataFallback` 认得游戏库里的游戏（服务于权限表防绕过）；
+/// 发聊天的按键数据与热词在 3C 已完全与游戏库解耦：这里用纯 `ChatTarget` 样例验证发送等价，并用推模型热词验证热词槽独立生效。
 #[test]
-fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
-    use crate::plugins::game_library::library::{fallback_methods_with, hotwords_of, DataFallback};
+fn with_the_game_library_stopped_known_games_fallback_and_pushed_hotwords_work() {
+    use crate::plugins::game_library::library::DataFallback;
     use kotone_core::known_games::{games_or_library_in, library_running_in};
     use kotone_plugin_game_library::library::Library;
     let dir = tempfile::tempdir().unwrap();
@@ -857,10 +862,6 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
     let store = kotone_core::state::StateStore::new();
     let namespaces = vec![kotone_plugin_game_library::ID.to_string()];
     assert!(!library_running_in(&store, &namespaces), "游戏库停着");
-    assert!(
-        fallback_methods_with(true, Some(&Library::open(&data))).is_empty(),
-        "游戏库在跑时不退回"
-    );
     let games = games_or_library_in(
         &store,
         &namespaces,
@@ -871,11 +872,10 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
         let profile = builtin(&game.id);
         let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
         let case = case(
-            "游戏库停着",
-            profile,
+            "纯 ChatTarget 样例",
+            profile.clone(),
             process,
-            "对面打野在下路
-第二行",
+            "对面打野在下路\n第二行",
         );
         let before = run(&case);
         let log = Arc::new(Log::default());
@@ -888,17 +888,15 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
             }),
             modifiers: Mutex::default(),
         });
-        let (known, library) = (games.clone(), data.clone());
+        let target = profile;
         let chat = GameChat::new(
             method(prims),
             front,
             InputLock::new(),
             Arc::new(RwLock::new(Settings::default())),
         )
-        .with_games(move || known.clone())
+        .with_targets(move || vec![target.clone()])
         .with_running(Vec::new)
-        // 插件桥里没有游戏库的方法，只有退回的那一份
-        .with_live_methods(move || fallback_methods_with(false, Some(&Library::open(&library))))
         .with_clock(Arc::new(Ticks {
             now: Mutex::new(Instant::now()),
             log: log.clone(),
@@ -913,20 +911,14 @@ fn with_the_game_library_stopped_chat_falls_back_to_its_data() {
         assert_eq!(after, before, "{}", game.id);
         assert_eq!(outcome.sent_lines, 2, "{}", game.id);
     }
-    // 热词还在（自带热词的游戏）
-    let library = Library::open(&data);
-    let with_words = games
-        .iter()
-        .find(|g| !library.hotwords(&g.id).is_empty())
-        .expect("游戏库自带热词");
+    // 推模型热词独立工作，不依赖游戏库
+    kotone_core::hotwords::clear_pushed();
     assert_eq!(
-        hotwords_of(&library, &with_words.id),
-        library.hotwords(&with_words.id)
+        kotone_core::hotwords::set(vec!["大龙".into(), "闪现".into()]),
+        2
     );
-    assert_eq!(
-        hotwords_of(&library, kotone_core::known_games::NO_GAME_ID),
-        library.hotwords(kotone_plugin_game_library::chat::ANY)
-    );
+    assert_eq!(kotone_core::hotwords::current(), ["大龙", "闪现"]);
+    kotone_core::hotwords::clear_pushed();
 }
 
 /// 入口的行间等待时把程序停下（“停下”第 3 件置位程序的取消）。

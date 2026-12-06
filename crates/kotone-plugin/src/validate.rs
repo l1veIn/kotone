@@ -135,7 +135,6 @@ impl Manifest {
         self.check_events(rules, &sources, &mut out);
         self.check_state(&mut out);
         self.check_methods(*rules, &sources, &mut out);
-        self.check_hotwords(&mut out);
         self.check_resources(&mut out);
         self.check_activation(&mut out);
         self.check_dependencies(&mut out);
@@ -213,7 +212,6 @@ impl Manifest {
                 .iter()
                 .filter_map(|m| m.channel_next.as_deref()),
         );
-        used.extend(self.hotwords.iter().map(|h| h.tool.as_str()));
         used.extend(self.watches.iter().map(|w| w.tool.as_str()));
         used.extend(
             self.settings
@@ -538,26 +536,6 @@ impl Manifest {
             }
         }
         check_needs(&method.needs, sources, &format!("{at}.needs"), out);
-    }
-
-    fn check_hotwords(&self, out: &mut Out) {
-        let Some(hotwords) = &self.hotwords else {
-            return;
-        };
-        match self.tool(&hotwords.tool) {
-            None => out.error(
-                "hotwords.tool",
-                format!("工具 {} 不在 [[tools]] 里", hotwords.tool),
-            ),
-            Some(tool) if tool.effect != crate::manifest::Effect::Read => out.error(
-                "hotwords.tool",
-                format!(
-                    "给热词的工具 {} 要是只读的（effect = \"read\"）",
-                    hotwords.tool
-                ),
-            ),
-            Some(_) => {}
-        }
     }
 
     fn check_resources(&self, out: &mut Out) {

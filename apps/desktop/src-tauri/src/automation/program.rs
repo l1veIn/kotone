@@ -39,11 +39,7 @@ const STOPPED: &str = "已停下";
 const NO_WINDOW: &str = "这次运行没有绑定游戏窗口（安排时没看出程序要操作游戏）：\
     按键、打字、鼠标、看屏幕、发到游戏聊天都用不了";
 
-/// 程序 `chat(text, {channel = "chosen"})`：兼容旧脚本的频道标记（3B 起 `talk.luau` 直接调 `voice-input.channel.current`）。
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const CHOSEN_CHANNEL: &str = "chosen";
-
-/// 程序 `chat()` 发到游戏聊天的那一次（3C 清理前保留给单测）。
+/// 程序 `chat()` 发到游戏聊天的那一次（测试用）。
 #[cfg(test)]
 pub(crate) fn chat_request(
     text: &str,
@@ -52,13 +48,10 @@ pub(crate) fn chat_request(
     cancel: &Cancel,
 ) -> ChatRequest {
     let mut request = ChatRequest::new(text, caller);
-    request.follow_chosen = channel == Some(CHOSEN_CHANNEL);
-    request.channel = channel
-        .filter(|id| *id != CHOSEN_CHANNEL)
-        .map(|id| ChannelPick {
-            id: id.to_string(),
-            for_game: None,
-        });
+    request.channel = channel.map(|id| ChannelPick {
+        id: id.to_string(),
+        for_game: None,
+    });
     request.cancel = cancel.token();
     request
 }

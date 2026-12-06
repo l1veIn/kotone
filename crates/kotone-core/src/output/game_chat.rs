@@ -105,29 +105,12 @@ pub struct ChatRequest {
     /// 切不回 `restore` 那个窗口（关了、切不过去）就不发；前台是 Kotone 自己、桌面、没有前台也不发——不退回“发到
     /// 现在的前台”，免得打进 Kotone 自己的输入框。默认 false：语音输入照旧（窗口没了就发到现在的前台）。
     pub strict_target: bool,
-    /// 不写频道（`channel` 是 None）时照方法的 [`Method::chosen_channel`]（插件给这个游戏选的频道，例如游戏库 `channel.next`
-    /// 切到的）。缺省 false：自动化程序里的 `chat()` 明写 `channel = "chosen"` 才是 true（ADR 070 第 2 期：语音输入“发到哪个
-    /// 频道”选“照选的频道”时）；她、外部 Agent 是 false（她的说明写着缺省发到队伍）。
-    pub follow_chosen: bool,
     /// 这一句是玩家自己的语音输入（ADR 070 第 2 期：玩家按热键触发的、Kotone 自带插件带的自动化里的 `chat()`）：前台不对时
     /// 照 [`Caller::Player`] 那条规则（不拦，前台是什么窗就往哪发）。`caller` 照旧记成那条自动化（锁的占用者、日志）。
     pub players_voice: bool,
 }
 
 impl ChatRequest {
-    /// 这次要的频道：写了照写的；没写、又跟着选的频道（[`Self::follow_chosen`]），照挑出来的方法给这个游戏选的那个。
-    pub fn channel_for(&self, method: Option<&Method>, game: &str) -> Option<ChannelPick> {
-        if self.channel.is_some() || !self.follow_chosen {
-            return self.channel.clone();
-        }
-        method
-            .and_then(|m| m.chosen_channel.clone())
-            .map(|id| ChannelPick {
-                id,
-                for_game: Some(game.to_string()),
-            })
-    }
-
     pub fn new(text: impl Into<String>, caller: Caller) -> Self {
         Self {
             text: text.into(),
@@ -138,7 +121,6 @@ impl ChatRequest {
             deadline: None,
             cancel: CancelToken::default(),
             strict_target: false,
-            follow_chosen: false,
             players_voice: false,
         }
     }
@@ -489,20 +471,6 @@ impl GameChat {
             .cloned()
     }
 
-    /// 切换频道（ADR 070 第 2 期，地基的 `game_chat.channel_next`）：现在要发去的那个游戏（和发聊天同一个认法：前台的窗口，
-    /// `caller` 不是玩家时前台要是游戏）→ 对局中挑出来的发法 → 它声明的切频道工具（[`Method::channel_next`]）。返回
-    /// (游戏 id, 游戏名, 工具名)；没有游戏、这个游戏的发法没声明切频道的工具时说为什么。本体不写插件名：工具是方法自己带的。
-    pub fn channel_next_target(&self, caller: &Caller) -> Result<(String, String, String), String> {
-        let fg = self.focus.foreground_info();
-        let (games, running) = self.games();
-        let game = pick_game(fg.as_ref(), &games, &running, caller).map_err(|e| e.to_string())?;
-        let picked = self.pick_method(&game.id, Scene::InGame);
-        match picked.and_then(|m| m.channel_next) {
-            Some(tool) => Ok((game.id, game.name, tool)),
-            None => Err(format!("{} 的聊天发法没有切频道这一步", game.name)),
-        }
-    }
-
     /// 这个游戏的按键数据（对局中排第一的那份；不看玩家的选择）：交给工具方法、插件发法时算默认频道、频道名用。
     fn keys_for(&self, game: &str) -> Option<ChatKeys> {
         self.current_methods()
@@ -577,8 +545,7 @@ impl GameChat {
             return Err(ChatFailure::Cancelled);
         }
         let view = self.channel_view(game);
-        let pick = request.channel_for(Some(&picked), &game.id);
-        let (channel, channel_fell_back) = requested_channel(&view, pick.as_ref());
+        let (channel, channel_fell_back) = requested_channel(&view, request.channel.as_ref());
         let channel_name = view
             .channels_effective()
             .into_iter()
@@ -894,9 +861,8 @@ impl GameChat {
         let keys_plugin = picked
             .as_ref()
             .and_then(|m| m.plugin_id().map(str::to_string));
-        let pick = request.channel_for(picked.as_ref(), &chat_game.id);
         let game = keys.wire(&chat_game);
-        let (strategy, channel_fell_back) = pick_channel(&game, pick.as_ref())?;
+        let (strategy, channel_fell_back) = pick_channel(&game, request.channel.as_ref())?;
         let mut wire = game.for_channel(&strategy);
         if !request.send {
             wire.send_key.clear();

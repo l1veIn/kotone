@@ -1037,23 +1037,30 @@ fn a_refused_chat_says_why_without_the_code() {
     assert!(why.contains("PERMISSION_DENIED"), "{why}");
 }
 
-/// 没发出去的回执也带这次发去的窗口（宿主给的，“重发”只发回它）；`channel = "chosen"` 原样交给宿主（照这个游戏选的频道），
-/// 别的频道名照旧报错。
+/// 没发出去的回执也带这次发去的窗口（宿主给的，“重发”只发回它）；未知频道名（包括已移除的 `"chosen"`）一律报错。
 #[test]
-fn a_failed_receipt_carries_the_window_and_chosen_is_a_channel() {
+fn a_failed_receipt_carries_the_window_and_rejects_unknown_channel() {
     let host = Fake::with(|f| {
         f.chat_fails = Some("游戏不在前台".into());
         f.chat_window = Some(4242);
     });
     let report = go(
-        r#"local r = chat("gg", { raise = false, channel = "chosen" })
+        r#"local r = chat("gg", { raise = false, channel = "team" })
         if r.ok ~= false or r.window ~= 4242 then error("回执不对") end"#,
         &host,
     );
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
-    assert_eq!(host.chatted.lock().unwrap()[0].2.as_deref(), Some("chosen"));
-    let report = go(r#"chat("gg", { channel = "whisper" })"#, &Fake::new());
-    assert!(matches!(report.outcome, Outcome::Error(_)), "{report:?}");
+    assert_eq!(host.chatted.lock().unwrap()[0].2.as_deref(), Some("team"));
+    for bad in ["chosen", "whisper"] {
+        let report = go(
+            &format!(r#"chat("gg", {{ channel = "{bad}" }})"#),
+            &Fake::new(),
+        );
+        assert!(
+            matches!(report.outcome, Outcome::Error(_)),
+            "{bad}: {report:?}"
+        );
+    }
 }
 
 /// 玩家自己的语音输入（[`ScriptHost::chat_as_player`]）：没绑窗口也发、游戏不在前台也不等（前台是什么窗就往哪发）；

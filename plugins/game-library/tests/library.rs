@@ -169,11 +169,9 @@ async fn export_and_import_a_small_json() {
     let system = Arc::new(FakeSystem::default());
     let host = host_in(&system, here.path()).await;
     let exported = call(&host, "export", json!({"game": "mine"})).await;
-    // 第 1c 期起带上发聊天的方法（没设过的是没对上游戏时那一份）和热词
     assert_eq!(
         exported,
-        json!({"kotoneGame": 1, "id": "mine", "name": "我的游戏", "processNames": ["Mine.exe"], "launchPath": "D:/mine/mine.exe",
-            "chat": {"open": "Enter", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100}, "hotwords": []})
+        json!({"kotoneGame": 1, "id": "mine", "name": "我的游戏", "processNames": ["Mine.exe"], "launchPath": "D:/mine/mine.exe"})
     );
     // 自带的游戏也能导出（照玩家改过的样子）
     let lol = call(&host, "export", json!({"game": "lol"})).await;
@@ -316,13 +314,6 @@ async fn import_an_old_kprofile() {
     assert!(game.get("hotwords").is_none() && game.get("openChatKey").is_none());
     let library = Library::open(root.path().join("data"));
     assert_eq!(library.icon("p20251101-0"), Some(icon));
-    // 第 1c 期起旧包里的聊天键、热词也读进来
-    let chat = library.chat("p20251101-0").unwrap();
-    assert_eq!(
-        (chat.keys.open.as_str(), chat.keys.send.as_str()),
-        ("T", "Enter")
-    );
-    assert_eq!(chat.hotwords, ["大招"]);
     // 图标不是它说的格式：整个不导入
     let lying = root.path().join("lying.kprofile");
     kprofile(

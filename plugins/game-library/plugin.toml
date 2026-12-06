@@ -2,12 +2,10 @@
 # 游戏库（ADR 069）：“电脑里有什么游戏”。找游戏、启动、关闭、切到前台、更新、查现在在玩什么；看进程报游戏开了 / 关了 / 前后台；
 # 在玩什么静默写进状态表。Kotone 自己带的插件，编进 Kotone、在 Kotone 进程里跑（插件桥的进程内传输），一直开着。
 # 给玩家看的字的英文在 messages/en.json（清单里写的中文就是键）。
-# 自带的自动化在 automations/（对局复盘 match-recap.luau，ADR 069 第 3 期）：内置插件没有可读的文件夹，外壳编译时把它们嵌进来交给宿主
-# （crate 的 AUTOMATIONS），和第三方插件文件夹里的走同一套读法、实例、升级。
 # 工具给她、自动化、外部 Agent（ADR 069 第 4 期下半删了本体的 game.installed / launch / close / focus / state，这一套接替），
 # 标了 "page" 的游戏库自己的页面也能调；外壳照清单分开给谁（apps/desktop/src-tauri/src/plugins/host/builtin.rs）。
 # 「游戏库」页（ADR 069 第 4 期）是这个插件的 MCP App（app/main.html，[[pages]]）：左侧栏的「游戏库」打开它；页面经桥调上面
-# 标了 "page" 的工具和下面几个只给页面的工具（列游戏库、存一个游戏、删 / 恢复、图标、控制台通道的开关），调用记为玩家在页面上点的。
+# 标了 "page" 的工具和下面几个只给页面的工具（列游戏库、存一个游戏、删 / 恢复、图标），调用记为玩家在页面上点的。
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
@@ -68,7 +66,7 @@ input_schema = { type = "object", additionalProperties = false, properties = { g
 [[tools]]
 name = "game-library.export"
 title = "导出游戏"
-description = "Export one game of the library as a small JSON: how Kotone recognizes it and launches it, how it sends to the game chat and which words speech recognition favors: {kotoneGame: 1, id, name, processNames, launchPath, chat: {open, send, pre_open_ms, pre_paste_ms, pre_send_ms, paste?, channels?: [{id, label, open?, prefix?, default?, console?}], console?: {cfg_dir, trigger_key}}, hotwords: [...], chatRegion?: {x, y, width, height}}. Give it to game-library.import on another PC. game: a game id the library knows (see game-library.state)."
+description = "Export one game of the library as a small JSON: how Kotone recognizes it and launches it: {kotoneGame: 1, id, name, processNames, launchPath, chatRegion?: {x, y, width, height}}. Give it to game-library.import on another PC. game: a game id the library knows (see game-library.state)."
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" } }, required = ["game"] }
@@ -76,31 +74,15 @@ input_schema = { type = "object", additionalProperties = false, properties = { g
 [[tools]]
 name = "game-library.import"
 title = "导入游戏"
-description = "Add a game to the library from a file: a JSON exported by game-library.export, or an old Kotone game profile package (.kprofile / .zip with profile.json and an icon). Reads the name, process names, launch path, icon, chat keys, channels, hotwords and chat region (what the file leaves out keeps the library's current value; old packages' delays are brought within the limits: each wait at most 2000 ms, all together under 3000 ms). Chat keys or hotwords that are not valid refuse the whole file. When the library already has a game with the file's id (a built-in one included), that game is updated instead of adding a second one; a new game whose process names already belong to another game is refused; the id generic is reserved. An invalid or missing id gets a new one. Returns the game. Give path (a file on this PC) or data (the file's bytes as base64, what the library's own page sends)."
+description = "Add a game to the library from a file: a JSON exported by game-library.export, or an old Kotone game profile package (.kprofile / .zip with profile.json and an icon). Reads the name, process names, launch path, icon and chat region (what the file leaves out keeps the library's current value). When the library already has a game with the file's id (a built-in one included), that game is updated instead of adding a second one; a new game whose process names already belong to another game is refused; the id generic is reserved. An invalid or missing id gets a new one. Returns the game. Give path (a file on this PC) or data (the file's bytes as base64, what the library's own page sends)."
 effect = "local"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { path = { type = "string", minLength = 1, maxLength = 1024, description = "文件的完整路径（.json 或 .kprofile）" }, data = { type = "string", minLength = 1, maxLength = 5600000, description = "文件的内容（base64）：游戏库的页面在沙盒里拿不到路径，交玩家选的文件的字节；和 path 给一个" } } }
 
 [[tools]]
-name = "game-library.channel.next"
-title = "切到下一个频道"
-description = "Switch a game's chat channel to the next one (in the order the game declares them, starting after the default one; games with a single channel do not switch). game: a game id the library knows; left out = the game in front, else the earliest running one. The chosen channel is kept in the state table under channel.<game> for automations to pass when they send to the game chat; the library's default channel does not change. Returns {game, switched, channel, label}."
-effect = "local"
-visible_to = ["companion", "automation", "external"]
-input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id；不给是现在在玩的游戏" } } }
-
-[[tools]]
-name = "game-library.hotwords"
-title = "热词"
-description = "The words speech recognition favors for a game: the library's own words minus the ones the player removed, plus the ones the player added. game: a game id, or * for no game in front. Returns {words}."
-effect = "read"
-visible_to = []
-input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id，* 是没有游戏在玩" } }, required = ["game"] }
-
-[[tools]]
 name = "game-library.games"
 title = "游戏库里的游戏"
-description = "Every game in the library with everything the library's page shows: id, name, processNames, launchPath, icon (file name or null), needsElevatedInput, exclusiveFullscreen, builtin, chatRegion?, chat (the key data for sending to its chat) and hotwords (the effective list); default {chat, hotwords} is the copy used when no game is matched; running and foreground are what is being played."
+description = "Every game in the library with everything the library's page shows: id, name, processNames, launchPath, icon (file name or null), needsElevatedInput, exclusiveFullscreen, builtin, chatRegion?; running and foreground are what is being played."
 effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -108,10 +90,10 @@ input_schema = { type = "object", additionalProperties = false, properties = {} 
 [[tools]]
 name = "game-library.save"
 title = "保存游戏"
-description = "Save one game from the library's page. game is its id (* = the copy used when no game is matched: only chat and hotwords). Fields left out keep their value: name, processNames, launchPath, needsElevatedInput, exclusiveFullscreen, chat (key data), hotwords (the whole effective list). icon: null removes it, {extension, data(base64)} replaces it (PNG, JPEG or WebP, at most 2 MB, 1-2048 px). chatRegion: null forgets the remembered chat region (reading the chat looks at the whole window again). Process names that already belong to another game are refused. Returns the saved game."
+description = "Save one game from the library's page. game is its id. Fields left out keep their value: name, processNames, launchPath, needsElevatedInput, exclusiveFullscreen. icon: null removes it, {extension, data(base64)} replaces it (PNG, JPEG or WebP, at most 2 MB, 1-2048 px). chatRegion: null forgets the remembered chat region (reading the chat looks at the whole window again). Process names that already belong to another game are refused. Returns the saved game."
 effect = "local"
 visible_to = ["page"]
-input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id；* 是没对上游戏时那一份" }, name = { type = "string", maxLength = 128, description = "游戏的名字" }, processNames = { type = "array", maxItems = 64, items = { type = "string", maxLength = 260 }, description = "认这个游戏的进程名" }, launchPath = { type = "string", maxLength = 1024, description = "启动路径" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏" }, icon = { type = ["object", "null"], description = "null 去掉图标；{extension, data} 换图标", additionalProperties = false, properties = { extension = { type = "string", maxLength = 8 }, data = { type = "string", maxLength = 2900000 } }, required = ["extension", "data"] }, chat = { type = "object", description = "发聊天的按键数据（插件标准的 keys）" }, hotwords = { type = "array", maxItems = 2000, items = { type = "string", maxLength = 64 }, description = "生效的整张热词表" }, chatRegion = { type = "null", description = "null 清掉记着的聊天区（读聊天时又整窗识别）" } }, required = ["game"] }
+input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" }, name = { type = "string", maxLength = 128, description = "游戏的名字" }, processNames = { type = "array", maxItems = 64, items = { type = "string", maxLength = 260 }, description = "认这个游戏的进程名" }, launchPath = { type = "string", maxLength = 1024, description = "启动路径" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏" }, icon = { type = ["object", "null"], description = "null 去掉图标；{extension, data} 换图标", additionalProperties = false, properties = { extension = { type = "string", maxLength = 8 }, data = { type = "string", maxLength = 2900000 } }, required = ["extension", "data"] }, chatRegion = { type = "null", description = "null 清掉记着的聊天区（读聊天时又整窗识别）" } }, required = ["game"] }
 
 [[tools]]
 name = "game-library.remove"
@@ -129,33 +111,10 @@ effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 200, description = "游戏 id 或已安装游戏 id" } }, required = ["game"] }
 
-[[tools]]
-name = "game-library.console"
-title = "控制台通道"
-description = "The console channel switch of a game whose key data declares console (Source 2 games; ADR 032): without enabled, the status {supported, installDir, cfgDir, enabled, writtenAt, keyMismatch, triggerKey, gameRunning, needsRestart}; with enabled, adds or removes Kotone's line in the game's autoexec.cfg (only while the game is not running; the old file is backed up in the library's data folder first) and returns the new status."
-effect = "local"
-visible_to = ["page"]
-input_schema = { type = "object", additionalProperties = false, properties = { game = { type = "string", minLength = 1, maxLength = 64, description = "游戏 id" }, enabled = { type = "boolean", description = "打开 / 关掉；不给是只看状态" } }, required = ["game"] }
-
 # 「游戏库」页（ADR 069 第 4 期）：左侧栏的「游戏库」打开它
 [[pages]]
 uri = "ui://game-library/main"
 title = "游戏库"
-
-# 发到游戏聊天（ADR 069 第 2 期下半，原则 6）：没有专门插件的游戏怎么发聊天是游戏库的数据。每个游戏一份按键数据写在状态表
-# `chat` 里（`*` 是没对上游戏时那一份，地基不写死“回车 → 打字 → 回车”），宿主照着给每个游戏登记一个 game_chat.send 的方法，
-# 地基照着按。游戏库关了、崩了宿主清空状态，这些方法跟着撤掉（游戏库关着时外壳经数据退路只读同一份数据退回，待玩家定）。
-[[methods]]
-name = "game-library.chat"
-entry = "game_chat.send"
-keys_in_state = "chat"
-# 自动化发聊天、不写频道时照状态表 channel 里给这个游戏选的频道；“切换频道”（地基的 game_chat.channel_next）调 channel.next（ADR 070）
-channel_in_state = "channel"
-channel_next = "game-library.channel.next"
-
-# 识别时的热词（“听”按现在在玩的游戏来问，ADR 069）
-[hotwords]
-tool = "game-library.hotwords"
 
 [[events]]
 name = "game-library.started"
@@ -181,6 +140,6 @@ schema = { type = "object", properties = { game = { type = "string", description
 
 # 状态表里游戏库那一份（ADR 075）：变化时 state.patch，不往总线塞心跳。`known` 是认得的游戏：地基（热键的“只在游戏里”、
 # 提权提示、独占全屏保护、读聊天的区域）照声明了游戏信号的内置插件的命名空间读它（ADR 069 第 2 期），游戏库关了、崩了宿主清空，
-# 这些就不生效。`chat` 是每个游戏发聊天的按键数据（上面 [[methods]] 的 keys_in_state），`channel` 是 channel.next 切到的频道
+# 这些就不生效。
 [state]
-schema = { type = "object", properties = { known = { type = "array", description = "游戏库认得的游戏（自带的加玩家自己加的）", items = { type = "object", properties = { id = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, processNames = { type = "array", items = { type = "string" }, description = "认这个游戏的进程名" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行：Kotone 不是管理员身份时往里打字、按键会被 Windows 拦下，地基看到它在前面就提示" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏：地基看到它独占全屏时收起覆盖层、提示一次" }, chatRegion = { type = "object", description = "读游戏聊天时只识别的那一块（窗口里 0 到 1 的比例）", properties = { x = { type = "number" }, y = { type = "number" }, width = { type = "number" }, height = { type = "number" } } } }, required = ["id", "name", "processNames", "needsElevatedInput", "exclusiveFullscreen"] } }, running = { type = "array", items = { type = "string" }, description = "在运行的游戏 id（游戏库认得的游戏，按开始的先后）" }, foreground = { type = "string", description = "在前台的游戏 id；没有游戏在前台时没有这个字段" }, startedAt = { type = "object", additionalProperties = { type = "integer" }, description = "每个在运行的游戏是什么时候开的（游戏 id → Unix 时间，毫秒）" }, chat = { type = "object", additionalProperties = { type = "object" }, description = "每个游戏发聊天的按键数据（游戏 id → 插件标准的 keys；* 是没对上游戏时那一份）" }, channel = { type = "object", additionalProperties = { type = "string" }, description = "每个游戏现在选的频道（channel.next 切的；游戏 id → 频道 id）" } } }
+schema = { type = "object", properties = { known = { type = "array", description = "游戏库认得的游戏（自带的加玩家自己加的）", items = { type = "object", properties = { id = { type = "string", description = "游戏 id" }, name = { type = "string", description = "游戏的名字" }, processNames = { type = "array", items = { type = "string" }, description = "认这个游戏的进程名" }, needsElevatedInput = { type = "boolean", description = "可能以管理员身份运行：Kotone 不是管理员身份时往里打字、按键会被 Windows 拦下，地基看到它在前面就提示" }, exclusiveFullscreen = { type = "boolean", description = "可能用独占全屏：地基看到它独占全屏时收起覆盖层、提示一次" }, chatRegion = { type = "object", description = "读游戏聊天时只识别的那一块（窗口里 0 到 1 的比例）", properties = { x = { type = "number" }, y = { type = "number" }, width = { type = "number" }, height = { type = "number" } } } }, required = ["id", "name", "processNames", "needsElevatedInput", "exclusiveFullscreen"] } }, running = { type = "array", items = { type = "string" }, description = "在运行的游戏 id（游戏库认得的游戏，按开始的先后）" }, foreground = { type = "string", description = "在前台的游戏 id；没有游戏在前台时没有这个字段" }, startedAt = { type = "object", additionalProperties = { type = "integer" }, description = "每个在运行的游戏是什么时候开的（游戏 id → Unix 时间，毫秒）" } } }

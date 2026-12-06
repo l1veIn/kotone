@@ -120,9 +120,10 @@ fn boot_in(home: &Path, secrets: &dyn SecretStore, order: Order) -> Booted {
     let mut settings = loaded.settings;
     let (said, backup) = startup::config(home, &mut settings, backup, secrets);
     let mut notes = texts(said);
-    // 2. 游戏库（数据目录照宿主的规矩：`<home>/plugins/<id>/data`）
+    // 2. 游戏库（数据目录照宿主的规矩：`<home>/plugins/<id>/data`）与语音输入旧方案迁移（阶段 3B）
     let (games, moved) = startup::game_library(home);
     notes.extend(texts(moved));
+    let _ = startup::voice_input_profiles(home);
     // 3. 她的游戏记忆
     notes.extend(texts(startup::companion_notes(home)));
     // 4. 权限表
@@ -142,11 +143,10 @@ fn boot_in(home: &Path, secrets: &dyn SecretStore, order: Order) -> Booted {
     )));
     // 6、7. 插件桥的宿主：实例、钩子、默认键；热键只剩两种
     let host = Arc::new(vt::host(home));
-    let game_keys = crate::foundation::hotkey_table_cmd::game_chat_keys_from(
-        &crate::plugins::game_library::library::methods_from(&games),
-        &known,
-        None,
-    );
+    let voice_profiles =
+        kotone_plugin_voice_input::profiles::list_in(&startup::voice_input_dir(home));
+    let game_keys =
+        crate::foundation::hotkey_table_cmd::game_chat_keys_from_profiles(&voice_profiles, None);
     assert!(!game_keys.is_empty(), "往游戏里按的键是真的");
     let table = || kotone_core::permissions::store::load_in(home, None, &known).into_table();
     let in_process = |plugin: &str| host.transport(plugin) == Some("in_process");
@@ -427,8 +427,8 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
     let notes = booted.notes.join("\n");
     assert!(notes.contains("说话键 CapsLock（按住说话）照旧"), "{notes}");
     each_once(&booted.notes);
-    // 0.1.13 启动时自己写出的游戏配置（英雄联盟、通用，没改过）：游戏库那一步跑过了（记着“搬过了”），没改过的不记、不多出游戏，
-    // 英雄联盟的聊天键照游戏库自带的；没有陪玩说明，她的游戏记忆不多东西
+    // 0.1.13 启动时自己写出的游戏配置（英雄联盟、通用，没改过）：游戏库和语音输入旧方案迁移都跑过了（记着“搬过了”），
+    // 没改过的不记、不多出游戏，英雄联盟的聊天键照语音输入自带的；没有陪玩说明，她的游戏记忆不多东西
     assert_eq!(
         booted
             .games
@@ -438,10 +438,11 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
         "搬过了"
     );
     assert_eq!(
-        booted
-            .games
-            .import_old_chat(&home.path().join("profiles"))
-            .unwrap(),
+        kotone_plugin_voice_input::profiles::import_old_profiles(
+            &home.path().join("profiles"),
+            &startup::voice_input_dir(home.path()),
+        )
+        .unwrap(),
         None,
         "搬过了"
     );
@@ -476,10 +477,13 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
         .get(kotone_plugin_voice_input::ID)
         .unwrap();
     assert!(row.builtin, "{row:?}");
-    let lol = booted.games.chat(kotone_plugin_lol::ID).unwrap();
+    let lol = kotone_plugin_voice_input::profiles::list_in(&startup::voice_input_dir(home.path()))
+        .into_iter()
+        .find(|p| p.id == kotone_plugin_lol::ID)
+        .unwrap();
     assert_eq!(
-        lol.keys,
-        kotone_plugin_game_library::chat::builtin_keys(kotone_plugin_lol::ID).unwrap()
+        lol,
+        kotone_plugin_voice_input::profiles::builtin_profile(kotone_plugin_lol::ID).unwrap()
     );
     assert!(!home
         .path()
@@ -702,12 +706,18 @@ fn an_rc_17_player_keeps_the_call_key_and_runs_an_old_toast_automation_after_the
     assert_eq!(mine.renamed_in.as_deref(), Some("0.2.0"));
     let did = shout::ShoutHost::new(&mine, Err("不调工具".into())).press(&mine);
     assert_eq!(did, [shout::Did::Danmaku("该买眼了".into())]);
-    // 英雄联盟的聊天键：“所有人”频道的 Shift+Y（游戏库代管，见上）
-    let lol = booted.games.chat(kotone_plugin_lol::ID).unwrap();
-    assert_eq!(lol.keys.channels[1].open.as_deref(), Some("Shift+Y"));
-    // 自己加的游戏进了游戏库，聊天键、热词跟着
+    // 英雄联盟的聊天键：“所有人”频道的 Shift+Y（阶段 3B 起归语音输入方案）
+    let voice_profiles =
+        kotone_plugin_voice_input::profiles::list_in(&startup::voice_input_dir(home.path()));
+    let lol = voice_profiles
+        .iter()
+        .find(|p| p.id == kotone_plugin_lol::ID)
+        .unwrap();
+    assert_eq!(lol.channels[1].open_key.as_deref(), Some("Shift+Y"));
+    // 自己加的游戏进了游戏库，聊天键、热词迁入语音输入方案
     assert_eq!(booted.games.get("p1").unwrap().name, "星穹铁道");
-    assert_eq!(booted.games.chat("p1").unwrap().hotwords, ["开拓者"]);
+    let p1 = voice_profiles.iter().find(|p| p.id == "p1").unwrap();
+    assert_eq!(p1.hotwords, ["开拓者"]);
     // 写给她的说明进了她的游戏记忆
     let memory =
         kotone_agent::workspace::Workspace::new(home.path().join("agent").join("workspace"))

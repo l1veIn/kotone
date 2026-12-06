@@ -1,24 +1,17 @@
-//! 只给「游戏库」页（MCP App）的工具（ADR 069 第 4 期）：列游戏库、存一个游戏、删 / 恢复、图标、控制台通道的开关。
+//! 只给「游戏库」页（MCP App）的工具（ADR 069 第 4 期）：列游戏库、存一个游戏、删 / 恢复、图标。
 //! 页面经桥调它们（宿主记为玩家在页面上点的，ADR 066）；她、自动化、外部 Agent 看不到。
 
 use std::sync::Arc;
 
-use kotone_plugin::manifest::KeySequence;
 use kotone_plugin::sdk::{Context, ToolError, ToolOutput};
 use serde_json::{json, Value};
 
-use crate::chat::{self, ANY};
-use crate::library::{self, Edit, Icon, Library};
-use crate::{blocking, console, find, text_arg, Inner};
+use crate::library::{self, Edit, Icon};
+use crate::{blocking, text_arg, Inner};
 
-/// 一个游戏在页面上的样子：游戏库的数据加上发聊天的按键（`chat`）和生效的热词（`hotwords`）。
-fn game_view(library: &Library, game: &library::Game) -> Value {
-    let mut out = serde_json::to_value(game).unwrap_or_default();
-    if let Some(chat) = library.chat(&game.id) {
-        out["chat"] = json!(chat.keys);
-        out["hotwords"] = json!(chat.hotwords);
-    }
-    out
+/// 一个游戏在页面上的样子。
+fn game_view(game: &library::Game) -> Value {
+    serde_json::to_value(game).unwrap_or_default()
 }
 
 fn id_arg(args: &Value) -> Result<String, ToolError> {
@@ -27,7 +20,7 @@ fn id_arg(args: &Value) -> Result<String, ToolError> {
         .ok_or_else(|| ToolError::new("要给 game：游戏 id"))
 }
 
-/// 游戏库里的游戏（页面的列表和每个游戏一页都从这里读），加上没对上游戏时那一份和现在在玩什么。
+/// 游戏库里的游戏（页面的列表和每个游戏一页都从这里读），加上现在在玩什么。
 pub(crate) async fn games(
     inner: Arc<Inner>,
     ctx: Context,
@@ -35,16 +28,8 @@ pub(crate) async fn games(
 ) -> Result<ToolOutput, ToolError> {
     let library = inner.library_for(ctx.bridge());
     let mut out = blocking(&inner, move |_| {
-        let games: Vec<Value> = library
-            .games()
-            .iter()
-            .map(|g| game_view(&library, g))
-            .collect();
-        let any = library.chat(ANY).expect("* 总有");
-        json!({
-            "games": games,
-            "default": {"chat": any.keys, "hotwords": any.hotwords},
-        })
+        let games: Vec<Value> = library.games().iter().map(game_view).collect();
+        json!({ "games": games })
     })
     .await?;
     let state = inner.tracker().state();
@@ -81,8 +66,7 @@ fn strings(value: &Value) -> Option<Vec<String>> {
     })
 }
 
-/// 存一个游戏（页面上的“保存”）：没给的项照原来的。先把要存的都查一遍（按键、热词、图标、进程名和别的游戏重不重），
-/// 都对了再写，免得存一半。
+/// 存一个游戏（页面上的“保存”）：没给的项照原来的。先把要存的都查一遍（图标、进程名和别的游戏重不重），都对了再写，免得存一半。
 pub(crate) async fn save(
     inner: Arc<Inner>,
     ctx: Context,
@@ -92,20 +76,6 @@ pub(crate) async fn save(
     let library = inner.library_for(ctx.bridge());
     if library.dir().is_none() {
         return Err(ToolError::new("宿主没给游戏库数据目录，存不了"));
-    }
-    let keys: Option<KeySequence> = match args.get("chat") {
-        Some(value) => Some(
-            serde_json::from_value(value.clone())
-                .map_err(|e| ToolError::new(format!("chat 不是按键数据：{e}")))?,
-        ),
-        None => None,
-    };
-    if let Some(keys) = &keys {
-        chat::check_keys(keys).map_err(ToolError::new)?;
-    }
-    let hotwords = args.get("hotwords").and_then(strings);
-    if let Some(words) = &hotwords {
-        chat::tidy_hotwords(words).map_err(ToolError::new)?;
     }
     let icon = match args.get("icon") {
         None => None,
@@ -120,29 +90,6 @@ pub(crate) async fn save(
         Some(_) => return Err(ToolError::new("chatRegion 只能给 null（清掉记着的聊天区）")),
     };
     let saved = blocking(&inner, move |_| -> Result<Value, String> {
-        let save_chat = |library: &Library, id: &str| -> Result<(), String> {
-            if keys.is_none() && hotwords.is_none() && !clear_region {
-                return Ok(());
-            }
-            let current = library
-                .chat(id)
-                .ok_or_else(|| format!("游戏库里没有 {id}"))?;
-            library.save_chat(
-                id,
-                keys.as_ref().unwrap_or(&current.keys),
-                hotwords.as_deref().unwrap_or(&current.hotwords),
-                if clear_region {
-                    None
-                } else {
-                    current.chat_region
-                },
-            )
-        };
-        if id == ANY {
-            save_chat(&library, ANY)?;
-            let any = library.chat(ANY).expect("* 总有");
-            return Ok(json!({"id": ANY, "chat": any.keys, "hotwords": any.hotwords}));
-        }
         let current = library
             .get(&id)
             .ok_or_else(|| format!("游戏库里没有 {id}"))?;
@@ -198,11 +145,13 @@ pub(crate) async fn save(
                 fullscreen.unwrap_or(current.exclusive_fullscreen),
             )?;
         }
-        save_chat(&library, &id)?;
+        if clear_region {
+            library.set_chat_region(&id, None)?;
+        }
         let game = library
             .get(&id)
             .ok_or_else(|| format!("存了但读不回 {id}"))?;
-        Ok(game_view(&library, &game))
+        Ok(game_view(&game))
     })
     .await?
     .map_err(ToolError::new)?;
@@ -289,69 +238,6 @@ pub(crate) async fn icon(
     Ok(ToolOutput::json(
         json!({ "dataUrl": bytes.as_deref().map(data_url) }),
     ))
-}
-
-/// 控制台通道的开关（[`console`]）：不给 `enabled` 是看状态。
-pub(crate) async fn console(
-    inner: Arc<Inner>,
-    ctx: Context,
-    args: Value,
-) -> Result<ToolOutput, ToolError> {
-    let id = id_arg(&args)?;
-    let enabled = args.get("enabled").and_then(Value::as_bool);
-    let library = inner.library_for(ctx.bridge());
-    let lookup = id.clone();
-    let (game, keys) = blocking(&inner, move |_| {
-        (library.get(&lookup), library.chat(&lookup).map(|c| c.keys))
-    })
-    .await?;
-    let game = game.ok_or_else(|| ToolError::new(format!("游戏库里没有 {id}")))?;
-    let console_keys = keys.and_then(|k| k.console);
-    let backups = inner.library().dir().map(|d| d.join("backups"));
-    let status = blocking(&inner, move |s| -> Result<console::Status, String> {
-        let seen = || {
-            let matches = |p: &str| game.matches(p);
-            let steam: Vec<find::InstalledGame> = s
-                .installed(None)
-                .into_iter()
-                .filter(|g| g.source == "steam")
-                .collect();
-            console::Seen {
-                install_dir: (!game.process_names.is_empty())
-                    .then(|| find::find_match(&steam, &game.name, &game.process_names))
-                    .flatten()
-                    .map(|g| std::path::PathBuf::from(&g.install_dir)),
-                running: s.processes().iter().any(|p| matches(p)),
-                started_ms: s.started_ms(&matches),
-            }
-        };
-        let Some(enabled) = enabled else {
-            return Ok(console::status(console_keys.as_ref(), &seen()));
-        };
-        let keys = console_keys
-            .as_ref()
-            .ok_or("这个游戏的按键数据里没有控制台通道")?;
-        let now = seen();
-        if now.running {
-            return Err(format!(
-                "「{}」正在运行：先退出游戏再切换（游戏开着时不改它的目录）",
-                game.name
-            ));
-        }
-        let install = now.install_dir.clone().ok_or_else(|| {
-            format!(
-                "没找到「{}」的 Steam 安装目录（控制台通道只支持 Steam 版）",
-                game.name
-            )
-        })?;
-        let backups = backups.ok_or("宿主没给游戏库数据目录，备份不了 autoexec.cfg")?;
-        let cfg = console::cfg_dir_in(&install, keys);
-        console::write_switch(&cfg, keys.trigger_key.trim(), enabled, &backups, s.now_ms())?;
-        Ok(console::status(Some(keys), &now))
-    })
-    .await?
-    .map_err(ToolError::new)?;
-    Ok(ToolOutput::json(json!(status)))
 }
 
 // ---------------------------------------------------------------- base64（页面和插件之间传图标、文件的字节）

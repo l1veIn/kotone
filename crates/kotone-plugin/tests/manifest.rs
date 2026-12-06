@@ -576,10 +576,9 @@ channel_next = \"farm.send\"",
     );
 }
 
-/// ADR 069 第 2 期下半：按键数据可以写在状态表里（`keys_in_state`，按游戏给）、带 Source 2 控制台通道；`[hotwords]` 给识别
-/// 时的热词。
+/// ADR 069 第 2 期下半：按键数据可以写在状态表里（`keys_in_state`，按游戏给）、带 Source 2 控制台通道。
 #[test]
-fn key_data_in_state_console_and_hotwords() {
+fn key_data_in_state_and_console() {
     let state = "\n[activation]\nalways = true\n\n[state]\nschema = { type = \"object\", properties = { chat = { type = \"object\", description = \"按键\" } } }\n";
     let in_state = |body: &str| {
         with(&format!(
@@ -684,25 +683,6 @@ keys = { open = \"Enter\", send = \"Enter\", channels = [{ id = \"team\", label 
     ] {
         rejects(&bad, at);
     }
-    // 热词：工具要在 [[tools]] 里、只读；用到了就不算“没人用的工具”
-    let hotwords = |effect: &str, tool: &str| {
-        with(&format!(
-            "
-[[tools]]
-name = \"farm.words\"
-description = \"热词\"
-effect = \"{effect}\"
-visible_to = []
-
-[hotwords]
-tool = \"{tool}\"
-"
-        ))
-    };
-    let ok = hotwords("read", "farm.words");
-    assert!(parse(&ok).validate(&Rules::default()).is_empty(), "{ok}");
-    rejects(&hotwords("read", "farm.nope"), "hotwords.tool");
-    rejects(&hotwords("local", "farm.words"), "hotwords.tool");
 }
 
 #[test]

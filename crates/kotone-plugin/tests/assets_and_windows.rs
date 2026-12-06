@@ -433,15 +433,11 @@ async fn shell_callbacks_can_read_back_into_the_host() {
     let (host, _home) = host(shell.clone());
     assert!(shell.host.set(host.clone()).is_ok());
     let check = async {
-        // 起来（`start` 里看“一直开着”的插件开没开）、登记的方法（看开关）、避让区、热词（`allow` 回来问宿主）、停下
+        // 起来（`start` 里看“一直开着”的插件开没开）、登记的方法（看开关）、避让区、停下
         let _tap = host.start(Vec::new).await;
         assert!(host.read_asset("ext", "a.png").await.is_ok());
         assert_eq!(host.methods().len(), 1);
         assert!(host.avoid_zones().is_empty());
-        let words = host
-            .hotwords("farmsim", |id| host.builtin(id) == Some(true))
-            .await;
-        assert!(words.is_empty(), "这个插件没声明 [hotwords]");
         assert_eq!(host.stop_methods("测试按了停下").notified, 1);
     };
     tokio::time::timeout(std::time::Duration::from_secs(20), check)

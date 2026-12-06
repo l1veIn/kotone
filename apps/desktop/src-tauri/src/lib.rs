@@ -175,8 +175,6 @@ pub fn run() {
             }
             // 她的游戏记忆：旧的游戏配置里玩家写的陪玩说明搬一次（ADR 072，伙伴那一块）
             companion::game_notes::upgrade();
-            // 识别时的热词经桥向插件要（ADR 069 第 2 期下半）
-            plugins::host::install_hotwords();
             // 权限表（ADR 059）：第一次从原来的地方导入（她的权限、两个开关、browser-sites.json，旧文件不删）；以后以表为准，
             // 她那一行照 config.json 刷新（「设置 → 权限」页改的就是它）
             startup::upgrade::permissions(

@@ -2,12 +2,9 @@
 // （plugins/game-library/app/main.html）。左侧栏的「游戏库」（2026-12-05 玩家定：从「游戏列表」改名）和「插件」里点开它是同一个页面。浏览器预览里页面由
 // apps/desktop/vite.config.ts 的 mcpAppsDevServer 在 127.0.0.1 的另一个端口上给（和桌面端的回环代理一样），工具照插件 crate 回
 // （plugins/game-library/e2e/mock.ts）。
-// 前四条从 apps/desktop/e2e/game-profile.spec.ts 搬来（那个文件删了）：启动路径、自动检测、本机的游戏、控制台通道；删掉的两条
-// （陪玩说明只读、英雄联盟那一节和游戏事件）和去掉的断言写在最后的说明里。后面几条是这一期新的：导出导入、删掉自己加的、战网和更新、
-// 英文界面、游戏库关着时侧栏的说明。悬浮窗里走插件桥的内置插件的卡片只显示摘要在 apps/desktop/e2e/plugin-app-host.spec.ts。
+// 阶段 3C：游戏库彻底瘦身，只保留游戏扫描、列表、启动/切前台、进程/图标/兼容标记编辑、导入导出与聊天框区域重置；
+// 聊天键、频道、热词、控制台通道、通用行（*）与对局复盘已移出游戏库。
 import { expect, test, type Frame, type Page } from "@playwright/test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";
 
 test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
@@ -19,8 +16,8 @@ async function libraryFrame(page: Page): Promise<Frame> {
   const pattern = /\/app\/game-library\/main$/;
   await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
   const frame = page.frames().find((f) => pattern.test(f.url()))!;
-  // 读到游戏库了（“没对上游戏时”那一行在列表最后，读到才有）
-  await expect(frame.locator('[data-testid="library-game"][data-game-id="*"]')).toBeVisible();
+  // 读到游戏库了（内置游戏 lol 在列表里，读到才有）
+  await expect(frame.locator('[data-testid="library-game"][data-game-id="lol"]')).toBeVisible();
   return frame;
 }
 
@@ -42,7 +39,6 @@ async function libraryGame(page: Page, id: string): Promise<Record<string, unkno
     .then((result) => result.structuredContent.games.find((g) => g.id === ${JSON.stringify(id)}) ?? null)`);
 }
 
-/** 预览里插件工具被调过的记录（pluginsMock 记的）。 */
 /** 在游戏库的页面那一层发一条 JSON-RPC 请求给宿主（经沙盒代理页转），等回来的那一条（和 apps/desktop/e2e/plugin-app-host.spec.ts 的一样）。 */
 function rpc(frame: Frame, id: number, method: string, params: unknown): Promise<{ result?: Record<string, unknown>; error?: { message: string } }> {
   return frame.evaluate(([id, method, params]) => new Promise((resolve) => {
@@ -61,41 +57,21 @@ const downloaded = (page: Page) => page.evaluate(() => ((window as unknown as { 
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
 
-test("a game's page saves the launch path without dropping other fields; the two permission switches stay in Settings → Permissions", async ({ page }, testInfo) => {
+test("a game's page saves the launch path without dropping other fields; chat/hotwords/console and * row are gone", async ({ page }, testInfo) => {
   const app = await openLibrary(page);
   await expect(app.locator("#title")).toHaveText("游戏库");
+  await expect(app.locator('[data-testid="library-game"][data-game-id="*"]')).toHaveCount(0);
 
-  // 没对上游戏时那一份：只有聊天按键和热词，两个开关不在这里
-  await app.locator('[data-testid="library-game"][data-game-id="*"]').getByTestId("library-game-open").click();
-  const any = app.getByTestId("game-page");
-  await expect(any).toHaveAttribute("data-game-id", "*");
-  await expect(any.getByTestId("game-chat")).toBeVisible();
-  await expect(any.getByTestId("profile-allow-automation-input")).toHaveCount(0);
-  await expect(any.getByTestId("profile-computer-use")).toHaveCount(0);
-  await app.getByTestId("back-to-games").click();
-
-  const before = await libraryGame(page, "lol");
   await app.locator('[data-testid="library-game"][data-game-id="lol"]').getByTestId("library-game-open").click();
   const editor = app.getByTestId("game-page");
   await expect(editor).toHaveAttribute("data-game-id", "lol");
   await expect(editor.getByTestId("profile-allow-automation-input")).toHaveCount(0);
   await expect(editor.getByTestId("profile-computer-use")).toHaveCount(0);
+  await expect(editor.getByTestId("game-chat")).toHaveCount(0);
+  await expect(editor.getByTestId("game-hotwords")).toHaveCount(0);
+  await expect(editor.getByTestId("game-console")).toHaveCount(0);
   // 两个开关的名字和「设置 → 权限」里一样，写伙伴的名字（宿主信息的 kotoneCompanion），不写死“她”
   await expect(editor.getByTestId("game-permissions-note")).toContainText("“允许自动化输入”“让琴音操作”在「设置 → 权限」里");
-  // 聊天键、剪贴板粘贴、发送时序收在“高级输入设置”里（平常只改热词）：默认收着，点开才有
-  await expect(editor.getByTestId("game-hotwords")).toBeVisible();
-  await expect(editor.getByTestId("game-advanced")).toHaveCount(0);
-  await expect(editor.getByTestId("game-open-key")).toHaveCount(0);
-  await expect(editor.getByTestId("game-paste")).toHaveCount(0);
-  await expect(editor.getByTestId("game-pre-open")).toHaveCount(0);
-  const advanced = editor.getByTestId("game-advanced-toggle");
-  await expect(advanced).toHaveText("高级输入设置");
-  await advanced.click();
-  await expect(advanced).toHaveText("收起高级输入设置");
-  await expect(editor.getByTestId("game-advanced").getByTestId("game-open-key")).toHaveText("Enter");
-  await expect(editor.getByTestId("game-advanced").getByTestId("game-send-key")).toHaveText("Enter");
-  await expect(editor.getByTestId("game-advanced").getByTestId("game-paste")).toBeVisible();
-  for (const id of ["game-pre-open", "game-pre-paste", "game-pre-send"]) await expect(editor.getByTestId("game-advanced").getByTestId(id)).toBeVisible();
   await expect(editor.getByTestId("game-launch-path")).toHaveValue("C:\\Riot Games\\Riot Client\\RiotClientServices.exe");
   await editor.getByTestId("game-launch-path").fill("steam://rungameid/570");
   await screenshot(page, { path: testInfo.outputPath("game-library-editor.png"), animations: "disabled" });
@@ -105,12 +81,8 @@ test("a game's page saves the launch path without dropping other fields; the two
   const saved = await libraryGame(page, "lol");
   expect(saved).toMatchObject({
     launchPath: "steam://rungameid/570",
-    chat: { open: "Enter", send: "Enter", pre_send_ms: 100 },
     icon: "lol-kotone.webp",
-    hotwords: before?.hotwords,
   });
-  expect((saved?.chat as { channels: unknown[] }).channels).toHaveLength(2);
-  expect(saved?.hotwords).toContain("闪现");
 
   // 回到游戏库再打开：读回的是刚保存的值
   await app.getByTestId("back-to-games").click();
@@ -169,8 +141,7 @@ test("the library lists the games on this PC, opens the matching game's page, th
   await expect(app.getByRole("heading", { name: "英雄联盟（国服）" })).toBeVisible();
   const game = app.getByTestId("game-page");
   await expect(game).toHaveAttribute("data-game-id", "lol");
-  await expect(game.getByTestId("game-hotwords")).toHaveValue(/闪现/);
-  await expect(app.locator('[data-testid="game-page"][data-game-id="*"]')).toHaveCount(0);
+  await expect(game.getByTestId("game-process-names")).toHaveValue(/League of Legends\.exe/);
   await screenshot(page, { path: testInfo.outputPath("local-game-detail.png"), animations: "disabled" });
   // 每个游戏一页：直接能改
   await expect(game.getByTestId("game-save")).toBeVisible();
@@ -178,41 +149,6 @@ test("the library lists the games on this PC, opens the matching game's page, th
   await expect(lol.getByTestId("installed-game-detail")).toBeFocused();
   await list.getByTestId("installed-games-detect").click();
   await expect(list.getByTestId("installed-game")).toHaveCount(3);
-});
-
-// 控制台通道（ADR 032 决定 3）：只有按键数据里写了 console 的游戏才有开关；游戏库自带的都不带。
-test("the console channel switch shows only for games whose key data declares it and reports the game folder", async ({ page }, testInfo) => {
-  const app = await openLibrary(page, {
-    seed: { games: [{ id: "dota2", chat: {
-      open: "Enter", send: "Enter", pre_open_ms: 20, pre_paste_ms: 20, pre_send_ms: 100,
-      channels: [{ id: "team", label: "队伍", default: true, console: "say_team" }, { id: "all", label: "所有人", open: "Shift+Enter", console: "say" }],
-      console: { cfg_dir: "game/dota/cfg" },
-    } }] },
-  });
-
-  await app.locator('[data-testid="library-game"][data-game-id="lol"]').getByTestId("library-game-open").click();
-  await expect(app.getByTestId("game-page")).toBeVisible();
-  await expect(app.getByTestId("game-console")).toHaveCount(0);
-  await app.getByTestId("back-to-games").click();
-
-  await app.locator('[data-testid="library-game"][data-game-id="dota2"]').getByTestId("library-game-open").click();
-  const section = app.getByTestId("game-console");
-  await expect(section).toContainText("autoexec.cfg");
-  await expect(section).toContainText("封号风险");
-  await expect(section).toContainText("琴音或自动化往这个游戏发消息时");
-  const toggle = section.getByTestId("game-console-toggle");
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(section.getByTestId("game-console-status")).toContainText("game\\dota\\cfg");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(section.getByTestId("game-console-status")).toContainText("已打开");
-  await expect(section.getByTestId("game-console-status")).toContainText("F23");
-  await screenshot(page, { path: testInfo.outputPath("console-chat.png"), animations: "disabled" });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  // 开关不改游戏的数据：按键数据里没有多出别的东西
-  const saved = await libraryGame(page, "dota2");
-  expect((saved?.chat as { console?: unknown }).console).toEqual({ cfg_dir: "game/dota/cfg" });
 });
 
 test("a game exports to a small JSON and imports back keeping its id; a game the player added can be deleted", async ({ page }, testInfo) => {
@@ -228,14 +164,13 @@ test("a game exports to a small JSON and imports back keeping its id; a game the
 
   // 导入一个别的电脑上导出的游戏：id 照文件里的
   // i18n-ignore-start：示例游戏
-  const file = { kotoneGame: 1, id: "my-game", name: "我的游戏", processNames: ["MyGame.exe"], launchPath: "D:\\Games\\MyGame.exe",
-    chat: { open: "T", send: "Enter", pre_open_ms: 20, pre_paste_ms: 20, pre_send_ms: 100 }, hotwords: ["开团"] };
+  const file = { kotoneGame: 1, id: "my-game", name: "我的游戏", processNames: ["MyGame.exe"], launchPath: "D:\\Games\\MyGame.exe" };
   // i18n-ignore-end
   await app.getByTestId("library-import-file").setInputFiles({ name: "my-game.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
   await expect(app.getByTestId("library-toast")).toContainText("已导入「我的游戏」");
   const row = app.locator('[data-testid="library-game"][data-game-id="my-game"]');
   await expect(row).toContainText("我的游戏");
-  expect(await libraryGame(page, "my-game")).toMatchObject({ launchPath: "D:\\Games\\MyGame.exe", hotwords: ["开团"], builtin: false });
+  expect(await libraryGame(page, "my-game")).toMatchObject({ launchPath: "D:\\Games\\MyGame.exe", builtin: false });
   await screenshot(page, { path: testInfo.outputPath("game-library-imported.png"), animations: "disabled" });
 
   // 自己加的游戏能删（点两下）；自带的是“恢复默认”
@@ -300,53 +235,16 @@ test("Battle.net games are listed; 更新 opens the launcher; a game the library
   expect((await calls(page)).filter((c) => c.tool === "game-library.launch").map((c) => c.plugin)).toEqual(["game-library"]);
 });
 
-/** 游戏库自带的对局复盘（automations/match-recap.luau）在浏览器预览里当作装着的插件带的自动化：后端 `automation_get` 给的样子，
- * 名字、说明、参数照文件开头的说明读（不手抄）。 */
-function matchRecapInstance() {
-  const file = readFileSync(join(__dirname, "..", "automations", "match-recap.luau"), "utf8").replace(/\r\n/g, "\n");
-  const field = (key: string, from = 0) => {
-    const hit = new RegExp(`^${key} = "([^"]*)"`, "m").exec(file.slice(from));
-    if (!hit) throw new Error(`match-recap.luau 里没有 ${key}`);
-    return hit[1];
-  };
-  const params = file.indexOf("[[params]]");
-  const param = { label: field("label", params), description: field("description", params) };
-  return {
-    id: "game-library.match-recap", name: field("name"), description: field("description"), params: [],
-    action: { kind: "program", source: "" }, createdAtMs: 0, updatedAtMs: 0,
-    on: { event: ["game-library.stopped"], for: 0, mode: "single", oncePerMatch: false, cooldownSeconds: 0, enabled: true },
-    usesWindow: false, asks: true, tools: ["companion.activity"], needsConfirm: false,
-    instance: {
-      plugin: "game-library", pluginName: "游戏库", automation: "match-recap", pluginVersion: "0.2.0", enabled: true,
-      fields: [{ key: "automation.game-library.match-recap.min_minutes", kind: "number", ...param, default: 3, min: 1, max: 600, required: false, common: true }],
-      values: { min_minutes: 3 }, changed: [], defaultEnabled: true,
-    },
-  };
-}
-
-test("in English the sidebar entry is Game library; the plugin card, the page and its bundled automation are in English", async ({ page }) => {
+test("in English the sidebar entry is Game library; the plugin card and page are in English", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("PARAGLIDE_LOCALE", "en"));
-  await page.addInitScript((instances) => {
-    (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = instances;
-  }, [matchRecapInstance()]);
   const app = await openLibrary(page);
   // 侧栏入口叫「游戏库」/ Game library（2026-12-05 玩家定：从「游戏列表」/ Games 改名，和插件同名），打开的是游戏库插件的页面
   await expect(page.getByTestId("settings-nav-game")).toHaveText("Game library");
   await expect(app.locator("#title")).toHaveText("Game library");
   await expect(app.getByTestId("installed-games")).toContainText("Games on this PC");
-  await expect(app.locator('[data-testid="library-game"][data-game-id="*"]')).toContainText("When no game matches");
+  await expect(app.getByTestId("library-games")).toContainText("Games in the library");
   await page.getByTestId("settings-nav-plugins").click();
   await expect(page.getByTestId("plugins-card-game-library")).toContainText("Game library");
-  // 自带的对局复盘：「自动化」页上名字、说明、参数照游戏库自己的英文（messages/en.json，经 bridge.i18n）
-  await page.getByTestId("settings-nav-automation").click();
-  await page.getByTestId("automation-library").click();
-  const recap = page.locator('[data-testid="plugin-automation"][data-automation-id="game-library.match-recap"]');
-  await expect(recap.getByTestId("plugin-automation-name")).toHaveText("Recap the match when the game closes");
-  await expect(recap.getByTestId("plugin-automation-description")).toContainText("When a match ends");
-  await expect(recap.getByTestId("plugin-automation-values")).toContainText("Minimum minutes played before a recap");
-  await recap.getByTestId("plugin-automation-params-toggle").click();
-  await expect(recap.getByTestId("plugin-automation-params")).toContainText("If the game closes before this many minutes");
-  await expect(recap).not.toContainText(/[\u4e00-\u9fff]/);
 });
 
 test("with the library off the sidebar page only says so and points to Plugins", async ({ page }) => {
@@ -365,13 +263,3 @@ test("with the library off the sidebar page only says so and points to Plugins",
   await page.getByTestId("settings-nav-game").click();
   await libraryFrame(page);
 });
-
-// 从 game-profile.spec.ts 搬过来时去掉的（ADR 069 / 066 / 072 去掉的功能）：
-// - 整条“陪玩说明搬进她的记忆后在旧页面只读、指到「记忆」”：陪玩说明这一栏不搬进游戏库（ADR 072 把它搬进了她的游戏记忆，
-//   游戏库的页面没有这一栏），旧页面删了；
-// - 整条“英雄联盟的配置里有英雄联盟插件给的一节（读客户端数据）和游戏事件”：ADR 066 的表“gameSection 挪进英雄联盟自己的设置；
-//   游戏库的页面不再嵌别的插件的东西”，ADR 069 的游戏页不列游戏事件（事件在自动化里选）；开关本身在英雄联盟插件的测试里；
-// - 第一条里的 companionNotes（同上，陪玩说明）、“通用配置的启动路径是空的”（“通用配置”不是游戏了：没对上游戏时那一份只有聊天
-//   按键和热词，ADR 069）、“去改”打开「设置 → 权限」（插件的页面在沙盒里，不能打开宿主的设置页；现在是一句话，待玩家定）；
-// - 本机的游戏那一条里的“关联插件”（英雄联盟插件 / 暂无关联插件，同 ADR 066）、点原神是“还没有专属配置”（原神现在是游戏库自带的
-//   游戏；游戏库里没有的游戏那一页在“战网”那一条里测）、清掉旧页面的缓存 `kotone.installedGames`（旧页面删了）。

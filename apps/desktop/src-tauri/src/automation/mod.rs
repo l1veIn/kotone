@@ -2242,8 +2242,6 @@ mod lol_shout_tests;
 #[cfg(test)]
 mod lol_tests;
 #[cfg(test)]
-mod match_recap_tests;
-#[cfg(test)]
 mod music_tests;
 #[cfg(test)]
 mod upgrade_chain_tests;

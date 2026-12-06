@@ -1,11 +1,10 @@
 //! 读旧的 `.kprofile` 游戏配置包（ZIP：`profile.json` + `icon.<扩展名>`，ADR 069 第 2 期）：游戏库只读它认的那几项（名字、进程名、
-//! 启动路径、图标；第 1c 期起加上聊天键、频道、热词、聊天区），别的忽略。包的上限和旧的导入一样（`kotone-core` 的游戏配置，
-//! ADR 069 第 4 期删了）。
+//! 启动路径、图标、聊天框区域），别的忽略。包的上限和旧的导入一样（`kotone-core` 的游戏配置，ADR 069 第 4 期删了）。
 
 use std::io::Read as _;
 use std::path::Path;
 
-use crate::library::{check_icon, Edit, OldProfile, MAX_ICON_BYTES, MAX_JSON_BYTES};
+use crate::library::{check_icon, Edit, OldProfile, Region, MAX_ICON_BYTES, MAX_JSON_BYTES};
 
 /// 包最大多大。
 const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024;
@@ -17,8 +16,8 @@ pub struct Package {
     pub edit: Edit,
     /// 图标：扩展名和字节（验过了）。
     pub icon: Option<(String, Vec<u8>)>,
-    /// 聊天键、频道、热词、聊天区（还没查，[`crate::library`] 导入前查）。
-    pub chat: crate::chat::OldChat,
+    /// 聊天框区域（可选，给 `game_chat.read` OCR 裁切用）。
+    pub chat_region: Option<Region>,
 }
 
 /// 读一个 `.kprofile`。
@@ -109,7 +108,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
             icon: None,
         },
         icon,
-        chat: old.chat,
+        chat_region: old.chat_region,
     })
 }
 

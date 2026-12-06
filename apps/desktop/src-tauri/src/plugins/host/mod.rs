@@ -888,49 +888,6 @@ fn live_only(methods: Vec<Method>) -> Vec<Method> {
         .collect()
 }
 
-/// 识别时的热词从插件来（ADR 069 第 2 期下半，插件标准 `[hotwords]`）：“听”要会话配置时按现在在玩的游戏问开着的插件。
-/// 只问 Kotone 自己带的插件（第三方插件给热词要不要、怎么给玩家开，**待玩家定**，先不问）。识别可能在任何线程上要，这里另起
-/// 一个线程等插件桥，最多等 [`HOTWORDS_WAIT`]（各插件一起问，每个最多 1 秒），等不到就当没有热词。
-///
-/// 游戏库没在跑（关了、崩了、还没起来）时照旧有热词：游戏库关着时的数据退路，读游戏库的数据，游戏是前台认得的那个
-/// （**锚点第 68 行与原则 6 的取舍待玩家定，进度日志 1c**；定之前取“玩家看到的不变”）。
-pub fn install_hotwords() {
-    kotone_core::hotwords::install(move |game| {
-        if !kotone_core::known_games::library_running() {
-            return crate::plugins::game_library::library::fallback_hotwords(&fallback_game());
-        }
-        let Some(host) = host() else {
-            return Vec::new();
-        };
-        let game = game.to_string();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let words = tauri::async_runtime::block_on(
-                host.hotwords(&game, |id| host.builtin(id) == Some(true)),
-            );
-            let _ = tx.send(words);
-        });
-        rx.recv_timeout(HOTWORDS_WAIT).unwrap_or_default()
-    });
-}
-
-/// 识别要热词时最多等插件桥多久：各插件一起问，每个最多 [`kotone_plugin::host::HOTWORDS_TIMEOUT`]，加一点起线程的余量。
-const HOTWORDS_WAIT: std::time::Duration =
-    kotone_plugin::host::HOTWORDS_TIMEOUT.saturating_add(std::time::Duration::from_millis(200));
-
-/// 游戏库没在跑时热词按哪个游戏：前台认得的游戏（游戏库关着时的数据退路，待玩家定），没有是“没对上游戏时”那一份。ADR 069
-/// 第 4 期以前前台不是游戏时退到设置里选中的游戏（删了）。
-fn fallback_game() -> String {
-    use kotone_core::inject::FocusBackend;
-    let games = kotone_core::known_games::games_or_library();
-    let front = kotone_platform_windows::inject::WinFocusBackend
-        .foreground_process_name()
-        .and_then(|process| {
-            kotone_core::known_games::by_process(&games, &process).map(|g| g.id.clone())
-        });
-    front.unwrap_or_else(|| kotone_core::hotwords::ANY_GAME.to_string())
-}
-
 /// 新宿主里的插件声明的默认避让区（覆盖层合它们，ADR 074）。
 pub fn avoid_zones() -> Vec<(Option<String>, AvoidZone)> {
     host().map(PluginHost::avoid_zones).unwrap_or_default()

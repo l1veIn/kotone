@@ -217,11 +217,6 @@ pub(crate) fn upgrade_settings(
 ) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     let secrets_moved = kotone_core::model_secrets::migrate(settings, secrets);
     let voice_changed = foundation::tts_online::migrate_settings(settings);
-    // 玩家按游戏选过的本体发聊天方法（`keys` / `console`，ADR 069 第 2 期下半删掉）换成游戏库的（ADR 072）
-    let retired = kotone_core::output::method::retire_builtin_chat_methods(
-        &mut settings.game_methods,
-        plugins::game_library::library::chat_method_id,
-    );
     // 0.1 的文字处理、识别记录（ADR 070 第 1 期搬进语音输入插件）：换成插件的设置，以前的记录复制一份进插件
     let (voice_input_changed, voice_input_notes) = plugins::voice_input::upgrade(settings, home);
     // 0.1 / rc 的游戏语音设置（第 4 步 3b 搬上插件桥，ADR 068）：换成插件的设置，记下的原来的默认麦克风写进插件
@@ -243,7 +238,6 @@ pub(crate) fn upgrade_settings(
     lol_notes.extend(lol_bridge_notes);
     let changed = secrets_moved
         | voice_changed
-        | !retired.is_empty()
         | voice_input_changed
         | game_voice_changed
         | music_changed
@@ -252,8 +246,7 @@ pub(crate) fn upgrade_settings(
         | interpreter_changed
         | lol_changed
         | lol_bridge_changed;
-    let mut notes = retired;
-    notes.extend(voice_input_notes);
+    let mut notes = voice_input_notes;
     notes.extend(game_voice_notes);
     notes.extend(music_notes);
     notes.extend(genshin_notes);

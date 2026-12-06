@@ -634,7 +634,7 @@ fn a_plugin_automation_may_change_only_its_own_plugins_params() {
         &table()
     ));
     for other in [
-        "automation.game-library.match-recap.min_minutes",
+        "automation.other-plugin.recap.min_minutes",
         "plugin.voice-input.polish",
     ] {
         assert!(
@@ -898,25 +898,6 @@ fn the_players_own_voice_input_is_not_bound_to_the_window_in_front() {
     let keys = format!("{source}\nkey(\"Enter\")");
     assert!(super::run_target(&keys, true, kotone_in_front, |_| Ok(())).is_err());
     tauri::async_runtime::block_on(host.shutdown());
-}
-
-/// 审查 4：程序里 `chat()` 缺省不跟着选的频道（默认频道）；明写 `channel = "chosen"` 才跟（“语音输入”的“照选的频道”）。
-#[test]
-fn chat_follows_the_chosen_channel_only_when_asked() {
-    let cancel = Cancel::default();
-    let caller = Caller::automation(TALK, Author::Plugin { id: vi::ID.into() });
-    let plain = super::program::chat_request("gg", None, caller.clone(), &cancel);
-    assert!(!plain.follow_chosen && plain.channel.is_none());
-    let chosen = super::program::chat_request(
-        "gg",
-        Some(super::program::CHOSEN_CHANNEL),
-        caller.clone(),
-        &cancel,
-    );
-    assert!(chosen.follow_chosen && chosen.channel.is_none());
-    let team = super::program::chat_request("gg", Some("team"), caller, &cancel);
-    assert!(!team.follow_chosen);
-    assert_eq!(team.channel.map(|c| c.id).as_deref(), Some("team"));
 }
 
 /// 审查 5、7：录评测录档只认 Kotone 自带插件带的自动化写的 `eval`（别的当没写）；悬浮窗上只有它们写自己的名字，第三方插件的、

@@ -3,17 +3,13 @@
 //! - 游戏：自带的（`data/games.json`）加玩家自己加的、改过的（插件数据目录，[`library`]）；认游戏、启动、图标唯一的来源，外壳
 //!   也经这个 crate 读（[`library::Library`]）；
 //! - 工具：`find`（找本机装了的游戏）、`launch`、`close`、`focus`、`update`、`state`、`export`（导出一个游戏的小 JSON）、
-//!   `import`（导入小 JSON 或旧的 `.kprofile`）、`channel.next`（切到下一个频道）、`hotwords`（识别时的热词，清单 `[hotwords]`）；
-//! - 发聊天的方法（ADR 069 第 2 期下半，[`chat`]）：每个游戏的按键数据写进状态表 `chat`，清单里 `keys_in_state = "chat"` 的
-//!   方法让宿主照着登记 `game_chat.send`，地基照着按；
+//!   `import`（导入小 JSON 或旧的 `.kprofile`）；
 //! - 事件：`started` / `stopped`（清单里声明成“游戏开了 / 关了”的信号，等游戏的插件照它们启动、停下）、`focused` /
 //!   `unfocused`；
-//! - 状态表：`known`（认得的游戏、两个兼容标记和聊天区，地基从这里读）、`running`、`foreground`、`startedAt`、`chat`、
-//!   `channel`（每个游戏现在选的频道），变化时 `state.patch`；
-//! - 自带的自动化（[`AUTOMATIONS`]）：对局复盘 `match-recap`（游戏关了，一局够长、这局有记录就叫她整理，ADR 069 第 3 期）；
+//! - 状态表：`known`（认得的游戏、两个兼容标记和聊天区，地基从这里读）、`running`、`foreground`、`startedAt`，变化时 `state.patch`；
 //! - 「游戏库」页（ADR 069 第 4 期）：MCP App `ui://game-library/main`（`app/main.html`，不用任何库、不连网），本机装了的游戏、
-//!   启动 / 切到前台 / 更新，每个游戏一页（怎么认它、启动路径、图标、两个兼容标记、聊天键、频道、热词、控制台通道），导出导入。
-//!   页面经桥调标了 `page` 的工具（只给页面的：`games`、`save`、`remove`、`icon`、`console`）；给玩家看的字的英文在
+//!   启动 / 切到前台 / 更新，每个游戏一页（怎么认它、启动路径、图标、两个兼容标记、聊天区重置），导出导入。
+//!   页面经桥调标了 `page` 的工具（只给页面的：`games`、`save`、`remove`、`icon`）；给玩家看的字的英文在
 //!   `messages/en.json`，送页面时嵌进去（[`app_html`]），页面按宿主给的语言挑；
 //! - 技能（[`SKILLS`]）、文字（[`MESSAGES`]）：编进 Kotone 的插件没有可读的文件夹，外壳把它们交给她的上下文和插件页（ADR 066）。
 //!
@@ -26,8 +22,6 @@ use kotone_plugin::bridge::EmitParams;
 use kotone_plugin::sdk::{Bridge, Context, LogLevel, PluginServer, ToolError, ToolOutput};
 use serde_json::{json, Value};
 
-pub mod chat;
-pub mod console;
 pub mod find;
 mod kprofile;
 pub mod library;
@@ -43,12 +37,8 @@ use watch::{Change, Tracker};
 
 /// 清单（`plugin.toml`）。
 pub const MANIFEST: &str = include_str!("../plugin.toml");
-/// 自带的自动化（`automations/*.luau`，（文件名，文字））：编进 Kotone 的插件没有可读的文件夹，外壳把它们交给宿主
-/// （`PluginHost::embed_automations`），和第三方插件文件夹里的走同一套读法、实例、升级（ADR 067 / 069 第 3 期）。
-pub const AUTOMATIONS: &[(&str, &str)] = &[(
-    "match-recap.luau",
-    include_str!("../automations/match-recap.luau"),
-)];
+/// 自带的自动化（空：对局复盘已移出游戏库）。
+pub const AUTOMATIONS: &[(&str, &str)] = &[];
 /// 技能（`skills/<名字>/SKILL.md`，（名字，文字））：她的上下文里只放名字和一句描述，要用时读全文（锚点原则 5）。
 pub const SKILLS: &[(&str, &str)] = &[(
     "game-library",
@@ -106,14 +96,11 @@ impl Inner {
         library.clone()
     }
 
-    /// 看进程前换上游戏库现在认得的游戏和每个游戏发聊天的按键数据。
+    /// 看进程前换上游戏库现在认得的游戏。
     fn refresh_known(&self) {
         let library = self.library();
         let known = library.games().iter().map(library::Game::known).collect();
-        let chat = json!(library.chat_methods());
-        let mut tracker = self.tracker();
-        tracker.set_known(known);
-        tracker.set_chat(chat);
+        self.tracker().set_known(known);
     }
 }
 
@@ -165,14 +152,6 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
             tool(|i, c, a| Box::pin(import(i, c, a))),
         )
         .tool(
-            "game-library.channel.next",
-            tool(|i, c, a| Box::pin(channel_next(i, c, a))),
-        )
-        .tool(
-            "game-library.hotwords",
-            tool(|i, c, a| Box::pin(hotwords(i, c, a))),
-        )
-        .tool(
             "game-library.games",
             tool(|i, c, a| Box::pin(page::games(i, c, a))),
         )
@@ -187,10 +166,6 @@ pub fn server_with(system: Arc<dyn System>, poll: Duration) -> PluginServer {
         .tool(
             "game-library.icon",
             tool(|i, c, a| Box::pin(page::icon(i, c, a))),
-        )
-        .tool(
-            "game-library.console",
-            tool(|i, c, a| Box::pin(page::console(i, c, a))),
         )
         .app(PAGE, app_html())
         .on_start(move |bridge| watch_loop(watcher.clone(), bridge, poll))
@@ -613,71 +588,4 @@ async fn import(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutp
     let refreshed = inner.clone();
     blocking(&inner, move |_| refreshed.refresh_known()).await?;
     Ok(ToolOutput::json(json!({ "imported": game })))
-}
-
-/// 切到下一个频道（ADR 069；以前语音输入“切换频道”的做法，ADR-008）：按声明的顺序循环，没切过的从默认频道的下一个开始；只有
-/// 一个频道的游戏不切。`game` 不给是在前台的游戏，没有就是最早开的那个在运行的。切到的记在状态表 `channel`（自动化发聊天时
-/// 照它选频道）；不改游戏库里的默认频道。
-async fn channel_next(
-    inner: Arc<Inner>,
-    ctx: Context,
-    args: Value,
-) -> Result<ToolOutput, ToolError> {
-    let library = inner.library_for(ctx.bridge());
-    let game = match text_arg(&args, "game") {
-        Some(game) => game.to_string(),
-        None => {
-            let state = inner.tracker().state();
-            state["foreground"]
-                .as_str()
-                .or_else(|| state["running"][0].as_str())
-                .map(str::to_string)
-                .ok_or_else(|| ToolError::new("现在没有在玩的游戏：要给 game"))?
-        }
-    };
-    let lookup = game.clone();
-    let chat = blocking(&inner, move |_| library.chat(&lookup))
-        .await?
-        .ok_or_else(|| ToolError::new(format!("游戏库里没有 {game}")))?;
-    let channels = &chat.keys.channels;
-    if channels.len() < 2 {
-        return Ok(ToolOutput::json(json!({
-            "game": game,
-            "switched": false,
-            "reason": "这个游戏只有一个频道",
-        })));
-    }
-    let next = {
-        let mut tracker = inner.tracker();
-        let current = tracker
-            .channel(&game)
-            .and_then(|id| channels.iter().position(|c| c.id == id));
-        let base = current.unwrap_or_else(|| channels.iter().position(|c| c.default).unwrap_or(0));
-        let next = &channels[(base + 1) % channels.len()];
-        tracker.set_channel(&game, &next.id);
-        next.clone()
-    };
-    if let Err(e) = ctx
-        .bridge()
-        .state_patch(json!({ "channel": { game.clone(): next.id.clone() } }))
-        .await
-    {
-        ctx.bridge()
-            .log(LogLevel::Warning, format!("写状态表失败：{e}"))
-            .await;
-    }
-    Ok(ToolOutput::json(json!({
-        "game": game,
-        "switched": true,
-        "channel": next.id,
-        "label": next.label,
-    })))
-}
-
-/// 识别时的热词（清单 `[hotwords]`：“听”开始识别时宿主按现在在玩的游戏来问，`*` = 没有在玩的游戏）。
-async fn hotwords(inner: Arc<Inner>, ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
-    let game = text_arg(&args, "game").unwrap_or(chat::ANY).to_string();
-    let library = inner.library_for(ctx.bridge());
-    let words = blocking(&inner, move |_| library.hotwords(&game)).await?;
-    Ok(ToolOutput::json(json!({ "words": words })))
 }

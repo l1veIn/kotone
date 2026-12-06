@@ -28,27 +28,68 @@ fn with_sources<T>(
     })
 }
 
-/// 往游戏里按的键（ADR 063：冲突检查读方法登记）：`game_chat.send` 现在登记着的每个游戏对局中的那份按键数据（游戏库、专门
-/// 插件给的；游戏库关着时是游戏库关着时的数据退路登记的，待玩家定）。现在在玩的游戏排最前（冲突提示先说它，游戏库的状态；
-/// ADR 069 第 4 期以前没有游戏在玩时照设置里选中的游戏，删了）。
+/// 往游戏里按的键（ADR 063 / 阶段 3C）：不再依赖 `game-library` 方法表，改从语音输入插件的游戏输入方案读取
+/// （内置预设 + 玩家在插件数据目录保存的覆盖），现在在玩的游戏排最前。
 pub(crate) fn game_chat_keys() -> Vec<GameChatKeys> {
-    let methods = crate::foundation::output::methods::current();
-    let games = kotone_core::known_games::games_or_library();
+    let dir = crate::startup::upgrade::voice_input_dir(&kotone_core::settings::kotone_dir());
+    let profiles = kotone_plugin_voice_input::profiles::list_in(&dir);
     let first = kotone_core::known_games::current();
-    game_chat_keys_from(methods.all(), &games, first.as_deref())
+    game_chat_keys_from_profiles(&profiles, first.as_deref())
 }
 
-/// [`game_chat_keys`]，照给的方法、认得的游戏、现在在玩的游戏（升级链测试：游戏库数据退路的方法、游戏库里的游戏）。
-pub(crate) fn game_chat_keys_from(
-    methods: &[kotone_core::output::method::Method],
-    games: &[kotone_core::known_games::KnownGame],
+/// [`game_chat_keys`]，照给定的语音输入方案列表和当前在玩的游戏（升级链测试和运行时共用）。
+pub(crate) fn game_chat_keys_from_profiles(
+    profiles: &[kotone_plugin_voice_input::profiles::InputProfile],
     first: Option<&str>,
 ) -> Vec<GameChatKeys> {
-    GameChatKeys::from_methods(
-        methods,
-        |id| games.iter().find(|g| g.id == id).map(|g| g.name.clone()),
-        first,
-    )
+    use kotone_core::known_games::{NO_GAME_ID, NO_GAME_NAME};
+    use kotone_core::output::game_chat::ChannelSpec;
+    use kotone_core::output::method::ChatKeys;
+    use kotone_plugin_voice_input::profiles::GENERIC_ID;
+
+    let mut out: Vec<GameChatKeys> = profiles
+        .iter()
+        .map(|p| {
+            let game = if p.id == GENERIC_ID {
+                NO_GAME_ID.to_string()
+            } else {
+                p.id.clone()
+            };
+            let name = if p.id == GENERIC_ID {
+                NO_GAME_NAME.to_string()
+            } else {
+                p.name.clone()
+            };
+            GameChatKeys {
+                game,
+                name,
+                keys: ChatKeys {
+                    open: p.open_key.clone(),
+                    send: p.send_key.clone(),
+                    pre_open_ms: p.pre_open_ms,
+                    pre_paste_ms: p.pre_paste_ms,
+                    pre_send_ms: p.pre_send_ms,
+                    paste: p.prefer_clipboard_paste,
+                    channels: p
+                        .channels
+                        .iter()
+                        .map(|c| ChannelSpec {
+                            id: c.id.clone(),
+                            display_name: c.label.clone(),
+                            open_chat_key: c.open_key.clone(),
+                            text_prefix: c.text_prefix.clone(),
+                            default: c.default,
+                            console_command: None,
+                        })
+                        .collect(),
+                    console: None,
+                },
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.game.cmp(&b.game));
+    out.sort_by_key(|g| Some(g.game.as_str()) != first);
+    out
 }
 
 /// 照当前设置和往游戏里按的键查。锁里只复制设置，方法登记在锁外取。

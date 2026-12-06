@@ -28,7 +28,7 @@ pub struct KnownGame {
     pub exclusive_fullscreen: bool,
     /// [`crate::library::Game::chat_region`]：地基读聊天时只识别这一块。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_region: Option<crate::chat::Region>,
+    pub chat_region: Option<crate::library::Region>,
 }
 
 impl KnownGame {
@@ -120,10 +120,6 @@ pub struct Tracker {
     recent: BTreeMap<String, VecDeque<(&'static str, i64)>>,
     /// 开着的游戏开的时候叫什么（玩家这时去掉了它，关的时候照样报名字）。
     names: BTreeMap<String, String>,
-    /// 每个游戏发聊天的按键数据（状态表 `chat`，[`crate::library::Library::chat_methods`]）。
-    chat: Value,
-    /// 每个游戏现在选的频道（`game-library.channel.next` 切的；状态表 `channel`）。
-    channel: BTreeMap<String, String>,
 }
 
 impl Tracker {
@@ -134,24 +130,7 @@ impl Tracker {
             foreground: None,
             recent: BTreeMap::new(),
             names: BTreeMap::new(),
-            chat: json!({}),
-            channel: BTreeMap::new(),
         }
-    }
-
-    /// 换上每个游戏发聊天的按键数据。
-    pub fn set_chat(&mut self, chat: Value) {
-        self.chat = chat;
-    }
-
-    /// 这个游戏现在选的频道（没切过是 None：用默认频道）。
-    pub fn channel(&self, game: &str) -> Option<&str> {
-        self.channel.get(game).map(String::as_str)
-    }
-
-    /// 记下这个游戏现在选的频道。
-    pub fn set_channel(&mut self, game: &str, channel: &str) {
-        self.channel.insert(game.to_string(), channel.to_string());
     }
 
     pub fn known(&self) -> &[KnownGame] {
@@ -277,8 +256,6 @@ impl Tracker {
             "known": self.known,
             "running": self.running.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>(),
             "startedAt": self.running.iter().map(|(g, t)| (g.clone(), json!(t))).collect::<Map<_, _>>(),
-            "chat": self.chat,
-            "channel": self.channel,
         });
         if let Some(fg) = &self.foreground {
             value["foreground"] = json!(fg);
@@ -328,18 +305,6 @@ pub fn state_patch(old: &Value, new: &Value) -> Option<Value> {
             patch.insert(key.into(), new.get(key).cloned().unwrap_or(Value::Null));
         }
     }
-    // 对象一层层合并（RFC 7386）：去掉的游戏、去掉的字段写 null，不然会留在表里
-    for key in ["chat", "channel"] {
-        if old.get(key) != new.get(key) {
-            patch.insert(
-                key.into(),
-                merge_diff(
-                    old.get(key).unwrap_or(&Value::Null),
-                    new.get(key).unwrap_or(&Value::Null),
-                ),
-            );
-        }
-    }
     let empty = Map::new();
     let before = old["startedAt"].as_object().unwrap_or(&empty);
     let after = new["startedAt"].as_object().unwrap_or(&empty);
@@ -358,33 +323,6 @@ pub fn state_patch(old: &Value, new: &Value) -> Option<Value> {
         patch.insert("startedAt".into(), Value::Object(started));
     }
     Some(Value::Object(patch))
-}
-
-/// `old` 变成 `new` 的合并补丁（两边都是对象时逐个键比，去掉的键写 null；别的整个换）。
-fn merge_diff(old: &Value, new: &Value) -> Value {
-    match (old, new) {
-        (Value::Object(before), Value::Object(after)) => {
-            let mut out = Map::new();
-            for (key, value) in after {
-                match before.get(key) {
-                    Some(was) if was == value => {}
-                    Some(was) => {
-                        out.insert(key.clone(), merge_diff(was, value));
-                    }
-                    None => {
-                        out.insert(key.clone(), value.clone());
-                    }
-                }
-            }
-            for key in before.keys() {
-                if !after.contains_key(key) {
-                    out.insert(key.clone(), Value::Null);
-                }
-            }
-            Value::Object(out)
-        }
-        _ => new.clone(),
-    }
 }
 
 #[cfg(test)]
@@ -430,7 +368,7 @@ mod tests {
             .is_empty());
         assert_eq!(
             t.state(),
-            json!({"known": known_json(), "running": [], "startedAt": {}, "chat": {}, "channel": {}})
+            json!({"known": known_json(), "running": [], "startedAt": {}})
         );
         let c = t.step(
             &procs(&["League of Legends.exe"]),
@@ -453,7 +391,7 @@ mod tests {
         assert_eq!(c, [Change::Focused { game: "lol".into() }]);
         assert_eq!(
             t.state(),
-            json!({"known": known_json(), "running": ["lol"], "startedAt": {"lol": 1000}, "foreground": "lol", "chat": {}, "channel": {}})
+            json!({"known": known_json(), "running": ["lol"], "startedAt": {"lol": 1000}, "foreground": "lol"})
         );
         assert_eq!(
             state_patch(&before, &t.state()),
@@ -594,30 +532,5 @@ mod tests {
         let list = report["recent"]["dota2"].as_array().unwrap();
         assert_eq!(list.len(), RECENT_PER_GAME);
         assert_eq!(list.last().unwrap()["atMs"], 59);
-    }
-
-    /// 按键数据、选的频道按对象一层层补：去掉的游戏、去掉的字段写 null（不会留在状态表里）。
-    #[test]
-    fn chat_and_channel_patches_remove_what_is_gone() {
-        let mut t = Tracker::new(known_games());
-        t.set_chat(json!({"*": {"open": "Enter", "send": "Enter"}, "x": {"open": "U", "send": "Enter", "console": {"cfg_dir": "game/cfg"}}}));
-        let before = t.state();
-        t.set_chat(
-            json!({"*": {"open": "Enter", "send": "Enter"}, "y": {"open": "U", "send": "Enter"}}),
-        );
-        t.set_channel("lol", "all");
-        assert_eq!(
-            state_patch(&before, &t.state()),
-            Some(json!({
-                "chat": {"x": null, "y": {"open": "U", "send": "Enter"}},
-                "channel": {"lol": "all"}
-            }))
-        );
-        let before = t.state();
-        t.set_chat(json!({"*": {"open": "Enter", "send": "Enter"}, "y": {"open": "U", "send": "Enter", "paste": true}}));
-        assert_eq!(
-            state_patch(&before, &t.state()),
-            Some(json!({"chat": {"y": {"paste": true}}}))
-        );
     }
 }

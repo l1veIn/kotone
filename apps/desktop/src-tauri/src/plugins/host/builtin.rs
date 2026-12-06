@@ -234,25 +234,19 @@ pub const BUILTINS: &[Builtin] = &[
             ("game-library.focus", &["focuses-window"]),
             // 导入游戏改的是游戏库（认游戏、启动、图标）：和本体改游戏配置的 profiles.save 一样
             ("game-library.import", &["writes-profiles"]),
-            // 切频道改的是游戏库里这个游戏现在选的频道（ADR 069 第 2 期下半）：和改游戏配置同一类
-            ("game-library.channel.next", &["writes-profiles"]),
-            // 只给「游戏库」页的（ADR 069 第 4 期，页面上玩家点的）：存一个游戏、删 / 恢复改的是游戏库；控制台通道的开关往游戏
-            // 目录写 autoexec.cfg / kotone_say.cfg（和本体的 console_chat_set 一样是写文件）
+            // 只给「游戏库」页的（ADR 069 第 4 期，页面上玩家点的）：存一个游戏、删 / 恢复改的是游戏库
             ("game-library.save", &["writes-profiles"]),
             ("game-library.remove", &["writes-profiles"]),
-            ("game-library.console", &["writes-files"]),
         ],
-        // 主会话只给找、看、开、切、关（ADR 029）；导入导出、去更新、切频道不常用，给后台的事（ADR 069 第 4 期审查 8）
+        // 主会话只给找、看、开、切、关（ADR 029）；导入导出、去更新不常用，给后台的事（ADR 069 第 4 期审查 8）
         data_egress: &[],
         background_only: &[
             "game-library.import",
             "game-library.export",
             "game-library.update",
-            "game-library.channel.next",
         ],
         untrusted: &[],
         enabled_by_default: true,
-        // 对局复盘（ADR 069 第 3 期）
         automations: kotone_plugin_game_library::AUTOMATIONS,
         messages: kotone_plugin_game_library::MESSAGES,
         skills: kotone_plugin_game_library::SKILLS,
@@ -1200,7 +1194,6 @@ mod tests {
             "voice-input.records",
             "voice-input.channel.next",
             "voice-input.channel.current",
-            "game-library.channel.next",
             "nope.resend",
         ] {
             assert!(!types_into_games(tool), "{tool}");
@@ -1344,19 +1337,17 @@ mod tests {
                 "game-library.state",
                 "game-library.export",
                 "game-library.import",
-                // ADR 069 第 2 期下半新加（没有专门插件的游戏切频道，只给自动化）；热词工具谁都不给（宿主问），不进老表
-                "game-library.channel.next",
-                // ADR 069 第 4 期：只给「游戏库」页的
+                // ADR 069 第 4 期：只给「游戏库」页的（3C 移除 channel.next 与 console）
                 "game-library.games",
                 "game-library.save",
                 "game-library.remove",
                 "game-library.icon",
-                "game-library.console"
             ]
         );
-        // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新、切频道只给后台的事（审查 8）。第 4 步 7a
+        // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新只给后台的事（审查 8）。第 4 步 7a
         // CS2 排到了内置表最前面（插件页的顺序照旧），游戏库那一行按 id 找（以前写的是第一行）
         let library = find("game-library").unwrap();
+        assert!(library.automations.is_empty(), "3C 瘦身后游戏库不带自动化");
         for t in &tools {
             assert_eq!(
                 t.instant,
@@ -1365,15 +1356,14 @@ mod tests {
                 t.name
             );
         }
-        assert_eq!(library.background_only.len(), 4);
+        assert_eq!(library.background_only.len(), 3);
         let page_only = [
             "game-library.games",
             "game-library.save",
             "game-library.remove",
             "game-library.icon",
-            "game-library.console",
         ];
-        let automation_only = ["game-library.close", "game-library.channel.next"];
+        let automation_only = ["game-library.close"];
         for tool in &tools {
             let name = tool.name.as_str();
             if page_only.contains(&name) {
@@ -1418,10 +1408,8 @@ mod tests {
         assert!(effects("game-library.find").is_empty());
         assert!(effects("game-library.state").is_empty());
         assert!(effects("game-library.export").is_empty());
-        assert_eq!(effects("game-library.channel.next"), ["writes-profiles"]);
         assert_eq!(effects("game-library.save"), old_effects("profiles.save"));
         assert_eq!(effects("game-library.remove"), ["writes-profiles"]);
-        assert_eq!(effects("game-library.console"), ["writes-files"]);
         assert!(effects("game-library.games").is_empty());
         assert!(effects("game-library.icon").is_empty());
     }
@@ -1948,33 +1936,6 @@ mod tests {
             describe(find("voice-input").unwrap())["typesIntoGames"],
             json!(["voice-input.resend", "voice-input.send"])
         );
-    }
-
-    /// 控制台通道的开关搬进了游戏库（ADR 069 第 4 期）：游戏库往 autoexec.cfg 写的那一行，发聊天时地基照旧认得（同一个格式，
-    /// 写入时间读得回来，用来判断游戏是不是在打开之前启动的）。
-    #[test]
-    fn the_foundation_reads_the_console_line_the_game_library_writes() {
-        use kotone_platform_windows::console_chat;
-        use kotone_plugin_game_library::console;
-        let at = 1_796_263_445_000;
-        let line = console::bind_line("F23", at);
-        let bind = console_chat::find_bind(format!("fps_max 240\n{line}\n").as_bytes())
-            .expect("地基认得游戏库写的那一行");
-        assert_eq!(bind.key, "F23");
-        assert_eq!(bind.written_at.map(|t| t.timestamp_millis()), Some(at));
-        // 反过来：以前本体写的那一行（本地时间带时区）游戏库也认得（玩家升级前打开过的，页面上照旧显示开着，关得掉）
-        let old = "bind \"F22\" \"exec kotone_say\" // Kotone 2026-12-03 10:04:05 +08:00";
-        assert_eq!(
-            console_chat::find_bind(old.as_bytes())
-                .and_then(|b| b.written_at)
-                .map(|t| t.timestamp_millis()),
-            Some(at),
-            "和本体写的格式一样"
-        );
-        let mine = console::find_bind(old.as_bytes()).expect("游戏库认得旧的那一行");
-        assert_eq!(mine.key, "F22");
-        assert_eq!(mine.written_at.map(|(_, ms)| ms), Some(at));
-        assert!(console::without_bind(old.as_bytes()).is_empty());
     }
 
     /// 新宿主的结果 → 老的：文字给她、结构化的给页面；插件说没做成的是失败。

@@ -1,4 +1,4 @@
-//! 「游戏库」页（ADR 069 第 4 期，MCP App）：页面经桥调的工具（列游戏、存一个游戏、删 / 恢复、图标、控制台通道、导入文件的
+//! 「游戏库」页（ADR 069 第 4 期，MCP App）：页面经桥调的工具（列游戏、存一个游戏、删 / 恢复、图标、导入文件的
 //! 内容），页面本身的文字都有英文、送页面时嵌进去。全部用临时目录和假电脑，不碰真的 `~/.kotone`、不起游戏。
 
 use std::path::Path;
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use kotone_plugin::bridge::Dirs;
 use kotone_plugin::testing::{Fake, FakeHost};
-use kotone_plugin_game_library::find::InstalledGame;
 use kotone_plugin_game_library::library::Library;
 use kotone_plugin_game_library::system::FakeSystem;
 use serde_json::{json, Value};
@@ -87,9 +86,9 @@ fn game<'a>(list: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("列表里没有 {id}"))
 }
 
-/// 页面的列表：游戏库里的游戏（带发聊天的按键、热词、两个兼容标记）、没对上游戏时那一份、现在在玩什么。
+/// 页面的列表：游戏库里的游戏（带两个兼容标记）、现在在玩什么（不再包含聊天键、热词与通用行）。
 #[tokio::test]
-async fn the_page_lists_the_library_with_chat_keys_and_hotwords() {
+async fn the_page_lists_the_library_games() {
     let root = tempfile::tempdir().unwrap();
     let system = Arc::new(FakeSystem::default());
     let host = host_in(&system, root.path()).await;
@@ -106,24 +105,20 @@ async fn the_page_lists_the_library_with_chat_keys_and_hotwords() {
     assert_eq!(lol["builtin"], true);
     assert_eq!(lol["needsElevatedInput"], true);
     assert_eq!(lol["exclusiveFullscreen"], true);
-    assert_eq!(lol["chat"]["channels"][1]["open"], "Shift+Enter");
-    assert!(!lol["hotwords"].as_array().unwrap().is_empty());
-    assert_eq!(game(&list, "cs2")["chat"]["open"], "U");
-    assert_eq!(list["default"]["chat"]["open"], "Enter");
-    assert_eq!(list["default"]["hotwords"], json!([]));
+    assert!(lol.get("chat").is_none());
+    assert!(lol.get("hotwords").is_none());
+    assert!(list.get("default").is_none());
     assert_eq!(list["running"], json!([]));
     assert_eq!(list["foreground"], Value::Null);
     host.close().await;
 }
 
-/// 页面上的“保存”：名字、进程名、启动路径、图标、两个兼容标记、聊天键、热词一次存；按键不对、进程名是别的游戏的整个拒掉
-/// （什么都不写）；没对上游戏时那一份只存按键和热词。
+/// 页面上的“保存”：名字、进程名、启动路径、图标、两个兼容标记一次存；进程名是别的游戏的、坏图标整个拒掉（什么都不写）。
 #[tokio::test]
 async fn saving_a_game_from_the_page() {
     let root = tempfile::tempdir().unwrap();
     let system = Arc::new(FakeSystem::default());
     let host = host_in(&system, root.path()).await;
-    let keys = json!({"open": "Ctrl+Shift+Enter", "send": "Enter", "pre_open_ms": 80, "pre_paste_ms": 20, "pre_send_ms": 100, "paste": true});
     let out = call(
         &host,
         "save",
@@ -131,7 +126,6 @@ async fn saving_a_game_from_the_page() {
             "game": "genshin", "name": "原神（国服）", "processNames": [" YuanShen.exe ", ""], "launchPath": " D:/Genshin/launcher.exe ",
             "needsElevatedInput": false, "exclusiveFullscreen": true,
             "icon": {"extension": "PNG", "data": base64(&png())},
-            "chat": keys, "hotwords": ["元素爆发", "元素爆发", " 深渊 "],
         }),
     )
     .await;
@@ -140,8 +134,6 @@ async fn saving_a_game_from_the_page() {
     assert_eq!(saved["processNames"], json!(["YuanShen.exe"]));
     assert_eq!(saved["launchPath"], "D:/Genshin/launcher.exe");
     assert_eq!(saved["needsElevatedInput"], false);
-    assert_eq!(saved["chat"], keys);
-    assert_eq!(saved["hotwords"], json!(["元素爆发", "深渊"]));
     let library = Library::open(root.path().join("data"));
     let genshin = library.get("genshin").unwrap();
     assert!(!genshin.needs_elevated_input && genshin.exclusive_fullscreen);
@@ -173,13 +165,6 @@ async fn saving_a_game_from_the_page() {
 
     // 不对的整个拒掉，什么都不写
     let before = call(&host, "games", json!({})).await;
-    let bad_key = fails(
-        &host,
-        "save",
-        json!({"game": "genshin", "name": "改了", "chat": {"open": "Enter", "send": "Enter", "pre_open_ms": 2500}}),
-    )
-    .await;
-    assert!(bad_key.contains("2000"), "{bad_key}");
     let taken = fails(
         &host,
         "save",
@@ -200,18 +185,6 @@ async fn saving_a_game_from_the_page() {
     assert_eq!(call(&host, "games", json!({})).await, before);
     let missing = fails(&host, "save", json!({"game": "nope", "name": "x"})).await;
     assert!(missing.contains("nope"), "{missing}");
-
-    // 没对上游戏时那一份
-    let any = call(
-        &host,
-        "save",
-        json!({"game": "*", "chat": {"open": "T", "send": "Enter"}, "hotwords": ["打野"]}),
-    )
-    .await;
-    assert_eq!(any["saved"]["chat"]["open"], "T");
-    let list = call(&host, "games", json!({})).await;
-    assert_eq!(list["default"]["chat"]["open"], "T");
-    assert_eq!(list["default"]["hotwords"], json!(["打野"]));
     host.close().await;
 }
 
@@ -233,13 +206,8 @@ async fn the_page_can_forget_a_games_chat_region() {
     .await;
     let list = call(&host, "games", json!({})).await;
     assert_eq!(game(&list, "cs2")["chatRegion"], region);
-    // 不给 chatRegion 的存（改热词）：照留
-    call(
-        &host,
-        "save",
-        json!({"game": "cs2", "hotwords": ["烟雾弹"]}),
-    )
-    .await;
+    // 不给 chatRegion 的存（改名字）：照留
+    call(&host, "save", json!({"game": "cs2", "name": "反恐精英 2"})).await;
     let list = call(&host, "games", json!({})).await;
     assert_eq!(game(&list, "cs2")["chatRegion"], region);
     // 给别的值：拒掉，什么都不写
@@ -259,15 +227,11 @@ async fn the_page_can_forget_a_games_chat_region() {
     assert!(saved["saved"].get("chatRegion").is_none(), "{saved}");
     let list = call(&host, "games", json!({})).await;
     assert!(game(&list, "cs2").get("chatRegion").is_none());
-    assert_eq!(
-        game(&list, "cs2")["hotwords"],
-        json!(["烟雾弹"]),
-        "热词照留"
-    );
+    assert_eq!(game(&list, "cs2")["name"], "反恐精英 2", "名字照留");
     host.close().await;
 }
 
-/// 删：玩家自己加的删掉，自带的恢复原样（名字、进程名、标记、按键、热词）。
+/// 删：玩家自己加的删掉，自带的恢复原样（名字、进程名、标记）。
 #[tokio::test]
 async fn removing_deletes_own_games_and_resets_built_in_ones() {
     let root = tempfile::tempdir().unwrap();
@@ -277,7 +241,7 @@ async fn removing_deletes_own_games_and_resets_built_in_ones() {
     call(
         &host,
         "save",
-        json!({"game": "cs2", "name": "反恐精英 2", "exclusiveFullscreen": false, "hotwords": ["烟雾弹"]}),
+        json!({"game": "cs2", "name": "反恐精英 2", "exclusiveFullscreen": false}),
     )
     .await;
     assert_eq!(
@@ -344,103 +308,7 @@ async fn import_takes_a_path_or_the_file_content() {
     host.close().await;
 }
 
-/// 控制台通道（只给按键数据里有 `console` 的游戏，Steam 版）：看状态、打开（autoexec.cfg 加那一行、先备份到游戏库数据目录、
-/// 建 kotone_say.cfg）、关掉（两处都删）；游戏开着、没装 Steam 版时不改。
-#[tokio::test]
-async fn the_console_channel_switch() {
-    let root = tempfile::tempdir().unwrap();
-    let install = root.path().join("steam").join("dota 2 beta");
-    let cfg = install.join("game").join("dota").join("cfg");
-    std::fs::create_dir_all(&cfg).unwrap();
-    std::fs::write(cfg.join("autoexec.cfg"), "fps_max 240\n").unwrap();
-    let system = Arc::new(FakeSystem::default());
-    *system.now_ms.lock().unwrap() = Some(1_796_263_445_000);
-    let host = host_in(&system, root.path()).await;
-
-    // 按键数据里没有控制台通道的游戏
-    let status = call(&host, "console", json!({"game": "dota2"})).await;
-    assert_eq!(status["supported"], false);
-    let unsupported = fails(&host, "console", json!({"game": "dota2", "enabled": true})).await;
-    assert!(unsupported.contains("控制台"), "{unsupported}");
-
-    let keys = json!({"open": "Enter", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100,
-        "channels": [{"id": "team", "label": "队伍", "default": true, "console": "say_team"}, {"id": "all", "label": "所有人", "open": "Shift+Enter", "console": "say"}],
-        "console": {"cfg_dir": "game/dota/cfg", "trigger_key": "F23"}});
-    call(&host, "save", json!({"game": "dota2", "chat": keys})).await;
-    // 没装 Steam 版：看得到，改不了
-    let status = call(&host, "console", json!({"game": "dota2"})).await;
-    assert_eq!(status["supported"], true);
-    assert_eq!(status["installDir"], Value::Null);
-    let no_steam = fails(&host, "console", json!({"game": "dota2", "enabled": true})).await;
-    assert!(no_steam.contains("Steam"), "{no_steam}");
-
-    system.installed.lock().unwrap().push(InstalledGame {
-        id: "steam:570".into(),
-        name: "Dota 2".into(),
-        source: "steam".into(),
-        install_dir: install.to_string_lossy().into_owned(),
-        launch: Some("steam://rungameid/570".into()),
-        process_names: vec!["dota2.exe".into()],
-        needs_admin: false,
-    });
-    let status = call(&host, "console", json!({"game": "dota2"})).await;
-    assert_eq!(status["enabled"], false);
-    assert_eq!(status["triggerKey"], "F23");
-    assert_eq!(status["cfgDir"], cfg.to_string_lossy().as_ref());
-
-    let on = call(&host, "console", json!({"game": "dota2", "enabled": true})).await;
-    assert_eq!(on["enabled"], true);
-    // 写入时间是本地时间带时区（和以前本体写的一样）
-    let written = kotone_plugin_game_library::console::stamp(1_796_263_445_000);
-    assert_eq!(on["writtenAt"], written.as_str());
-    let autoexec = std::fs::read_to_string(cfg.join("autoexec.cfg")).unwrap();
-    assert!(autoexec.starts_with("fps_max 240\n"), "{autoexec}");
-    assert!(
-        autoexec.contains(&format!(
-            "bind \"F23\" \"exec kotone_say\" // Kotone {written}"
-        )),
-        "{autoexec}"
-    );
-    assert!(cfg.join("kotone_say.cfg").is_file());
-    let backups = root.path().join("data").join("backups");
-    let backed_up: Vec<_> = walk(&backups);
-    assert_eq!(backed_up.len(), 1, "{backed_up:?}");
-    assert_eq!(
-        std::fs::read_to_string(&backed_up[0]).unwrap(),
-        "fps_max 240\n"
-    );
-
-    // 游戏开着：不改
-    system.set(&["dota2.exe"], None);
-    let running = fails(&host, "console", json!({"game": "dota2", "enabled": false})).await;
-    assert!(running.contains("正在运行"), "{running}");
-    assert!(cfg.join("kotone_say.cfg").is_file());
-    system.set(&[], None);
-
-    let off = call(&host, "console", json!({"game": "dota2", "enabled": false})).await;
-    assert_eq!(off["enabled"], false);
-    assert_eq!(
-        std::fs::read_to_string(cfg.join("autoexec.cfg")).unwrap(),
-        "fps_max 240\n"
-    );
-    assert!(!cfg.join("kotone_say.cfg").exists());
-    host.close().await;
-}
-
-fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(walk(&path));
-        } else {
-            out.push(path);
-        }
-    }
-    out
-}
-
-/// 页面里给玩家看的每句话（`t("…")`、`N("…")`）、清单里给玩家看的名字、说明、标题，以及按键数据里的频道名都有英文；
+/// 页面里给玩家看的每句话（`t("…")`、`N("…")`）、清单里给玩家看的名字、说明、标题都有英文；
 /// 英文里没有用不到的条目。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
@@ -463,7 +331,7 @@ fn every_player_facing_text_has_an_english_translation() {
             wanted.push(literal);
         }
     }
-    assert!(wanted.len() > 100, "页面里认出的字太少：{}", wanted.len());
+    assert!(wanted.len() > 50, "页面里认出的字太少：{}", wanted.len());
     let manifest =
         kotone_plugin::Manifest::from_toml(kotone_plugin_game_library::MANIFEST).unwrap();
     wanted.push(manifest.name.clone());
@@ -471,7 +339,6 @@ fn every_player_facing_text_has_an_english_translation() {
     wanted.extend(manifest.tools.iter().filter_map(|t| t.title.clone()));
     wanted.extend(manifest.events.iter().map(|e| e.label.clone()));
     wanted.extend(manifest.pages.iter().map(|p| p.title.clone()));
-    // 自带的自动化（对局复盘）在「自动化」页、插件页上的名字、说明、参数（ADR 069 第 4 期审查）
     for (file, text) in kotone_plugin_game_library::AUTOMATIONS {
         let header = kotone_plugin::bundle::parse_automation(text).unwrap();
         assert!(!header.name.is_empty(), "{file}");
@@ -486,12 +353,6 @@ fn every_player_facing_text_has_an_english_translation() {
         }
     }
     wanted.retain(|w| !w.is_empty());
-    let chat: Value = serde_json::from_str(include_str!("../data/chat.json")).unwrap();
-    for keys in chat.as_object().unwrap().values() {
-        for channel in keys["channels"].as_array().into_iter().flatten() {
-            wanted.push(channel["label"].as_str().unwrap().to_string());
-        }
-    }
     let missing: Vec<&String> = wanted.iter().filter(|w| !en.contains_key(*w)).collect();
     assert!(missing.is_empty(), "没有英文：{missing:?}");
     let unused: Vec<&String> = en.keys().filter(|k| !wanted.contains(k)).collect();

@@ -114,8 +114,7 @@ pub trait ScriptHost: Send + Sync {
     fn key(&self, action: KeyAction, key: &str) -> Result<(), String>;
     fn type_text(&self, text: &str) -> Result<(), String>;
     /// 往游戏聊天里发话（经本体的“发到游戏”入口，ADR 041：游戏配置的聊天键和频道、等修饰键、一把输入锁）。
-    /// `channel` 是 `"team"` / `"all"`，`"chosen"` = 这个游戏选的频道（“切换频道”切到的，ADR 070 第 2 期；没选过是默认
-    /// 频道），None = 默认频道；多行时一行发一条。
+    /// `channel` 是 `"team"` / `"all"`，None = 默认频道；多行时一行发一条。
     fn chat(&self, text: &str, channel: Option<&str>) -> Result<(), String>;
     /// 同 [`Self::chat`]，交回回执（ADR 070 第 2 期：程序里 `chat()` 返回它）：`{ok, game: {id, name}, channel: {id, name},
     /// route, lines, sentLines, window?}`。缺省只有 `{ok = true}`（宿主不给回执时）。
@@ -964,10 +963,10 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             let channel: Option<String> = opt(&opts, "channel")?;
             if channel
                 .as_deref()
-                .is_some_and(|c| c != "team" && c != "all" && c != "chosen")
+                .is_some_and(|c| c != "team" && c != "all")
             {
                 return Err(mlua::Error::runtime(
-                    "channel 只能是 \"team\"（队伍）、\"all\"（所有人）或 \"chosen\"（这个游戏选的频道）",
+                    "channel 只能是 \"team\"（队伍）或 \"all\"（所有人）",
                 ));
             }
             // ADR 070 第 2 期：发出去了返回回执表；`raise = false` 时没发出去不报错、返回 `{ok = false, reason, window?}`

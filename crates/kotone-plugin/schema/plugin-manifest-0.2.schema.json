@@ -204,17 +204,6 @@
         "type": "string"
       }
     },
-    "hotwords": {
-      "description": "热词：“听”识别时按当前游戏向插件要热词（ADR 069），调这里写的那个只读工具。",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Hotwords"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
     "$schema": {
       "description": "可选：指向清单 JSON Schema 的地址（给编辑器用，Kotone 不读）。",
       "type": [
@@ -1385,20 +1374,6 @@
           "type": "string",
           "const": "new"
         }
-      ]
-    },
-    "Hotwords": {
-      "description": "热词（[`Manifest::hotwords`]）。",
-      "type": "object",
-      "properties": {
-        "tool": {
-          "description": "给热词的工具（`[[tools]]` 里的全名，`effect = \"read\"`）。Kotone 开始识别时调它，参数 `{ \"game\": \"<当前游戏 id>\" }`\n（没有游戏时是 \"*\"），回 `structuredContent` `{ \"words\": [\"…\"] }`；要快（超过 1 秒这一次不用它的）。插件没在运行时不调。",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "tool"
       ]
     }
   },

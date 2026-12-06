@@ -30,12 +30,9 @@ pub fn current() -> MethodTable {
     table().clone().with(live())
 }
 
-/// 每次挑方法时现取的那几个：插件桥新宿主里登记着的，加上游戏库没在跑时经游戏库关着时的数据退路（待玩家定）读的游戏库按键数据（`fallback_methods`：
-/// 锚点第 68 行与原则 6 的取舍待玩家定，进度日志 1c；游戏库在跑时是空的，不会两份）。
+/// 每次挑方法时现取的那几个：插件桥新宿主里现在登记着的。
 pub fn live() -> Vec<Method> {
-    let mut methods = crate::plugins::host::methods();
-    methods.extend(crate::plugins::game_library::library::fallback_methods());
-    methods
+    crate::plugins::host::methods()
 }
 
 #[cfg(test)]

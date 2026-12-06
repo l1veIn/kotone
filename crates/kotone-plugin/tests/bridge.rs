@@ -2568,42 +2568,6 @@ async fn third_party_plugins_cannot_put_key_data_in_state() {
     assert!(error.contains("keys_in_state"), "{error}");
 }
 
-/// 热词（清单 `[hotwords]`）：只问正在运行的插件，不为这个起插件；回的词去掉空的、首尾空白，去重。停了就没有。
-async fn hotwords_come_from_running_plugins_only(transport: Transport) {
-    let rig = rig(transport);
-    assert!(
-        rig.host.hotwords("farmsim", |_| true).await.is_empty(),
-        "按需启动的还没起：不问"
-    );
-    rig.call("whoami", json!({})).await;
-    assert_eq!(
-        rig.host.hotwords("farmsim", |_| true).await,
-        ["farmsim的词", "补刀"]
-    );
-    assert_eq!(rig.host.hotwords("*", |_| true).await, ["*的词", "补刀"]);
-    // 外壳的 `allow` 会回来读宿主（真外壳问 `host.builtin(id)`）：宿主不能拿着登记表的锁调它（第 4 步 8c 评审）
-    assert_eq!(
-        rig.host
-            .hotwords("farmsim", |id| rig.host.builtin(id).is_some())
-            .await,
-        ["farmsim的词", "补刀"]
-    );
-    assert!(
-        rig.host
-            .hotwords("farmsim", |id| id != test_plugin::ID)
-            .await
-            .is_empty(),
-        "外壳不问的插件：没有"
-    );
-    rig.host.stop(test_plugin::ID).await;
-    assert!(
-        rig.host.hotwords("farmsim", |_| true).await.is_empty(),
-        "停了：没有"
-    );
-    rig.close().await;
-}
-both!(hotwords_come_from_running_plugins_only);
-
 /// 工具方法 = 入口回调：拿到输入锁以后回调，这一次调用期间借按键、打字、等待、检查前台；结束时按着的键松开、锁放开；
 /// 回调外、令牌过期一律拒绝，没按出去的不补。
 async fn entry_callback_lends_primitives(transport: Transport) {

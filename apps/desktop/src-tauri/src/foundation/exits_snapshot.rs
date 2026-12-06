@@ -1423,14 +1423,12 @@ fn as_before_069_1(mut current: Value, before: &Value) -> Value {
         "game-library.focus" => "game.focus",
         "game-library.state" => "game.state",
         // ADR 069 第 2 期多的（[`as_before_069_2`] 另说）
-        "game-library.export" | "game-library.import" | "game-library.channel.next" => "",
-        // ADR 069 第 2 期下半：识别时的热词，宿主自己问，谁都不给（[`as_before_069_2`] 查它哪儿都没有）
-        "game-library.hotwords" => "",
-        // ADR 069 第 4 期：只给游戏库自己的页面的五个（[`as_before_069_4`] 查它们哪个出口都没有）
+        "game-library.export" | "game-library.import" => "",
+        // ADR 069 第 4 期：只给游戏库自己的页面的四个（[`as_before_069_4`] 查它们哪个出口都没有）
         name if PAGE_ONLY_069_4.contains(&name) => "",
         other => panic!("没想到的工具 {other}"),
     };
-    assert_eq!(manifest.tools.len(), 15);
+    assert_eq!(manifest.tools.len(), 12);
     for tool in &manifest.tools {
         let name = tool.name.as_str();
         if like(name).is_empty() {
@@ -1467,21 +1465,26 @@ fn as_before_069_1(mut current: Value, before: &Value) -> Value {
 /// 工具，同样只给自动化（第 1e 期以前她和外部 Agent 还用本体的游戏配置那一套）。程序里调它们怎么样和本体同类的工具一样：导出 =
 /// 列游戏配置的 `profiles.list`，导入 = 存游戏配置的 `profiles.save`。先查是这个样子，再拿掉。
 ///
-/// 第 2 期下半（没有专门插件的游戏的聊天搬进游戏库）又多了切频道（`game-library.channel.next`，改这个游戏选的频道，副作用标记
-/// `writes-profiles`）：同样只给自动化，程序里和 `profiles.save` 一样；热词（`game-library.hotwords`）谁都不给，哪个出口都没有。
+/// 第 3C 期清理：切频道（`game-library.channel.next`）、热词（`game-library.hotwords`）、控制台（`game-library.console`）
+/// 已从游戏库移除，哪个出口都没有。
 fn as_before_069_2(mut current: Value, before: &Value) -> Value {
-    for exit in ["companion", "external"] {
-        assert!(current[exit]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|t| t["name"] != "game-library.hotwords"));
+    for removed in [
+        "game-library.hotwords",
+        "game-library.channel.next",
+        "game-library.console",
+    ] {
+        for exit in ["companion", "external"] {
+            assert!(current[exit]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["name"] != removed));
+        }
+        assert!(current["automation"].get(removed).is_none());
     }
-    assert!(current["automation"].get("game-library.hotwords").is_none());
     for (name, old) in [
         ("game-library.export", "profiles.list"),
         ("game-library.import", "profiles.save"),
-        ("game-library.channel.next", "profiles.save"),
     ] {
         for exit in ["companion", "external"] {
             assert!(
@@ -1508,13 +1511,12 @@ fn as_before_069_2(mut current: Value, before: &Value) -> Value {
 }
 
 /// ADR 069 第 4 期（第 1e 期）多的、只给游戏库自己的页面（`visible_to = ["page"]`）的工具：列游戏库、存一个游戏、删 / 恢复、
-/// 图标、控制台通道的开关。
-const PAGE_ONLY_069_4: [&str; 5] = [
+/// 图标（3C 移除控制台开关 `game-library.console`）。
+const PAGE_ONLY_069_4: [&str; 4] = [
     "game-library.games",
     "game-library.save",
     "game-library.remove",
     "game-library.icon",
-    "game-library.console",
 ];
 
 /// ADR 069 第 4 期（第 1e 期）有意的变化：「游戏库」页成了游戏库插件的 MCP App，页面经桥调的五个工具只给页面
@@ -1580,9 +1582,9 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
         .tools
         .iter()
         .map(|t| t.name.as_str())
-        .filter(|name| !PAGE_ONLY_069_4.contains(name) && *name != "game-library.hotwords")
+        .filter(|name| !PAGE_ONLY_069_4.contains(name))
         .collect();
-    assert_eq!(opened.len(), 9, "{opened:?}");
+    assert_eq!(opened.len(), 8, "{opened:?}");
     // companion.status 的说明：“当前游戏配置的说明和聊天区”换成“现在在玩的游戏（游戏库）和它的聊天区”（陪玩说明不再从这里给，
     // kotone-cli 的 MCP 快照测试同样还原）
     let status = super::catalog::catalog()
@@ -1635,13 +1637,10 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
     for name in opened {
         let her = current["companion"].as_array_mut().unwrap();
         let entry = her.remove(position(her, name));
-        // 主会话只给找、看、开、切、关（ADR 029，审查 8）；导入导出、去更新、切频道只给后台的事
+        // 主会话只给找、看、开、切、关（ADR 029，审查 8）；导入导出、去更新只给后台的事
         let main = !matches!(
             name,
-            "game-library.import"
-                | "game-library.export"
-                | "game-library.update"
-                | "game-library.channel.next"
+            "game-library.import" | "game-library.export" | "game-library.update"
         );
         assert_eq!(entry["main"], main, "{name} 主会话拿不拿：{entry}");
         assert_ne!(entry["untrusted"], true, "{name}：{entry}");
@@ -1756,13 +1755,11 @@ fn as_before_3b(mut current: Value) -> Value {
 /// ADR 070 第 2 期有意的变化：
 /// - 语音输入插件多了重发（`voice-input.resend`，替玩家往游戏聊天里打字，标记 `input`）：她（不在主会话里）、外部 Agent（对外，
 ///   不外发给服务商）有，程序里调不了（清单 `visible_to` 不给自动化，程序用 `chat()`）；
-/// - 地基多了切频道（`game_chat.channel_next`，只给程序：“切换频道”那条自动化用）：她、外部 Agent 那里没有；程序里和改游戏配置
-///   一样，存下的要在「自动化」页允许、临时程序调不了。
+/// - 阶段 3C 已移除地基切频道工具 `game_chat.channel_next`（切频道完全由 `voice-input.channel.next` 承担），这里断言它不在任何出口。
 ///
 /// 先查是这个样子，再拿掉。
 fn as_before_070_2(mut current: Value) -> Value {
     const RESEND: &str = "voice-input.resend";
-    const CHANNEL_NEXT: &str = kotone_core::catalog::host::foundation::TOOL_GAME_CHAT_CHANNEL_NEXT;
     let her = current["companion"].as_array_mut().unwrap();
     let entry = her.remove(position(her, RESEND));
     assert_eq!(entry["main"], false, "{entry}");
@@ -1787,21 +1784,15 @@ fn as_before_070_2(mut current: Value) -> Value {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|t| t["name"] != CHANNEL_NEXT),
-            "{CHANNEL_NEXT} 只给程序，{exit} 里不该有"
+                .all(|t| t["name"] != "game_chat.channel_next"),
+            "game_chat.channel_next 已在 3C 移除，{exit} 里不该有"
         );
     }
-    let program = current["automation"]
-        .as_object_mut()
-        .unwrap()
-        .remove(CHANNEL_NEXT)
-        .expect("程序里能查 game_chat.channel_next");
-    assert_eq!(
-        program,
-        json!({
-            "saved": "Confirm(\"会修改游戏配置\")",
-            "adhoc": "Blocked(\"会修改游戏配置：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")"
-        })
+    assert!(
+        current["automation"]
+            .get("game_chat.channel_next")
+            .is_none(),
+        "game_chat.channel_next 已在 3C 移除，程序里不该有"
     );
     current
 }
@@ -3187,10 +3178,9 @@ fn every_host_capability_has_a_handler_in_its_block() {
     }
     // ADR 067 第 2 期加了 automation.set_params（67 → 68）；ADR 073 第 2 期加了配置目录的四个和 output.recent（68 → 73）；
     // ADR 075 第 1 期加了 state.get、state.schema（73 → 75）；ADR 069 第 4 期下半删了 game.* 六个、profiles.* 三个（75 → 66）；
-    // ADR 070 第 1 期删了 history.* 三个、postprocess.* 两个（66 → 61，语音输入插件接替）；第 2 期加了 game_chat.channel_next
-    // （61 → 62）
+    // ADR 070 第 1 期删了 history.* 三个、postprocess.* 两个（66 → 61，语音输入插件接替）；3C 删掉过渡期 game_chat.channel_next（62 → 61）
     assert_eq!(
-        checked, 62,
+        checked, 61,
         "58 个交给宿主的，加 kotone.state、state.get、state.schema"
     );
 }

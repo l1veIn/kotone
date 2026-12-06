@@ -45,13 +45,9 @@ const FORWARD_CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// 阶段 3B：薄转发壳调用的语音输入插件工具名。
 const VOICE_INPUT_SEND: &str = "voice-input.send";
-const VOICE_INPUT_CHANNEL_NEXT: &str = "voice-input.channel.next";
-const VOICE_INPUT_CHANNEL_CURRENT: &str = "voice-input.channel.current";
 
 /// 语音输入插件未开启时的可读错误。
 pub const VOICE_INPUT_DISABLED: &str = "语音输入插件未开启，无法发送游戏聊天";
-/// 语音输入插件未开启时切频道的可读错误。
-pub const VOICE_INPUT_CHANNEL_DISABLED: &str = "语音输入插件未开启，无法切换频道";
 
 /// 宿主那一份入口。
 pub fn entry(app: &AppHandle) -> Arc<GameChat> {
@@ -66,45 +62,7 @@ fn voice_input_enabled(app: &AppHandle) -> bool {
         .plugin_enabled(kotone_plugin_voice_input::ID, true)
 }
 
-/// 切换频道（地基的 `game_chat.channel_next`，阶段 3B）：薄转发到 `voice-input.channel.next`。
-pub async fn channel_next(
-    app: &AppHandle,
-    _caller: &kotone_core::catalog::Caller,
-) -> Result<Value, String> {
-    if !voice_input_enabled(app) {
-        return Err(VOICE_INPUT_CHANNEL_DISABLED.into());
-    }
-    let result = crate::plugins::plugins::call(
-        app,
-        VOICE_INPUT_CHANNEL_NEXT,
-        &json!({}),
-        kotone_core::catalog::Caller::Kotone,
-    )
-    .await
-    .map_err(|err| {
-        if err.contains(kotone_plugin::host::NOT_RUNNING) {
-            format!("语音输入插件未运行，无法切换频道（{err}）")
-        } else {
-            err
-        }
-    })?;
-    if result.content.get("status").and_then(Value::as_str) == Some("disabled") {
-        return Err(VOICE_INPUT_CHANNEL_DISABLED.into());
-    }
-    Ok(result.structured_content.unwrap_or(result.content))
-}
-
-/// 切换频道要调的那个插件工具和参数（`{game}`，[`GameChat::channel_next_target`]；3C 清理前保留兼容）。
-#[allow(dead_code)]
-pub fn channel_next_call(
-    entry: &GameChat,
-    caller: &kotone_core::catalog::Caller,
-) -> Result<(String, Value), String> {
-    let (game, _name, tool) = entry.channel_next_target(caller)?;
-    Ok((tool, json!({ "game": game })))
-}
-
-/// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（ADR 070 第 2 期，3C 清理前保留兼容）。
+/// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（测试用）。
 #[allow(dead_code)]
 pub fn chat_receipt(outcome: &ChatOutcome, window: Option<usize>) -> Value {
     let mut value = json!({
@@ -210,29 +168,10 @@ pub async fn forward_automation_chat(
     players_voice: bool,
     cancel: &CancelToken,
 ) -> Result<Value, String> {
-    let resolved_channel = match channel.map(str::trim).filter(|c| !c.is_empty()) {
-        // 兼容旧自动化脚本残留的 "chosen"：从 voice-input.channel.current 解析实际频道 id
-        Some("chosen") => {
-            if voice_input_enabled(app) {
-                crate::plugins::plugins::call(
-                    app,
-                    VOICE_INPUT_CHANNEL_CURRENT,
-                    &json!({}),
-                    kotone_core::catalog::Caller::Kotone,
-                )
-                .await
-                .ok()
-                .and_then(|res| {
-                    let body = res.structured_content.unwrap_or(res.content);
-                    body["channel"].as_str().map(str::to_string)
-                })
-            } else {
-                None
-            }
-        }
-        Some(other) => Some(other.to_string()),
-        None => None,
-    };
+    let resolved_channel = channel
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
 
     let mut args = json!({
         "text": text,

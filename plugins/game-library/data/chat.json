@@ -1,8 +1,0 @@
-{
-  "*": {"open": "Enter", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100},
-  "lol": {"open": "Enter", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100, "channels": [{"id": "team", "label": "队伍", "default": true}, {"id": "all", "label": "所有人", "open": "Shift+Enter"}]},
-  "dota2": {"open": "Enter", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100, "channels": [{"id": "team", "label": "队伍", "default": true}, {"id": "all", "label": "所有人", "open": "Shift+Enter"}]},
-  "cs2": {"open": "U", "send": "Enter", "pre_open_ms": 20, "pre_paste_ms": 20, "pre_send_ms": 100, "channels": [{"id": "team", "label": "队伍", "default": true}, {"id": "all", "label": "所有人", "open": "Y"}]},
-  "genshin": {"open": "Enter", "send": "Enter", "pre_open_ms": 50, "pre_paste_ms": 50, "pre_send_ms": 150},
-  "zzz": {"open": "Enter", "send": "Enter", "pre_open_ms": 50, "pre_paste_ms": 50, "pre_send_ms": 150}
-}

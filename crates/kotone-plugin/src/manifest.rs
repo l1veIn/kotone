@@ -124,9 +124,6 @@ pub struct Manifest {
     /// `secret` 类型的设置不用写，自动脱敏。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redact: Vec<String>,
-    /// 热词：“听”识别时按当前游戏向插件要热词（ADR 069），调这里写的那个只读工具。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hotwords: Option<Hotwords>,
     /// 可选：指向清单 JSON Schema 的地址（给编辑器用，Kotone 不读）。
     #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
@@ -415,15 +412,6 @@ pub struct ConsoleKeys {
 
 fn default_console_trigger() -> String {
     "F23".into()
-}
-
-/// 热词（[`Manifest::hotwords`]）。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Hotwords {
-    /// 给热词的工具（`[[tools]]` 里的全名，`effect = "read"`）。Kotone 开始识别时调它，参数 `{ "game": "<当前游戏 id>" }`
-    /// （没有游戏时是 "*"），回 `structuredContent` `{ "words": ["…"] }`；要快（超过 1 秒这一次不用它的）。插件没在运行时不调。
-    pub tool: String,
 }
 
 /// 一个聊天频道。

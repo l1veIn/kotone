@@ -190,13 +190,6 @@ pub(crate) async fn invoke(
             let snapshot = super::output::game_chat_read::read(app, caller).await?;
             Ok(snapshot.to_json())
         }
-        // 切换频道（ADR 070 第 2 期）：现在的游戏的聊天发法声明的切频道工具
-        c::TOOL_GAME_CHAT_CHANNEL_NEXT => {
-            let _: NoArgs = parse(tool, args)?;
-            super::game_chat::channel_next(app, caller)
-                .await
-                .map_err(HostError::Failed)
-        }
         // 配置目录（ADR 073 第 2 期）：查、改、看偏离默认的、撤销、最近的输出
         c::TOOL_CONFIG_SEARCH => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_CONFIG_SET => super::config_cmd::invoke(app, tool, args, caller).await,

@@ -173,8 +173,9 @@ pub(crate) fn voice_input_profiles(home: &Path) -> Vec<Said> {
     }
 }
 
-/// 第 2 步：游戏库从旧的游戏配置目录（`<KOTONE_HOME>/profiles`，不删）搬自己加的游戏、改过的几项，再搬聊天键、频道、热词（各只搬
-/// 一次，游戏库在自己的数据里记着）。没搬完的记一笔出错，下次启动再搬。
+/// 第 2 步：游戏库从旧的游戏配置目录（`<KOTONE_HOME>/profiles`，不删）搬自己加的游戏、改过的几项（只搬一次，
+/// 游戏库在自己的数据里记着）。聊天键、频道、热词在阶段 3B 起改由 [`voice_input_profiles`] 迁入语音输入插件。
+/// 没搬完的记一笔出错，下次启动再搬。
 pub(crate) fn game_library(home: &Path) -> (Library, Vec<Said>) {
     let library = Library::open(game_library_dir(home));
     let profiles = home.join("profiles");
@@ -186,16 +187,6 @@ pub(crate) fn game_library(home: &Path) -> (Library, Vec<Said>) {
             home,
             STEP_GAME_LIBRARY,
             "游戏库从旧的游戏配置搬自己加的游戏",
-            &error,
-        ),
-    }
-    match library.import_old_chat(&profiles) {
-        Ok(Some(moved)) => notes.extend(from_plugin_all(moved)),
-        Ok(None) => {}
-        Err(error) => failed(
-            home,
-            STEP_GAME_LIBRARY,
-            "游戏库从旧的游戏配置搬聊天键、频道、热词",
             &error,
         ),
     }

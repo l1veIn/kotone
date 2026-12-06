@@ -1,19 +1,17 @@
 // dev:web（浏览器预览、Playwright）里的游戏库（ADR 069 第 4 期）：插件清单照 plugin.toml（清单里写的中文就是键，英文在
 // messages/en.json），工具照插件 crate 回（src/page.rs、src/lib.rs 的样子）。数据从插件自己的 data/ 读：自带的游戏
-// （games.json）、聊天按键（chat.json）、热词（hotwords/*.txt）、图标（icons/）；玩家改的只记在内存里。
+// （games.json）、图标（icons/）；玩家改的只记在内存里。
 // “本机的游戏”是三个假的（国服英雄联盟、原神、Steam 的 Dota 2），不碰任何真东西；打开、切到前台、更新只回一句话。
 // 预览里没有游戏在跑（`running` 空）。测试可以在页面加载前放 `window.__kotoneGameLibrarySeed`：
-//   { games?: 覆盖或加的游戏（带 chat / hotwords）, installed?: 本机的游戏 }
+//   { games?: 覆盖或加的游戏, installed?: 本机的游戏 }
 // apps/desktop/src/lib/ipc/pluginsMock.ts 引它；页面本身（app/main.html）由 vite.config.ts 的 mcpAppsDevServer 给。
 import builtinGames from "../data/games.json";
-import builtinChat from "../data/chat.json";
 import en from "../messages/en.json";
 import type { PluginManifest, PluginToolResult, PluginVisibility } from "$lib/plugins";
 
 // i18n-ignore-start：下面的中文是插件 crate 自己的字（清单里的中文就是键，英文在 messages/en.json；工具的错误照 Rust 原样回），
 // 不是宿主界面的字；一直到文件末尾
 export const GAME_LIBRARY_PAGE = "ui://game-library/main";
-const ANY = "*";
 
 export const gameLibraryManifest: PluginManifest = {
   id: "game-library",
@@ -45,13 +43,12 @@ export const gameLibraryTools: { name: string; needs: string[]; visibility: Plug
   ...["find", "launch", "focus", "update", "state", "export", "import"].map((n) => ({
     name: `game-library.${n}`, needs: [], visibility: AUTOMATION_AND_PAGE, page: null,
   })),
-  ...["close", "channel.next"].map((n) => ({ name: `game-library.${n}`, needs: [], visibility: ["model"] as PluginVisibility[], page: null })),
-  ...["games", "save", "remove", "icon", "console"].map((n) => ({
+  { name: "game-library.close", needs: [], visibility: ["model"] as PluginVisibility[], page: null },
+  ...["games", "save", "remove", "icon"].map((n) => ({
     name: `game-library.${n}`, needs: [], visibility: ["app"] as PluginVisibility[], page: null,
   })),
 ];
 
-type Keys = Record<string, unknown> & { console?: { cfg_dir: string; trigger_key?: string } };
 interface Game {
   id: string;
   name: string;
@@ -61,8 +58,6 @@ interface Game {
   needsElevatedInput: boolean;
   exclusiveFullscreen: boolean;
   builtin: boolean;
-  chat: Keys;
-  hotwords: string[];
   chatRegion?: { x: number; y: number; width: number; height: number };
 }
 interface Installed {
@@ -76,13 +71,9 @@ interface Installed {
 }
 type Seed = { games?: Partial<Game>[]; installed?: Installed[] };
 
-const hotwordFiles = import.meta.glob<string>("../data/hotwords/*.txt", { query: "?raw", import: "default", eager: true });
 const iconFiles = import.meta.glob<string>("../data/icons/*.webp", { query: "?inline", import: "default", eager: true });
 // 1×1 的 PNG：本机游戏的“程序图标”
 const PROGRAM_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-
-const chatData = builtinChat as Record<string, Keys>;
-const words = (id: string) => (hotwordFiles[`../data/hotwords/${id}.txt`] ?? "").split(/\r?\n/).map((w) => w.trim()).filter(Boolean);
 
 function shipped(id: string): Game | null {
   const g = (builtinGames as Record<string, unknown>[]).find((x) => x.id === id);
@@ -97,8 +88,6 @@ function shipped(id: string): Game | null {
     needsElevatedInput: g.needsElevatedInput !== false,
     exclusiveFullscreen: g.exclusiveFullscreen !== false,
     builtin: true,
-    chat: structuredClone(chatData[id] ?? chatData[ANY]),
-    hotwords: words(id),
   };
 }
 
@@ -108,14 +97,11 @@ const INSTALLED: Installed[] = [
   { id: "hoyo:hk4e_cn", name: "原神", source: "hoyoplay", installDir: "D:\\miHoYo Launcher\\games\\Genshin Impact Game", launch: "\"D:\\miHoYo Launcher\\games\\Genshin Impact Game\\YuanShen.exe\"", processNames: ["YuanShen.exe"], needsAdmin: true },
   { id: "steam:570", name: "Dota 2", source: "steam", installDir: "D:\\SteamLibrary\\steamapps\\common\\dota 2 beta", launch: "steam://rungameid/570", processNames: [], needsAdmin: false },
 ];
-const STEAM_DIRS: Record<string, string> = { dota2: "D:\\SteamLibrary\\steamapps\\common\\dota 2 beta", cs2: "D:\\SteamLibrary\\steamapps\\common\\Counter-Strike Global Offensive" };
 
 interface State {
   games: Game[];
-  any: { chat: Keys; hotwords: string[] };
   installed: Installed[];
   icons: Record<string, string | null>;
-  console: Record<string, string | null>;
 }
 let state: State | null = null;
 
@@ -125,7 +111,7 @@ function current(): State {
   const games = (builtinGames as { id: string }[]).map((g) => shipped(g.id)!);
   for (const extra of seed.games ?? []) {
     const i = games.findIndex((g) => g.id === extra.id);
-    const base = i >= 0 ? games[i] : { ...shipped("lol")!, id: extra.id!, name: extra.id!, processNames: [], launchPath: "", icon: null, builtin: false, chat: structuredClone(chatData[ANY]), hotwords: [] };
+    const base = i >= 0 ? games[i] : { ...shipped("lol")!, id: extra.id!, name: extra.id!, processNames: [], launchPath: "", icon: null, builtin: false };
     const merged = { ...base, ...structuredClone(extra) } as Game;
     if (i >= 0) games[i] = merged; else games.push(merged);
   }
@@ -133,10 +119,8 @@ function current(): State {
   for (const g of games) icons[g.id] = g.icon ? (iconFiles[`../data/icons/${g.icon}`] ?? null) : null;
   state = {
     games,
-    any: { chat: structuredClone(chatData[ANY]), hotwords: [] },
     installed: structuredClone(seed.installed ?? INSTALLED),
     icons,
-    console: {},
   };
   return state;
 }
@@ -156,26 +140,6 @@ function target(id: string): { game: Game | null; installed: Installed | null } 
   return { game, installed };
 }
 
-function consoleStatus(id: string) {
-  const s = current();
-  const game = s.games.find((g) => g.id === id);
-  const keys = game?.chat.console ?? null;
-  if (!keys) throw new Error(`「${game?.name ?? id}」的按键数据没有控制台通道`);
-  const installDir = STEAM_DIRS[id] ?? null;
-  const writtenAt = s.console[id] ?? null;
-  return {
-    supported: true,
-    installDir,
-    cfgDir: installDir ? `${installDir}\\${keys.cfg_dir.replaceAll("/", "\\")}` : null,
-    enabled: writtenAt !== null,
-    writtenAt,
-    keyMismatch: false,
-    triggerKey: keys.trigger_key ?? "F23",
-    gameRunning: false,
-    needsRestart: false,
-  };
-}
-
 function decode(data: string): string {
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
   return new TextDecoder().decode(bytes);
@@ -187,7 +151,7 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
   const id = typeof args.game === "string" ? args.game : "";
   switch (tool) {
     case "game-library.games":
-      return ok({ games: s.games.map(view), default: structuredClone(s.any), running: [], foreground: null });
+      return ok({ games: s.games.map(view), running: [], foreground: null });
     case "game-library.find": {
       const query = typeof args.query === "string" ? args.query : "";
       return ok({ games: structuredClone(query ? s.installed.filter((g) => g.name.includes(query)) : s.installed) });
@@ -215,7 +179,11 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
     case "game-library.export": {
       const game = s.games.find((g) => g.id === id);
       if (!game) throw new Error(`游戏库里没有 ${id}`);
-      return ok({ kotoneGame: 1, id: game.id, name: game.name, processNames: game.processNames, launchPath: game.launchPath, chat: game.chat, hotwords: game.hotwords });
+      const exported: Record<string, unknown> = {
+        kotoneGame: 1, id: game.id, name: game.name, processNames: game.processNames, launchPath: game.launchPath,
+      };
+      if (game.chatRegion) exported.chatRegion = game.chatRegion;
+      return ok(exported);
     }
     case "game-library.import": {
       if (typeof args.data !== "string") throw new Error("预览里只能导入文件的内容");
@@ -234,18 +202,14 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
         name: String(data.name ?? existing?.name ?? gid),
         processNames: Array.isArray(data.processNames) ? (data.processNames as string[]) : existing?.processNames ?? [],
         launchPath: typeof data.launchPath === "string" ? data.launchPath : existing?.launchPath ?? "",
-        chat: (data.chat as Keys) ?? existing?.chat ?? structuredClone(chatData[ANY]),
-        hotwords: Array.isArray(data.hotwords) ? (data.hotwords as string[]) : existing?.hotwords ?? [],
       } as Game;
+      if (data.chatRegion && typeof data.chatRegion === "object") {
+        game.chatRegion = data.chatRegion as Game["chatRegion"];
+      }
       if (existing) Object.assign(existing, game); else { s.games.push(game); s.icons[gid] = null; }
       return ok({ imported: view(existing ?? game) });
     }
     case "game-library.save": {
-      if (id === ANY) {
-        if (args.chat) s.any.chat = structuredClone(args.chat as Keys);
-        if (Array.isArray(args.hotwords)) s.any.hotwords = [...(args.hotwords as string[])];
-        return ok({ saved: { id: ANY, ...structuredClone(s.any) } });
-      }
       const game = s.games.find((g) => g.id === id);
       if (!game) throw new Error(`游戏库里没有 ${id}`);
       const procs = Array.isArray(args.processNames) ? (args.processNames as string[]) : null;
@@ -258,8 +222,6 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
       if (typeof args.launchPath === "string") game.launchPath = args.launchPath.trim();
       if (typeof args.needsElevatedInput === "boolean") game.needsElevatedInput = args.needsElevatedInput;
       if (typeof args.exclusiveFullscreen === "boolean") game.exclusiveFullscreen = args.exclusiveFullscreen;
-      if (args.chat) game.chat = structuredClone(args.chat as Keys);
-      if (Array.isArray(args.hotwords)) game.hotwords = [...(args.hotwords as string[])];
       if (args.chatRegion === null) delete game.chatRegion;
       if (args.icon === null) { game.icon = null; s.icons[id] = null; }
       else if (args.icon && typeof args.icon === "object") {
@@ -281,13 +243,6 @@ export function gameLibraryCall(tool: string, args: Record<string, unknown>): Pl
       s.games.splice(i, 1);
       delete s.icons[id];
       return ok({ result: "deleted" });
-    }
-    case "game-library.console": {
-      if (typeof args.enabled === "boolean") {
-        consoleStatus(id);
-        s.console[id] = args.enabled ? "2026-11-22 01:00:00 +08:00" : null;
-      }
-      return ok(consoleStatus(id));
     }
     default:
       return null;

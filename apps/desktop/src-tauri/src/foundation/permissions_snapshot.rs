@@ -697,9 +697,9 @@ fn added_in_069_1(
         .map(|decision| decision.replace(like, name))
 }
 
-/// ADR 069 第 2 期游戏库多的两个工具那几格（同样只给自动化）：导出游戏（只读）和本体列游戏配置的 `profiles.list` 一样，导入游戏
-/// （改游戏库，副作用标记 `writes-profiles`）和本体存游戏配置的 `profiles.save` 一样；第 2 期下半的切频道（改这个游戏选的频道，
-/// 也标 `writes-profiles`）也和 `profiles.save` 一样。返回那一格应该是什么（不是这几条的格子返回 None）。
+/// ADR 069 第 2 期游戏库多的两个工具那几格：导出游戏（只读）和本体列游戏配置的 `profiles.list` 一样，导入游戏
+/// （改游戏库，副作用标记 `writes-profiles`）和本体存游戏配置的 `profiles.save` 一样。
+/// 阶段 3C 已移除 `game-library.channel.next`。返回那一格应该是什么（不是这几条的格子返回 None）。
 fn added_in_069_2(
     old: &BTreeMap<String, String>,
     new: &BTreeMap<String, String>,
@@ -708,7 +708,6 @@ fn added_in_069_2(
     let (name, like) = [
         ("game-library.export", "profiles.list"),
         ("game-library.import", "profiles.save"),
-        ("game-library.channel.next", "profiles.save"),
     ]
     .into_iter()
     .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
@@ -794,7 +793,7 @@ fn added_in_070_1(
 }
 
 /// 阶段 3B：语音输入新增 `voice-input.send`（同 `game_chat.send`，只给她和后台，12 格）、
-/// `voice-input.channel.next`（同 `game-library.channel.next`，60 格）、
+/// `voice-input.channel.next`（同 `profiles.save`，60 格）、
 /// `voice-input.channel.current`（同 `voice-input.status`，60 格）。
 /// `voice-input.profiles.*` 只给页面，没有格子。
 fn added_in_3b(
@@ -804,7 +803,7 @@ fn added_in_3b(
 ) -> Option<String> {
     let (name, like) = [
         ("voice-input.send", "game_chat.send"),
-        ("voice-input.channel.next", "game-library.channel.next"),
+        ("voice-input.channel.next", "profiles.save"),
         ("voice-input.channel.current", "postprocess.processors"),
     ]
     .into_iter()
@@ -815,26 +814,16 @@ fn added_in_3b(
 }
 
 /// ADR 070 第 2 期：语音输入的重发（`voice-input.resend`，替玩家往游戏聊天里打字，标记 `input`）每一格和地基的
-/// `game_chat.send` 那一格一样（她、后台的事两格；程序里没有）；地基的切频道（`game_chat.channel_next`，只给程序，改游戏库里选的
-/// 频道）每一格和游戏库的 `game-library.channel.next`（同样 `writes-profiles`）那一格一样（热键两格、程序三格、「自动化」页三格；
-/// 她、后台的事没有）。返回那一格应该是什么（不是这两条的格子返回 None）。
+/// `game_chat.send` 那一格一样（她、后台的事两格；程序里没有）。阶段 3C 已移除地基切频道 `game_chat.channel_next`。
 fn added_in_070_2(
     old: &BTreeMap<String, String>,
     new: &BTreeMap<String, String>,
     key: &str,
 ) -> Option<String> {
-    let (name, like) = [
-        ("voice-input.resend", "game_chat.send"),
-        ("game_chat.channel_next", "game-library.channel.next"),
-    ]
-    .into_iter()
-    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let (name, like) = [("voice-input.resend", "game_chat.send")]
+        .into_iter()
+        .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
     let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
-    if name == "game_chat.channel_next"
-        && (rest.ends_with("/companion") || rest.ends_with("/background"))
-    {
-        return None;
-    }
     like_cell(old, new, &format!("/tools/{like}/{rest}"))
         .map(|decision| decision.replace(like, name))
 }
@@ -1112,7 +1101,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let mut game_library_2 = 0;
     let (mut match_log, mut activity) = (0, 0);
     let mut voice_input = 0;
-    let (mut resend, mut channel_next) = (0, 0);
+    let mut resend = 0;
     let (mut send_3b, mut channel_next_3b, mut channel_current_3b) = (0, 0, 0);
     let mut game_voice = 0;
     let mut interpreter_6a = BTreeMap::<String, usize>::new();
@@ -1153,11 +1142,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         }
         if let Some(like) = added_in_070_2(&old, &new, key) {
             assert_eq!(new[key], like, "{key}：ADR 070 第 2 期写明的样子");
-            if key.starts_with("/tools/voice-input.resend/") {
-                resend += 1;
-            } else {
-                channel_next += 1;
-            }
+            resend += 1;
             continue;
         }
         if let Some(like) = added_in_070_1(&old, &new, key) {
@@ -1332,14 +1317,22 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     // ADR 069 第 1 期：6 个工具 × 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）；第 4 期下半（第 1f 期）删了本体的
     // game.*，它们也给她：再加她、后台的事两格（6 × 6 × 10），每一格和删以前本体那个工具同一格一样（照快照）
     assert_eq!(game_library, 360, "ADR 069 第 1 期的游戏库工具");
-    // ADR 069 第 2 期：导出、导入、切频道（第 2 期下半）3 个工具 × 6 种权限设置 × 8 格，第 1f 期同样加她、后台的事两格（3 × 6 × 10）；
-    // 热词工具谁都不给，没有格子
-    assert_eq!(game_library_2, 180, "ADR 069 第 2 期的游戏库工具");
-    assert!(!new
-        .keys()
-        .any(|k| k.starts_with("/tools/game-library.hotwords/")));
+    // ADR 069 第 2 期：导出、导入 2 个工具 × 6 种权限设置 × 10 格（3C 移除 game-library.channel.next / hotwords / console）
+    assert_eq!(game_library_2, 120, "ADR 069 第 2 期的游戏库工具");
+    for removed in [
+        "game-library.hotwords",
+        "game-library.channel.next",
+        "game-library.console",
+        "game_chat.channel_next",
+    ] {
+        assert!(
+            !new.keys()
+                .any(|k| k.starts_with(&format!("/tools/{removed}/"))),
+            "3C 已移除 {removed}"
+        );
+    }
     // 只给页面的那几个哪一格都没有（[`crate::foundation::exits_snapshot`] 的 PAGE_ONLY_069_4）
-    for page_only in ["games", "save", "remove", "icon", "console"] {
+    for page_only in ["games", "save", "remove", "icon"] {
         assert!(!new
             .keys()
             .any(|k| k.starts_with(&format!("/tools/game-library.{page_only}/"))));
@@ -1361,9 +1354,9 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         "快照里有 history.* / postprocess.*"
     );
     assert_eq!(voice_input, 600, "ADR 070 第 1 期的语音输入工具");
-    // ADR 070 第 2 期：重发 6 种权限设置 × 她、后台的事；切频道 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）
-    assert_eq!((resend, channel_next), (12, 48), "ADR 070 第 2 期");
-    // 阶段 3B：发送聊天 12 格（同 game_chat.send）、切频道 60 格（同 game-library.channel.next）、查当前频道 60 格（只读）
+    // ADR 070 第 2 期：重发 6 种权限设置 × 她、后台的事（3C 已移除地基切频道 game_chat.channel_next）
+    assert_eq!(resend, 12, "ADR 070 第 2 期");
+    // 阶段 3B：发送聊天 12 格（同 game_chat.send）、切频道 60 格（同 profiles.save）、查当前频道 60 格（只读）
     assert_eq!(
         (send_3b, channel_next_3b, channel_current_3b),
         (12, 60, 60),
@@ -1383,7 +1376,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         new["/tools/voice-input.resend/default/companion"],
         new["/tools/game_chat.send/default/companion"]
     );
-    assert!(new["/tools/game_chat.channel_next/default/saved"].starts_with("confirm:"));
+    assert!(new["/tools/voice-input.channel.next/default/saved"].starts_with("confirm:"));
     assert_eq!(
         new["/tools/voice-input.records.clear/default/companion"],
         old["/tools/history.clear/default/companion"]

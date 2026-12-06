@@ -1787,7 +1787,6 @@ visible_to = ["page"]
             "game-library.save",
             "game-library.remove",
             "game-library.icon",
-            "game-library.console",
             "game-library.find",
             "game-library.launch",
             "game-library.focus",
@@ -1798,10 +1797,11 @@ visible_to = ["page"]
         ] {
             assert_eq!(check("game-library", tool), Ok(Caller::Player), "{tool}");
         }
-        for tool in ["game-library.close", "game-library.channel.next"] {
-            let refused = check("game-library", tool).unwrap_err();
-            assert!(refused.contains("不给页面用"), "{tool}：{refused}");
-        }
+        let refused = check("game-library", "game-library.close").unwrap_err();
+        assert!(
+            refused.contains("不给页面用"),
+            "game-library.close：{refused}"
+        );
         let other = check("lol", "game-library.save").unwrap_err();
         assert!(other.contains("lol 的页面不能调"), "{other}");
         let lol_page_tool = builtins()

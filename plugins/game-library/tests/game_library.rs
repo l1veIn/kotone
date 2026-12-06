@@ -25,12 +25,6 @@ async fn host(system: &Arc<FakeSystem>) -> FakeHost {
 fn with_known(mut state: Value) -> Option<Value> {
     state["known"] =
         serde_json::to_value(kotone_plugin_game_library::watch::known_games()).unwrap();
-    // 每个游戏发聊天的按键数据（自带的，ADR 069 第 2 期下半）、选的频道（没切过）
-    state["chat"] = serde_json::to_value(
-        kotone_plugin_game_library::library::Library::builtin_only().chat_methods(),
-    )
-    .unwrap();
-    state["channel"] = json!({});
     Some(state)
 }
 
@@ -448,8 +442,7 @@ fn the_real_system_reads_when_a_process_started() {
     assert_eq!(Windows.started_ms(&|_| false), None);
 }
 
-/// 自带的自动化（ADR 069 第 3 期）：插件文件夹照 `plugin validate` 查没有 ✗（自动化那一段里有对局复盘）；编进 Kotone 的那份
-/// （`AUTOMATIONS`，外壳交给宿主）和 `automations/` 里的文件一个不少、一字不差——加了文件忘了嵌进来这里就红。
+/// 插件文件夹照 `plugin validate` 查没有 ✗；游戏库不再自带自动化（`AUTOMATIONS` 为空且磁盘上无 `automations/*.luau`）。
 #[test]
 fn the_bundled_automations_are_valid_and_all_embedded() {
     use kotone_plugin::bundle::{validate_path, Level};
@@ -463,17 +456,19 @@ fn the_bundled_automations_are_valid_and_all_embedded() {
         .map(|l| l.text.clone())
         .collect();
     assert!(fails.is_empty(), "{fails:?}");
-    let mut on_disk: Vec<(String, String)> = std::fs::read_dir(dir.join("automations"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "luau"))
-        .map(|p| {
-            (
-                p.file_name().unwrap().to_string_lossy().into_owned(),
-                std::fs::read_to_string(&p).unwrap(),
-            )
-        })
-        .collect();
+    let mut on_disk: Vec<(String, String)> = match std::fs::read_dir(dir.join("automations")) {
+        Ok(entries) => entries
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "luau"))
+            .map(|p| {
+                (
+                    p.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&p).unwrap(),
+                )
+            })
+            .collect(),
+        Err(_) => Vec::new(),
+    };
     on_disk.sort();
     let mut embedded: Vec<(String, String)> = kotone_plugin_game_library::AUTOMATIONS
         .iter()
@@ -481,5 +476,5 @@ fn the_bundled_automations_are_valid_and_all_embedded() {
         .collect();
     embedded.sort();
     assert_eq!(embedded, on_disk);
-    assert_eq!(embedded[0].0, "match-recap.luau");
+    assert!(embedded.is_empty());
 }
