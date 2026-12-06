@@ -7,12 +7,13 @@
   import { companionName } from "$lib/stores/companion";
   import { m } from "$lib/paraglide/messages.js";
   import { onMount, tick, untrack } from "svelte";
-  import { listConnections, type ConnectionInfo } from "../../../lib/ipc";
+  import { listConnections, type ChatStreamFold, type ConnectionInfo } from "../../../lib/ipc";
   import { useAgentChat } from "../../../lib/agentChat/context";
-  import { errText, settingsStore } from "../../../lib/stores/ui";
-  import { CHAT_MODEL_ANCHOR, type AssistantSection } from "../../../lib/stores/navigation";
+  import { errText, patchSettings, settingsStore } from "../../../lib/stores/ui";
+  import { CHAT_MODEL_ANCHOR, openTarget, type AssistantSection } from "../../../lib/stores/navigation";
   import type { DeepSeekSetupResult } from "../../../lib/deepseekSetup";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
+  import SelectField from "$lib/components/settings/SelectField.svelte";
   import AssistantChat from "./assistant/AssistantChat.svelte";
   import OpenRunsSummary from "./assistant/OpenRunsSummary.svelte";
   import IdentityTab from "./assistant/IdentityTab.svelte";
@@ -20,7 +21,6 @@
   import SkillsTab from "./assistant/SkillsTab.svelte";
   import CompanionInputSettings from "./assistant/CompanionInputSettings.svelte";
   import WakeSettings from "./assistant/WakeSettings.svelte";
-  import BubbleSettings from "./assistant/BubbleSettings.svelte";
   import OutputSettings from "./assistant/OutputSettings.svelte";
   import AgentSettings from "./assistant/AgentSettings.svelte";
   import UsageSettings from "./assistant/UsageSettings.svelte";
@@ -51,6 +51,13 @@
     { id: "permissions", label: m.companion_page_tab_permissions() }, { id: "usage", label: m.companion_page_tab_usage() },
   ];
   const name = $derived($companionName);
+  const chatStreamFold = $derived<ChatStreamFold>($settingsStore?.output?.chatStreamFold ?? "live");
+  const quickFoldOptions: { value: ChatStreamFold; label: string; description: string }[] = [
+    { value: "live", label: m.chat_stream_fold_short_live(), description: m.system_chat_stream_fold_live_hint() },
+    { value: "after_turn", label: m.chat_stream_fold_short_after_turn(), description: m.system_chat_stream_fold_after_turn_hint() },
+    { value: "expand", label: m.chat_stream_fold_short_expand(), description: m.system_chat_stream_fold_expand_hint() },
+    { value: "hide", label: m.chat_stream_fold_short_hide(), description: m.system_chat_stream_fold_hide_hint() },
+  ];
 
   /** 切到一个分页；有分组就滚到分组，没有就回到顶上。 */
   function show(next: AssistantSection, anchor?: string) {
@@ -105,6 +112,17 @@
       </div>
       <!-- 进行中的自动化：图标 + 数字，没有就不显示；很小，任何宽度都放得下 -->
       <OpenRunsSummary {onOpenAutomation} />
+      <!-- 主聊天流轻流水收纳快捷切换（同步 output.chatStreamFold；隐藏态醒目提示） -->
+      <div class="shrink-0">
+        <SelectField
+          testid="chat-stream-fold-quick"
+          ariaLabel={m.chat_stream_fold_quick_aria()}
+          value={chatStreamFold}
+          options={quickFoldOptions}
+          class="h-7 w-auto gap-1.5 rounded-md px-2 text-xs {chatStreamFold === 'hide' ? 'border-warning/45 bg-warning/10 text-warning' : 'border-hairline bg-muted/40 text-muted-foreground hover:text-foreground'}"
+          onchange={(next) => void patchSettings({ output: { chatStreamFold: next as ChatStreamFold } }, m.system_chat_stream_fold_saved())}
+        />
+      </div>
       <!-- 右侧栏开关（ADR 031：网页与后台在做的事） -->
       <button type="button" data-testid="right-sidebar-toggle" aria-pressed={$rightSidebarOpen}
         aria-label={$rightSidebarOpen ? m.companion_page_right_sidebar_hide() : m.companion_page_right_sidebar_show_label()} title={$rightSidebarOpen ? m.companion_page_right_sidebar_hide() : m.companion_page_right_sidebar_show_title()}
@@ -143,14 +161,19 @@
           </SettingsSection>
         </div>
       {:else if section === "reply"}
-        <!-- 交互（原「设置 → 她怎么回答」）：悬浮窗（她的气泡、推送的一行和小窗，ADR 043 D6）、声音与弹幕。
-             她用的模型不在这里了：在聊天页输入框旁边，这里留一行指过去。 -->
+        <!-- 交互（原「设置 → 她怎么回答」）：声音与弹幕。
+             她用的模型在聊天页输入框旁边；悬浮窗与聊天流收纳已整合至「设置 → 聊天」，这里各留一行指过去。 -->
         <div class="space-y-6" data-testid="settings-reply">
-          <p class="mt-0 text-xs text-muted-foreground" data-testid="settings-reply-model-moved">
-            {m.companion_page_model_moved()}<button type="button" class="ml-1 font-medium text-primary hover:underline" data-testid="settings-reply-open-model"
-              onclick={() => show("chat", CHAT_MODEL_ANCHOR)}>{m.companion_page_model_open()}</button>
-          </p>
-          <div id="settings-reply-bubble" class="scroll-mt-16"><BubbleSettings /></div>
+          <div class="space-y-1.5">
+            <p class="m-0 text-xs text-muted-foreground" data-testid="settings-reply-model-moved">
+              {m.companion_page_model_moved()}<button type="button" class="ml-1 font-medium text-primary hover:underline" data-testid="settings-reply-open-model"
+                onclick={() => show("chat", CHAT_MODEL_ANCHOR)}>{m.companion_page_model_open()}</button>
+            </p>
+            <p class="m-0 text-xs text-muted-foreground" data-testid="settings-reply-bubble-moved">
+              {m.companion_page_bubble_moved()}<button type="button" class="ml-1 font-medium text-primary hover:underline" data-testid="settings-reply-open-chat"
+                onclick={() => openTarget({ page: "advanced", tab: "chat", anchor: "bubble-settings" })}>{m.companion_page_bubble_open()}</button>
+            </p>
+          </div>
           <div id="settings-reply-output" class="scroll-mt-16"><OutputSettings /></div>
         </div>
       {:else if section === "permissions"}

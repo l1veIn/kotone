@@ -18,11 +18,16 @@
   import { floatingReposition } from "../../../../lib/floating";
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
-  import type { BubbleConfig } from "../../../../lib/ipc";
+  import type { BubbleCardMode, BubbleConfig } from "../../../../lib/ipc";
 
   const bubble = $derived<BubbleConfig>($settingsStore?.output?.bubble ?? {
-    enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false,
+    enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false, cardMode: "full",
   });
+  const cardMode = $derived<BubbleCardMode>(bubble.cardMode ?? "full");
+  const cardModeOptions: { value: BubbleCardMode; label: string }[] = [
+    { value: "full", label: m.companion_floating_card_mode_full() },
+    { value: "summary", label: m.companion_floating_card_mode_summary() },
+  ];
   const autoCards = $derived({ popup: $settingsStore?.agent?.autoCards?.popup ?? true });
   const dragged = $derived(!!bubble.position);
   const offsets = [
@@ -111,6 +116,14 @@
       {#snippet control()}
         <Switch data-testid="push-popup" aria-label={m.companion_pushes_popup_label()} disabled={!bubble.enabled}
           bind:checked={() => autoCards.popup, (checked) => void savePopup(checked)} />
+      {/snippet}
+    </SettingsRow>
+    <SettingsRow label={m.companion_floating_card_mode_label()} description={m.companion_floating_card_mode_desc()}>
+      {#snippet control()}
+        <div class="w-40 max-w-full">
+          <SelectField testid="bubble-card-mode" ariaLabel={m.companion_floating_card_mode_aria()} value={cardMode} options={cardModeOptions}
+            disabled={!bubble.enabled} onchange={(v) => void save({ cardMode: v as BubbleCardMode }, m.companion_floating_card_mode_saved())} />
+        </div>
       {/snippet}
     </SettingsRow>
     <SettingsRow label={m.companion_floating_bubble_stay_label()} description={m.companion_floating_bubble_stay_desc()}>

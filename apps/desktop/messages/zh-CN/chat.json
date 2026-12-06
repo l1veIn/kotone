@@ -414,5 +414,17 @@
   "chat_config_receipt_item": "把{label} {before} → {after}",
   "chat_config_receipt_item_separator": "；",
   "chat_config_receipt_switch_on": "打开了「{name}」",
-  "chat_config_receipt_switch_off": "关掉了「{name}」"
+  "chat_config_receipt_switch_off": "关掉了「{name}」",
+  "chat_stream_fold_quick_aria": "轻流水显示方式",
+  "chat_stream_fold_short_live": "实时收纳",
+  "chat_stream_fold_short_after_turn": "稍后收纳",
+  "chat_stream_fold_short_expand": "全部展开",
+  "chat_stream_fold_short_hide": "已隐藏轻流水",
+  "chat_stream_folded_summary": "{count} 条局内记录（{breakdown}）",
+  "chat_stream_folded_summary_plain": "{count} 条局内记录",
+  "chat_stream_folded_collapse": "收起 {count} 条局内记录",
+  "chat_stream_folded_category": "{label} {count}",
+  "chat_stream_folded_other": "其他 {count}",
+  "chat_stream_folded_hidden_notice": "已隐藏 {count} 条局内轻流水记录。",
+  "chat_stream_folded_show_again": "切回实时收纳"
 }

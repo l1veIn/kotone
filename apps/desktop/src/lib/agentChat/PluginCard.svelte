@@ -20,10 +20,11 @@
   import { Maximize2 } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
   import type { PushTone, ToolDisplay } from "../agent";
+  import type { BubbleCardMode } from "../ipc";
   import { listPlugins, pluginEnabled, pluginsStore } from "../plugins";
   import { settingsStore } from "../stores/ui";
   import PluginView from "../components/plugins/PluginView.svelte";
-  import { FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
+  import { FLOATING_PLUGIN_ACTIVE, FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
   import { openPluginPage } from "../stores/pluginPages";
 
   let { display, onOpen, summary = "", title = "", plugin = null, tone }: {
@@ -44,6 +45,10 @@
   const TONE_EDGE: Record<PushTone, string> = { good: "border-l-success", ok: "border-l-info", bad: "border-l-warning" };
   const summaryColor = $derived(tone ? TONE_TEXT[tone] : "text-foreground/85");
   const inFloating = getContext<boolean | undefined>(FLOATING_PLUGIN_APP);
+  const getFloatingActive = getContext<(() => boolean) | undefined>(FLOATING_PLUGIN_ACTIVE);
+  const cardMode = $derived<BubbleCardMode>($settingsStore?.output?.bubble?.cardMode ?? "full");
+  const floatingSummaryOnly = $derived(!!inFloating && cardMode === "summary");
+  const floatingActive = $derived(!inFloating || (getFloatingActive ? getFloatingActive() : true));
   /** 旧地址搬到了哪个插件的哪个地址（不是旧地址时 null）。 */
   const moved = $derived(movedPage(display.ui.uri, $pluginsStore));
   const uri = $derived(moved?.uri ?? display.ui.uri);
@@ -66,6 +71,12 @@
   const params = $derived((display.ui.params ?? {}) as Record<string, unknown>);
   /** 走插件桥的卡片的页面拿不到（McpAppFrame 的 failed）。 */
   let appFailed = $state(false);
+  $effect(() => {
+    void uri;
+    void floatingSummaryOnly;
+    void floatingActive;
+    appFailed = false;
+  });
   /** 卡片是哪个插件的（推送、工具名前缀给的；没给时看地址 `ui://<插件 id>/…`）。 */
   const ownerInfo = $derived.by(() => {
     const id = owner ?? (bridged ? uri.slice("ui://".length).split("/")[0] : null);
@@ -93,8 +104,13 @@
       <span class="shrink-0">{m.chat_plugin_card_open()}</span>
       <Maximize2 class="size-3 shrink-0" />
     </button>
-    {#if inFloating}
-      <!-- 悬浮窗、游戏里：只有一句摘要，不放 iframe（ADR 066） -->
+    {#if floatingSummaryOnly}
+      <!-- 悬浮窗设为「仅显示摘要」：不放 iframe，只显示最多两行摘要 -->
+      {#if summary}
+        <p class="summary m-0 px-3 py-2 text-[13px] {summaryColor}" data-testid="plugin-card-summary" data-tone={tone ?? ""}>{summary}</p>
+      {/if}
+    {:else if inFloating && !floatingActive}
+      <!-- 悬浮窗收起或隐藏中：卸载 iframe 省内存，仅留静态摘要占位 -->
       {#if summary}
         <p class="summary m-0 px-3 py-2 text-[13px] {summaryColor}" data-testid="plugin-card-summary" data-tone={tone ?? ""}>{summary}</p>
       {/if}

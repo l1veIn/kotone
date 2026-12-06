@@ -414,6 +414,9 @@ test("a toned line and a toned card are colored by the semantic colors; without 
     const message = { ...t.opening, atMs: t.opening.atMs + 70_000, push: { ...t.opening.push, key: "summary:toned", tone: "bad" } };
     await t.push({ kind: "posted", conversationId: "c-old", plugin: "lol", trigger: "summary", key: "summary:toned", held: false, alert: false, message });
   });
+  // 连续 3 条纯一行字后面紧跟带页面卡片，在默认实时收纳下会折成一条胶囊；展开后逐条核对语义色
+  await expect(page.getByTestId("folded-stream-group")).toHaveCount(1);
+  await page.getByTestId("folded-stream-toggle").click();
   const ours = pushAt(page, "ours").getByTestId("push-cell");
   await expect(ours).toHaveAttribute("data-tone", "good");
   await expect(ours).toHaveClass(/text-success/);
@@ -459,6 +462,8 @@ test("under a light theme the toned lines stay readable", async ({ page }, testI
   await page.evaluate(async (message) => {
     await window.pushTest.push({ kind: "posted", conversationId: "c-old", plugin: "farm", trigger: "farm.dragon", key: "summary:toned", held: false, alert: false, message });
   }, card);
+  await expect(page.getByTestId("folded-stream-group")).toHaveCount(1);
+  await page.getByTestId("folded-stream-toggle").click();
   await expect(pushAt(page, "bad").getByTestId("push-cell")).toHaveAttribute("data-tone", "bad");
   /** 这一处的字和它身后的底（一层层半透明的叠上去）的对比度。 */
   const contrast = (selector: string) => page.evaluate((selector) => {
@@ -538,14 +543,17 @@ test("clicking a card in the floating window opens the chat at the pushed card",
   await expect(card).toHaveClass(/flashing/);
 });
 
-test("交互 has no master switch any more: only 来卡片时弹出小窗 (in 悬浮窗), which writes only agent.autoCards.popup", async ({ page }) => {
+test("设置 → 聊天 has no master switch any more: only 来卡片时弹出小窗 (in 悬浮窗), which writes only agent.autoCards.popup", async ({ page }) => {
   await open(page);
   await openSettingsTab(page, "reply");
+  await expect(page.getByTestId("settings-reply-bubble-moved")).toBeVisible();
+  await expect(page.getByTestId("bubble-settings")).toHaveCount(0);
+  await openSettingsTab(page, "chat");
   await expect(page.getByTestId("bubble-settings")).toBeVisible();
   await expect(page.getByTestId("auto-cards-enabled")).toHaveCount(0);
   await expect(page.getByTestId("auto-card-settings")).toHaveCount(0);
   await expect(page.getByTestId("push-popup")).toBeChecked();
-  await page.locator("#settings-reply-bubble").scrollIntoViewIfNeeded();
+  await page.locator("#bubble-settings").scrollIntoViewIfNeeded();
   await screenshot(page, { path: shot("settings-push-popup") });
   await page.getByTestId("push-popup").click();
   await expect(page.getByTestId("push-popup")).not.toBeChecked();

@@ -377,18 +377,19 @@ test("two servers giving the same ui:// address: the card carries which plugin i
 });
 
 /** 悬浮窗（游戏里看到的就是它）：同一段对话，后端让小窗弹出来、定位到 hello 的那张卡片（`push` 给了就换成那一条推送）。 */
-async function openFloating(page: Page, push: typeof PUSH | typeof LIBRARY_PUSH = PUSH) {
+async function openFloating(page: Page, push: typeof PUSH | typeof LIBRARY_PUSH = PUSH, cardMode: "full" | "summary" = "full") {
   await page.setViewportSize({ width: 460, height: 640 });
   await page.route("**/__plugin-app-floating-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
   await page.goto("/__plugin-app-floating-test#/floating");
-  await page.evaluate(async ({ T, HELLO, PUSH }) => {
+  await page.evaluate(async ({ T, HELLO, PUSH, cardMode }) => {
     (window as unknown as { __kotoneMcpSeed: unknown }).__kotoneMcpSeed = [HELLO];
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
+    await browser.updateSettings({ output: { bubble: { cardMode } } });
     // i18n-ignore-start：示例对话
     const conversation = {
       version: 1, id: "c1", title: "打招呼", createdAtMs: T - 600_000, updatedAtMs: T,
@@ -420,13 +421,19 @@ async function openFloating(page: Page, push: typeof PUSH | typeof LIBRARY_PUSH 
     // 后端：弹出小窗、定位到这张卡片
     const show = () => emit("kotone://floating", { shown: true, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
       revision: 2, mini: { conversationId: "c1", focus: `${PUSH.push.plugin}:${PUSH.push.key}`, key: PUSH.push.key } });
-    (window as unknown as { showHello: () => Promise<void> }).showHello = show;
-  }, { T, HELLO, PUSH: push });
+    const hide = () => emit("kotone://floating", { shown: false, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
+      revision: 3, mini: null });
+    const setCardMode = async (mode: "full" | "summary") => {
+      const next = await browser.updateSettings({ output: { bubble: { cardMode: mode } } });
+      await emit("kotone://settings-changed", structuredClone(next));
+    };
+    Object.assign(window, { showHello: show, hideHello: hide, setFloatingCardMode: setCardMode });
+  }, { T, HELLO, PUSH: push, cardMode });
   await expect(page.getByTestId("floating")).toBeAttached();
   await page.evaluate(() => (window as unknown as { showHello: () => Promise<void> }).showHello());
 }
 
-test("in the floating window (and so in game) a hello card is only its summary: no iframe", async ({ page }) => {
+test("in the floating window a hello card renders full compact view by default, unmounts on hide, and shows only summary in summary mode", async ({ page }) => {
   await openFloating(page);
   const mini = page.getByTestId("floating-mini");
   await expect(mini).toBeVisible();
@@ -434,16 +441,24 @@ test("in the floating window (and so in game) a hello card is only its summary: 
   await expect(turn).toBeVisible();
   const card = turn.locator(`[data-testid="plugin-card"][data-uri="${CARD}"]`);
   await expect(card).toBeVisible();
-  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
   await expect(card.getByTestId("plugin-card-open")).toContainText("招呼");
-  // 不放页面：没有 App 框、没有 iframe，也没有去读 hello 的页面
+  // 默认 full 模式：小窗展开时直接挂载紧凑 MCP App
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect(card.getByTestId("plugin-card-summary")).toHaveCount(0);
+  // 切到 summary 模式：卸载 iframe，仅显示摘要
+  await page.evaluate(() => (window as unknown as { setFloatingCardMode: (m: "full" | "summary") => Promise<void> }).setFloatingCardMode("summary"));
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
   await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);
-  expect(page.frames().some((f) => /\/app\/hello\//.test(f.url()))).toBe(false);
+  // 切回 full 模式后收起小窗：卸载 iframe 不常驻后台
+  await page.evaluate(() => (window as unknown as { setFloatingCardMode: (m: "full" | "summary") => Promise<void> }).setFloatingCardMode("full"));
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await page.evaluate(() => (window as unknown as { hideHello: () => Promise<void> }).hideHello());
+  await expect(page.getByTestId("floating-mini")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
 });
 
-// 走插件桥的内置插件（游戏库，ADR 069 第 4 期：它的页面 `ui://game-library/main` 在插件 crate 里，不在宿主的静态表里）的卡片也一样：
-// 悬浮窗里只显示摘要和卡片的标题，不放页面。
+// 走插件桥的内置插件（游戏库，`ui://game-library/main`）：默认 full 模式挂载紧凑卡片（加载不到则优雅退回摘要），切到 summary 模式不放 iframe 只显示摘要。
 const LIBRARY_PAGE = "ui://game-library/main";
 // i18n-ignore-start：示例卡片
 const LIBRARY_SUMMARY = "刚装好了一个游戏";
@@ -454,15 +469,18 @@ const LIBRARY_PUSH = {
 };
 // i18n-ignore-end
 
-test("in the floating window a built-in bridge plugin's card (the game library) is only its summary too", async ({ page }) => {
+test("in the floating window a built-in bridge plugin's card (the game library) supports full mode and summary mode", async ({ page }) => {
   await openFloating(page, LIBRARY_PUSH);
   const turn = page.locator('[data-testid="floating-turn"][data-push="game-library:library:1"]');
   await expect(turn).toBeVisible();
   const card = turn.locator(`[data-testid="plugin-card"][data-uri="${LIBRARY_PAGE}"]`);
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute("data-bridge", "true");
-  await expect(card.getByTestId("plugin-card-summary")).toHaveText(LIBRARY_SUMMARY);
   await expect(card.getByTestId("plugin-card-open")).toContainText("游戏库");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  // 切到 summary 模式：卸载 iframe，仅显示摘要
+  await page.evaluate(() => (window as unknown as { setFloatingCardMode: (m: "full" | "summary") => Promise<void> }).setFloatingCardMode("summary"));
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(LIBRARY_SUMMARY);
   await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);
   expect(page.frames().some((f) => /\/app\/game-library\//.test(f.url()))).toBe(false);

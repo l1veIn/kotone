@@ -16,6 +16,8 @@
   "companion_page_tabs_label": "{name} sections",
   "companion_page_model_moved": "Her model is chosen next to the chat box.",
   "companion_page_model_open": "Choose →",
+  "companion_page_bubble_moved": "Floating window and chat stream settings moved to Settings → Chat.",
+  "companion_page_bubble_open": "Open Settings → Chat →",
   "companion_agent_mode_default_name": "Ask first",
   "companion_agent_mode_default_desc": "Does things like checking status and reading chat right away; asks you before anything risky (pressing keys, sending messages, changing settings, downloading, launching games…)",
   "companion_agent_mode_allow_all_name": "Full access",
@@ -487,5 +489,11 @@
   "companion_floating_mini_size_saved": "Mini chat size saved",
   "companion_floating_mini_size_reset_done": "Mini chat size is back to default",
   "companion_agent_permissions_moved": "What she does right away and what she asks about first is set in Settings → Permissions.",
-  "companion_agent_permissions_open": "Open Settings → Permissions"
+  "companion_agent_permissions_open": "Open Settings → Permissions",
+  "companion_floating_card_mode_label": "Mini chat cards",
+  "companion_floating_card_mode_desc": "Full content renders the card's compact view directly inside the mini chat. Summary only shows a short line and opens in Kotone, using less memory.",
+  "companion_floating_card_mode_aria": "Mini chat card display mode",
+  "companion_floating_card_mode_full": "Full content (default)",
+  "companion_floating_card_mode_summary": "Summary only",
+  "companion_floating_card_mode_saved": "Mini chat card mode saved"
 }

@@ -886,3 +886,118 @@ test("where her model used to be (设置 → 她怎么回答 → 她用的模型
   expect((await agentCalls(page, "ui_open_reply"))[1]).toEqual({ uri: "ui://kotone/interpreter/home", outcome: "waiting" });
   await expect(page.getByTestId("assistant-nav-reply")).toHaveAttribute("aria-current", "page");
 });
+
+test("chat stream light-item folding: live / after_turn / expand / hide, manual expand persists, and syncs between header and Settings → Chat", async ({ page }) => {
+  await openChat(page);
+  await page.evaluate(async (T) => {
+    const t = window.agentTest;
+    // i18n-ignore-start：示例局内记录（历史段 5 条涵盖 4 类 + 带重发按钮的失败卡 + 配置回执 + 对话 + 尾段 4 条）
+    const light = (key: string, plugin: string, pluginName: string, title: string, text: string, atMs: number) => ({
+      role: "notice", text: `${pluginName}：${title}`, atMs,
+      push: { plugin, pluginName, trigger: `${plugin}.${key}`, title, key, line: { cells: [{ text }] } },
+    });
+    const history = [
+      light("item-1", "lol", "英雄联盟", "出装提醒", "对面寒冰出了海妖", T + 10_000),
+      light("item-2", "lol", "英雄联盟", "出装提醒", "对面亚索出了无尽", T + 11_000),
+      light("vi-1", "voice-input", "语音输入", "语音输入", "发出去了：下路没闪", T + 12_000),
+      light("obj-1", "lol", "英雄联盟", "资源提醒", "小龙 1:00 刷新", T + 13_000),
+      light("mp-1", "cs2", "CS2", "赛点", "赛点 · 我们 12 : 8 对面", T + 14_000),
+    ];
+    for (const message of history) await t.event("c-old", { kind: "appended", message });
+    // 带交互 UI 的失败卡与带撤销按钮的配置回执：永远不折
+    await t.event("c-old", { kind: "appended", message: {
+      role: "notice", text: "语音输入：没发出去", atMs: T + 15_000,
+      push: { plugin: "voice-input", pluginName: "语音输入", trigger: "voice-input.talk", title: "没发出去", key: "vi-failed",
+        summary: "发出去失败了，点重发", card: { title: "没发出去", ui: { uri: "ui://voice-input/cards/failed" }, structuredContent: {} } },
+    } });
+    await t.event("c-old", { kind: "appended", message: {
+      role: "notice", text: "配置回执", atMs: T + 16_000,
+      push: { plugin: "config", pluginName: "配置", trigger: "config.set", title: "改了设置", key: "cfg-1",
+        receipt: { changeId: "chg-1", by: { kind: "companion" }, items: [{ key: "kotone.output.chat_stream_fold", label: "聊天轻流水收纳方式", before: "live", after: "expand" }],
+          summary: "把聊天轻流水收纳方式 实时收纳 → 全部展开", reason: "按玩家要求调整", state: "applied" } },
+    } });
+    await t.event("c-old", { kind: "appended", message: { role: "user", text: "大龙什么时候刷", source: "chat", atMs: T + 17_000 } });
+    await t.event("c-old", { kind: "appended", message: { role: "assistant", text: "还有两分钟。", atMs: T + 18_000 } });
+    // 尾段 4 条轻流水
+    const tail = [
+      light("tail-1", "lol", "英雄联盟", "出装提醒", "对面出了重伤", T + 19_000),
+      light("tail-2", "voice-input", "语音输入", "语音输入", "发出去了：中路小心", T + 20_000),
+      light("tail-3", "lol", "英雄联盟", "资源提醒", "大龙 0:30 刷新", T + 21_000),
+      light("tail-4", "lol", "英雄联盟", "大招提醒", "寒冰 6 级了", T + 22_000),
+    ];
+    for (const message of tail) await t.event("c-old", { kind: "appended", message });
+    // i18n-ignore-end
+  }, T);
+
+  // 默认 live 模式：历史 5 条折成 1 条胶囊（前 3 类 + 其他 1），尾段 4 条折前 2 条 + 露出最后 2 条
+  const quick = page.getByTestId("chat-stream-fold-quick");
+  await expect(quick).toHaveAttribute("data-value", "live");
+  const groups = page.getByTestId("folded-stream-group");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.nth(0).getByTestId("folded-stream-toggle")).toContainText("5 条局内记录（出装提醒 2 · 语音输入 1 · 资源提醒 1 · 其他 1）");
+  await expect(groups.nth(1).getByTestId("folded-stream-toggle")).toContainText("2 条局内记录（出装提醒 1 · 语音输入 1）");
+  // 带 UI 的失败卡、配置回执、真人对话、尾段最后 2 条永远直接可见
+  await expect(page.locator('[data-testid="push-item"][data-key="vi-failed"]')).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="cfg-1"]')).toBeVisible();
+  await expect(page.getByTestId("agent-answer").filter({ hasText: "还有两分钟。" })).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-3"]')).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-4"]')).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="item-1"]')).toHaveCount(0);
+
+  // 手动展开尾段胶囊，再来一条新轻流水：仍然保持展开，不会被自动合上
+  await groups.nth(1).getByTestId("folded-stream-toggle").click();
+  await expect(groups.nth(1)).toHaveAttribute("data-expanded", "true");
+  await expect(groups.nth(1).getByTestId("folded-stream-toggle")).toContainText("收起 2 条局内记录");
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-1"]')).toBeVisible();
+  await page.evaluate(async (T) => {
+    // i18n-ignore-start：尾段追加新轻流水
+    await window.agentTest.event("c-old", { kind: "appended", message: {
+      role: "notice", text: "英雄联盟：大招提醒", atMs: T + 23_000,
+      push: { plugin: "lol", pluginName: "英雄联盟", trigger: "lol.tail-5", title: "大招提醒", key: "tail-5", line: { cells: [{ text: "拉克丝大招好了" }] } },
+    } });
+    // i18n-ignore-end
+  }, T);
+  await expect(groups.nth(1)).toHaveAttribute("data-expanded", "true");
+  await expect(groups.nth(1).getByTestId("folded-stream-toggle")).toContainText("收起 3 条局内记录");
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-3"]')).toBeVisible();
+  // 再点一下收起
+  await groups.nth(1).getByTestId("folded-stream-toggle").click();
+  await expect(groups.nth(1)).toHaveAttribute("data-expanded", "false");
+
+  // 切到 after_turn：历史段仍折成 1 条胶囊，尾段 5 条全部展开
+  await quick.click();
+  await page.getByRole("option", { name: /稍后收纳/ }).click();
+  await expect(quick).toHaveAttribute("data-value", "after_turn");
+  await expect(groups).toHaveCount(1);
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-1"]')).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-5"]')).toBeVisible();
+
+  // 切到 expand：全部展开，没有折叠胶囊
+  await quick.click();
+  await page.getByRole("option", { name: /全部展开/ }).click();
+  await expect(quick).toHaveAttribute("data-value", "expand");
+  await expect(groups).toHaveCount(0);
+  await expect(page.locator('[data-testid="push-item"][data-key="item-1"]')).toBeVisible();
+
+  // 切到 hide：轻流水全部隐藏，主内容（失败卡、回执、对话）照常保留，顶栏醒目标出“已隐藏轻流水”
+  await quick.click();
+  await page.getByRole("option", { name: /已隐藏轻流水/ }).click();
+  await expect(quick).toHaveAttribute("data-value", "hide");
+  await expect(quick).toContainText("已隐藏轻流水");
+  await expect(groups).toHaveCount(0);
+  await expect(page.locator('[data-testid="push-item"][data-key="item-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="push-item"][data-key="tail-5"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid="push-item"][data-key="vi-failed"]')).toBeVisible();
+  await expect(page.locator('[data-testid="push-item"][data-key="cfg-1"]')).toBeVisible();
+  await expect(page.getByTestId("agent-answer").filter({ hasText: "还有两分钟。" })).toBeVisible();
+
+  // 与「设置 → 聊天」双向同步：打开设置看到当前是 hide，改回 live 后回到聊天恢复 live 折叠
+  await openSettingsTab(page, "chat");
+  await expect(page.getByTestId("chat-stream-fold")).toHaveAttribute("data-value", "hide");
+  await page.getByTestId("chat-stream-fold").click();
+  await page.getByRole("option", { name: "实时收纳（默认）" }).click();
+  await expect(page.getByTestId("chat-stream-fold")).toHaveAttribute("data-value", "live");
+  await page.getByTestId("sidebar-conversations").getByText("上次的对话").click();
+  await expect(quick).toHaveAttribute("data-value", "live");
+  await expect(groups).toHaveCount(2);
+});

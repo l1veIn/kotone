@@ -12,6 +12,10 @@ export type AssistantInteractionMode = Exclude<InteractionMode, "solo">;
 /** 呼叫（呼叫键、唤醒词、呼叫按钮、快捷指令）以后怎么听：自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听（`call`）
  *  （ADR 033 2026-11-26 修订、ADR 054）。 */
 export type CallMode = "auto" | "hold" | "one-shot" | "dictation" | "call";
+/** 主聊天页里局内轻流水收纳方式（`output.chatStreamFold`）。 */
+export type ChatStreamFold = "live" | "after_turn" | "expand" | "hide";
+/** 悬浮窗聊天小窗里的卡片显示模式（`output.bubble.cardMode`）。 */
+export type BubbleCardMode = "full" | "summary";
 
 /** 桌面壳 UI 状态（core settings `ui` 段） */
 export interface UiConfig {
@@ -187,7 +191,7 @@ export interface AssistantConfig {
   companion: CompanionConfig;
 }
 
-/** 输出的设置（config.json `output`，ADR 061 第 5 期从 `assistant.*` 挪过来；界面照旧在角色页「交互」）。 */
+/** 输出的设置（config.json `output`，ADR 061 第 5 期从 `assistant.*` 挪过来；悬浮窗与聊天流收纳在「设置 → 聊天」，声音与弹幕在角色页「交互」）。 */
 export interface OutputConfig {
   /** 回答方式：提醒和她的回答没说用语音还是弹幕时用的方式。 */
   defaultDelivery: ("voice" | "danmaku")[];
@@ -195,6 +199,8 @@ export interface OutputConfig {
   danmaku: DanmakuConfig;
   /** 悬浮窗。 */
   bubble: BubbleConfig;
+  /** 主聊天页里局内轻流水收纳方式（新字段，缺省 `live`）。 */
+  chatStreamFold?: ChatStreamFold;
 }
 
 export interface DanmakuConfig {
@@ -303,6 +309,8 @@ export interface BubbleConfig {
   miniWidth?: number;
   /** 聊天小窗最高占游戏所在屏幕工作区高度的百分之几（30–95，缺省 75）。 */
   miniMaxHeightPercent?: number;
+  /** 聊天小窗里的卡片显示模式（新字段，缺省 `full` = 完整内容；`summary` = 仅显示摘要）。 */
+  cardMode?: BubbleCardMode;
 }
 
 /** 悬浮窗拖到的位置：窗口的 `corner` 那个角贴在工作区里的 (x, y)，单位是工作区宽 / 高的万分之一。 */

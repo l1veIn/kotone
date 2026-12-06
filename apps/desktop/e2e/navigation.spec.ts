@@ -63,11 +63,17 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
     await page.getByTestId(`assistant-nav-${tab}`).click();
     for (const text of texts) await expect(page.getByTestId(`settings-${tab}`), `${tab} · ${text}`).toContainText(text);
   }
-  // 选模型不在「交互」里了（在聊天页输入框旁）
+  // 选模型不在「交互」里了（在聊天页输入框旁）；悬浮窗搬去了「设置 → 聊天」
   await page.getByTestId("assistant-nav-reply").click();
   await expect(page.getByTestId("settings-reply-model-moved")).toBeVisible();
+  await expect(page.getByTestId("settings-reply-bubble-moved")).toBeVisible();
+  await expect(page.getByTestId("settings-reply").getByTestId("bubble-settings")).toHaveCount(0);
   await expect(page.getByTestId("settings-reply").getByTestId("assistant-model")).toHaveCount(0);
   await expect(page.getByTestId("settings-reply").getByLabel("她用的 API 连接")).toHaveCount(0);
+  await page.getByTestId("settings-reply-open-chat").click();
+  await expect(page.getByTestId("advanced-nav-chat")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("bubble-settings")).toBeVisible();
+  await sidebar.getByTestId("settings-nav-assistant").click();
   for (const tab of ["identity", "memory", "skills", "call", "reply", "permissions", "usage"] as const) {
     await page.getByTestId(`assistant-nav-${tab}`).click();
     await page.getByRole("main").evaluate((element) => { element.scrollTop = 0; });
@@ -76,7 +82,7 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
 
   // 「设置」只剩一排（不写组名），说明下面一行指向她的页面
   await sidebar.getByTestId("settings-nav-advanced").click();
-  await expect(page.getByTestId("advanced-nav").getByRole("button")).toHaveText(["模型", "API 连接", "声音", "热键", "权限", "调参", "外观", "系统", "浏览器"]);
+  await expect(page.getByTestId("advanced-nav").getByRole("button")).toHaveText(["模型", "API 连接", "声音", "热键", "权限", "调参", "外观", "聊天", "系统", "浏览器"]);
   await expect(page.getByTestId("advanced-group-陪玩")).toHaveCount(0);
   await expect(page.getByTestId("advanced-group-通用")).toHaveCount(0);
   await expect(page.getByTestId("advanced-companion-moved")).toContainText("唤醒、交互和用量在琴音自己的页面里");
@@ -90,7 +96,7 @@ test("chat is home; sidebar groups; companion settings live on her page; one con
     await page.getByTestId(`settings-nav-${nav}`).click();
     widths.push(await page.locator("main .ui-scope").first().evaluate((el) => el.getBoundingClientRect().width));
   }
-  for (const tab of ["system", "models", "connections", "appearance", "call", "reply"]) {
+  for (const tab of ["system", "models", "connections", "appearance", "chat", "call", "reply"]) {
     await openSettingsTab(page, tab);
     // 唤醒、交互在角色页：量那一页的内容列（聊天藏着也挂在页面里）
     const column = tab === "call" || tab === "reply" ? page.getByTestId(`assistant-${tab}-tab`) : page.locator("main .ui-scope").first();
@@ -126,7 +132,6 @@ test("old settings addresses for wake-up, interaction and usage land on her page
     ["设置 → 怎么叫她 → 呼叫键", "call", "settings-call-hotkey"],
     ["琴音 → 唤醒 → 语音唤醒", "call", "settings-call-wake"],
     ["琴音 → 设置 → 快捷指令", "call", "companion-title"],
-    ["设置 → 她怎么回答 → 气泡", "reply", "settings-reply-bubble"],
     ["琴音 → 交互 → 声音与弹幕", "reply", "settings-reply-output"],
     // 角色页的「权限」分页只剩她做事的几个习惯（执行中先接一句……；对局复盘的开关搬去了游戏库自带的自动化，ADR 069 第 3 期），设置说明里写的位置还是它
     ["琴音 → 权限", "permissions", ""],
@@ -136,6 +141,13 @@ test("old settings addresses for wake-up, interaction and usage land on her page
     await page.evaluate(async (w) => (await import("/src/lib/stores/navigation.ts")).openLocation(w), where);
     await expect(page.getByTestId(`assistant-nav-${tab}`), where).toHaveAttribute("aria-current", "page");
     if (anchor) await expect(page.locator(`#${anchor}`), where).toBeInViewport();
+  }
+  // 悬浮窗与聊天流已整合至「设置 → 聊天」：新旧路径都直达那里
+  for (const where of ["设置 → 聊天", "设置 → 聊天 → 悬浮窗", "琴音 → 交互 → 悬浮窗", "设置 → 她怎么回答 → 气泡"]) {
+    await page.getByTestId("settings-nav-game").click();
+    await page.evaluate(async (w) => (await import("/src/lib/stores/navigation.ts")).openLocation(w), where);
+    await expect(page.getByTestId("advanced-nav-chat"), where).toHaveAttribute("aria-current", "page");
+    if (where !== "设置 → 聊天") await expect(page.locator("#bubble-settings"), where).toBeInViewport();
   }
   // 「设置 → 权限」是那一张权限表（ADR 059 第 3 期）
   await page.getByTestId("settings-nav-game").click();

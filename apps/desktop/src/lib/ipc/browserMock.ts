@@ -88,7 +88,7 @@ const mock: MockStore = {
     },
     diagnostics: { recording: true },
     assistant: { hotkey: "Ctrl+Backquote", callHotkeyDefaulted: true, callHotkeyRevision: 1, interactionMode: "push-to-talk", connectionId: "", voiceId: "", speechEngine: "system", kokoroVoiceId: "kokoro:zf_001", speechVolume: 80, speechRate: 0, route: "reminders", companion: { quickMessages: [], autoSend: true }, ttsModelId: "", wake: { enabled: false, phrase: "qinyin-qinyin", sensitivity: "normal", ack: "voice", noSpeechTimeoutMs: 5000 }, followUpSeconds: 8, callIdleSeconds: 30, echoCancellation: true, callMode: "one-shot" },
-    output: { defaultDelivery: ["voice", "danmaku"], danmaku: { speedPxPerSec: 160, fontSize: 32, topOffsetPx: 120, color: "#FFFFFF", emote: "none" }, bubble: { enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false } },
+    output: { defaultDelivery: ["voice", "danmaku"], danmaku: { speedPxPerSec: 160, fontSize: 32, topOffsetPx: 120, color: "#FFFFFF", emote: "none" }, bubble: { enabled: true, corner: "bottom-right", offsetY: 0, alsoDanmaku: false, cardMode: "full" }, chatStreamFold: "live" },
     toolService: { enabled: false },
     ocr: { activeModelId: "" },
     search: { activeModelId: "" },

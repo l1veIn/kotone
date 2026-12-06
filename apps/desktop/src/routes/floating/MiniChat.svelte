@@ -13,7 +13,8 @@
   import { setContext, tick } from "svelte";
   import { SquareArrowOutUpRight, X } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
-  import { FLOATING_PLUGIN_APP } from "$lib/pluginUi";
+  import { FLOATING_PLUGIN_ACTIVE, FLOATING_PLUGIN_APP } from "$lib/pluginUi";
+  import { settingsStore } from "$lib/stores/ui";
   import ChatTurn from "../../lib/agentChat/ChatTurn.svelte";
   import type { AgentChat } from "../../lib/agentChat/chatController.svelte";
   import { captureScrollAnchor, crossedHistoryThreshold, restoreScrollAnchor } from "../../lib/agentChat/scrollAnchor";
@@ -56,6 +57,7 @@
     onComposerActive?: (active: boolean) => void;
   } = $props();
   setContext(FLOATING_PLUGIN_APP, true);
+  setContext(FLOATING_PLUGIN_ACTIVE, () => active);
 
   /** 列表最矮多高（卡片还没画出来时）。 */
   const MIN_LIST = 72;
@@ -146,9 +148,10 @@
     previousTop = element.scrollTop;
   }
 
-  // 新的一轮、原地更新、她的状态、弹出了新的那条：再量一次
+  // 新的一轮、原地更新、她的状态、弹出了新的那条、小窗卡片显示模式切换：再量一次
   $effect(() => {
     void visible; void anchor; void target; void status; void maxList; void composerHeight;
+    void $settingsStore?.output?.bubble?.cardMode;
     if (pop !== seenPop) { seenPop = pop; follow = true; }
     void relayout();
   });

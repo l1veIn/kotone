@@ -16,6 +16,8 @@
   "companion_page_tabs_label": "{name}分类",
   "companion_page_model_moved": "她用的模型在聊天页输入框旁边选。",
   "companion_page_model_open": "去选 →",
+  "companion_page_bubble_moved": "悬浮窗与聊天流显示设置已移至「设置 → 聊天」。",
+  "companion_page_bubble_open": "去「设置 → 聊天」→",
   "companion_agent_mode_default_name": "先问我",
   "companion_agent_mode_default_desc": "看状态、读聊天等直接做；有风险的（按键、发言、改设置、下载、打开游戏……）先问你",
   "companion_agent_mode_allow_all_name": "完全权限",
@@ -487,5 +489,11 @@
   "companion_floating_mini_size_saved": "小窗大小已保存",
   "companion_floating_mini_size_reset_done": "小窗改回默认大小了",
   "companion_agent_permissions_moved": "哪些事直接做、哪些先问你，在「设置 → 权限」里改。",
-  "companion_agent_permissions_open": "去「设置 → 权限」"
+  "companion_agent_permissions_open": "去「设置 → 权限」",
+  "companion_floating_card_mode_label": "小窗卡片显示",
+  "companion_floating_card_mode_desc": "完整内容会在小窗里直接显示卡片紧凑视图；仅显示摘要时只显示一句摘要，点开去 Kotone 查看，更省内存。",
+  "companion_floating_card_mode_aria": "小窗卡片显示模式",
+  "companion_floating_card_mode_full": "完整内容（默认）",
+  "companion_floating_card_mode_summary": "仅显示摘要",
+  "companion_floating_card_mode_saved": "小窗卡片显示方式已保存"
 }

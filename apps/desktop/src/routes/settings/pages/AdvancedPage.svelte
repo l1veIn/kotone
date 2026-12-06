@@ -10,6 +10,7 @@
   import SettingsPage from "$lib/components/settings/SettingsPage.svelte";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
   import AppearanceSettingsPanel from "$lib/appearance/AppearanceSettingsPanel.svelte";
+  import ChatSection from "./advanced/ChatSection.svelte";
   import ConnectionsSection from "./advanced/ConnectionsSection.svelte";
   import ModelsSection from "./advanced/ModelsSection.svelte";
   import SoundSection from "./advanced/SoundSection.svelte";
@@ -113,6 +114,8 @@
       <SettingsSection title={m.system_section_appearance()} description={m.system_advanced_appearance_description()} id="appearance-title">
         <AppearanceSettingsPanel />
       </SettingsSection>
+    {:else if section === "chat"}
+      <ChatSection />
     {/if}
   </div>
 </SettingsPage>

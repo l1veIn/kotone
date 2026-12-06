@@ -16,6 +16,7 @@ interface Bridge {
   her(snapshot: Record<string, unknown>): Promise<void>;
   push(event: unknown): Promise<void>;
   agent(event: unknown): Promise<void>;
+  setCardMode(mode: "full" | "summary"): Promise<void>;
   /** 对话里那张开局战绩，`opening(name)` 是同一个 key、我那一行改了名字的版本。 */
   opening(name?: string): unknown;
   line(key: string, cells: { text: string; tone?: string }[]): unknown;
@@ -47,18 +48,19 @@ async function blank(page: Page) {
  * 打开悬浮窗的页面（窗口大小照后端第一次摆的大小，后面页面按内容报大小）。`history`：示例对话前面再加这么多轮更早的
  * （玩家一句、她一句），其中 `cards` 轮换成开局战绩那样的卡片推送（长对话、分页、量耗时用）。
  */
-async function open(page: Page, size = { width: 460, height: 640 }, history = { turns: 0, cards: 0 }) {
+async function open(page: Page, size = { width: 460, height: 640 }, history = { turns: 0, cards: 0 }, cardMode: "full" | "summary" = "full") {
   await page.setViewportSize(size);
   await page.route("**/__floating-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
   await page.goto("/__floating-test#/floating");
-  await page.evaluate(async ({ T, OPENING, history }) => {
+  await page.evaluate(async ({ T, OPENING, history, cardMode }) => {
     const { mockIPC, mockWindows } = await import("/node_modules/@tauri-apps/api/mocks.js");
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
     const { sampleMatch } = await import("/@id/$plugins/lol/e2e/lolMock.ts");
+    await browser.updateSettings({ output: { bubble: { cardMode } } });
     // i18n-ignore-start：示例对话
     const opening = (name?: string) => {
       const data = sampleMatch();
@@ -111,6 +113,10 @@ async function open(page: Page, size = { width: 460, height: 640 }, history = { 
       },
       async push(event: unknown) { await emit("kotone://push", event); },
       async agent(event: unknown) { await emit("kotone://agent-event", { conversationId: "c1", event }); },
+      async setCardMode(mode: "full" | "summary") {
+        const next = await browser.updateSettings({ output: { bubble: { cardMode: mode } } });
+        await emit("kotone://settings-changed", structuredClone(next));
+      },
     };
     Object.assign(window, { floatingTest: bridge });
     mockWindows("floating");
@@ -138,7 +144,7 @@ async function open(page: Page, size = { width: 460, height: 640 }, history = { 
       return typeof fn === "function" ? (fn as () => unknown)() : null;
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
-  }, { T, OPENING, history });
+  }, { T, OPENING, history, cardMode });
   await expect(page.getByTestId("floating")).toBeAttached();
 }
 
@@ -376,16 +382,15 @@ test("bubble: one push line; the ring runs, hovering stops it and tells the back
   await expect(page.getByTestId("floating-line")).toHaveCount(0);
 });
 
-// 8e 审查：悬浮窗里的卡片一律只有名字和一句摘要、不放页面（ADR 066；清单的 `[[cards]] floating` 删了，开局战绩也不例外），
-// 第 11b 期（玩家 2026-12-05 定）：带页面的卡片带了 `tone`（记录里的 `tone`），悬浮窗的小窗里那一句摘要按语义色上色（断言 class
-// 和 data-tone，不比像素）；没带的照旧是普通的字色。
-test("mini chat: a toned card's summary is colored; an untoned one is not", async ({ page }) => {
-  await open(page);
+// 在 summary 模式下：带 `tone` 的卡片摘要按语义色上色；在默认 full 模式下卡片左边一道同样按语义色上色。
+test("mini chat: a toned card's summary is colored in summary mode; an untoned one is not", async ({ page }) => {
+  await open(page, undefined, undefined, "summary");
   await page.evaluate(() => window.floatingTest.view({
     revision: 10, maxHeight: 360, ring: { totalMs: 10_000, leftMs: 10_000, running: true, atMs: Date.now() },
     mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
   }));
-  const summary = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"]').getByTestId("plugin-card-summary");
+  const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"] [data-testid="plugin-card"]');
+  const summary = card.getByTestId("plugin-card-summary");
   await expect(summary).toHaveText("对面：寒冰 5 连败。还在查 1 人");
   await expect(summary).toHaveAttribute("data-tone", "");
   await expect(summary).not.toHaveClass(/text-(success|warning|info)/);
@@ -398,10 +403,11 @@ test("mini chat: a toned card's summary is colored; an untoned one is not", asyn
   await expect(summary).toHaveText("我方：改过的名字 3 连胜");
   await expect(summary).toHaveAttribute("data-tone", "good");
   await expect(summary).toHaveClass(/text-success/);
+  await expect(card).toHaveClass(/border-l-success/);
 });
 
-// 以前这里量“卡片里的 App 不在 iframe 里滚、外面那一块不超过列表”，现在改成量摘要、没有 iframe，点开照旧去完整的「这局」
-test("mini chat: a popped card shows recent turns, is only its summary (no page), keeps its place on update, and opens the full match", async ({ page }) => {
+// 默认 full 模式：小窗展开时直接渲染完整紧凑卡片（iframe），原地更新推送到 App 不重载，切到 summary 模式或小窗收起时卸载 iframe；点卡头打开完整「这局」。
+test("mini chat: a popped card shows recent turns, renders full card by default, updates in place, switches to summary, unmounts on hide, and opens the full match", async ({ page }) => {
   await open(page);
   await page.evaluate(() => window.floatingTest.view({
     revision: 10, maxHeight: 360, ring: { totalMs: 10_000, leftMs: 10_000, running: true, atMs: Date.now() },
@@ -410,6 +416,7 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   const mini = page.getByTestId("floating-mini");
   await expect(mini).toBeVisible();
   await expect(page.getByTestId("floating")).toHaveAttribute("data-mode", "mini");
+  await expect(page.getByTestId("floating")).toHaveAttribute("data-unfolded", "true");
   await expect(page.getByTestId("floating-avatar")).toBeVisible();
   const turns = page.getByTestId("floating-turn");
   await expect(turns).toHaveCount(4);
@@ -423,11 +430,12 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   // 以前对话里记着的旧地址：第 4 步 8d-2b 起英雄联盟走插件桥，照插件的 OLD_PAGES 改成现在的
   const matchCard = card.locator('[data-testid="plugin-card"][data-uri="ui://lol/match"]');
   await expect(matchCard).toBeVisible();
-  // 悬浮窗里只有卡片名和一句摘要，不起页面（ADR 066，8e 审查）
+  // 默认 full 模式：小窗展开时渲染插件卡片的紧凑视图（MCP App iframe）
   await expect(matchCard.getByTestId("plugin-card-open")).toContainText("开局战绩");
-  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveText("对面：寒冰 5 连败。还在查 1 人");
-  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
-  expect(page.frames().some((f) => /\/app\/lol\//.test(f.url()))).toBe(false);
+  await expect(matchCard.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect.poll(() => page.frames().some((f) => /\/app\/lol\/match$/.test(f.url())), { timeout: 15_000 }).toBe(true);
+  const app = page.frames().find((f) => /\/app\/lol\/match$/.test(f.url()))!;
+  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveCount(0);
   // 紧凑样子：没有每一轮上面的小头像和名字、没有页脚
   await expect(mini.getByTestId("kotone-avatar")).toHaveCount(0);
   await expect(mini.getByTestId("agent-turn-footer")).toHaveCount(0);
@@ -438,10 +446,6 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   const list = page.getByTestId("floating-list");
   await expect.poll(async () => (await list.boundingBox())?.height ?? 0).toBeGreaterThan(72);
   expect((await list.boundingBox())!.height).toBeLessThanOrEqual(360 - 34 + 1);
-  await expect.poll(async () => {
-    const [l, c] = await Promise.all([list.boundingBox(), card.boundingBox()]);
-    return l && c ? Math.round(c.y - l.y) : null;
-  }).toBeLessThanOrEqual(6);
   // 往回翻：滚轮（往前 / 往后翻的按钮去掉了：滚轮在不可聚焦的小窗里收得到，rc.10 真机、rc.14 试玩）
   await list.hover();
   await page.mouse.wheel(0, -2_000);
@@ -450,16 +454,24 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   await expect(page.getByTestId("floating-older")).toHaveCount(0);
   await expect(page.getByTestId("floating-newer")).toHaveCount(0);
 
-  // 同一个 key 再推一次：原地换掉，位置不动、不多一张
+  // 同一个 key 再推一次：原地更新，iframe 收到新数据不重载，位置不动、不多一张
+  await app.evaluate(() => { (window as unknown as { __mark: number }).__mark = 77; });
   await page.evaluate(async (OPENING) => {
     const t = window.floatingTest;
     await t.push({ kind: "updated", conversationId: "c1", plugin: "lol", trigger: "opening", key: OPENING, held: false, alert: false, message: t.opening("改过的名字") }); // i18n-ignore
   }, OPENING);
-  // 换的是摘要（以前量的是小窗里 App 的样子：8e 审查起悬浮窗里没有页面）
-  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveText("我方：改过的名字 3 连胜");
-  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+  await expect(app.locator("body")).toContainText("改过的名字", { timeout: 10_000 });
+  expect(await app.evaluate(() => (window as unknown as { __mark?: number }).__mark)).toBe(77);
   await expect(turns).toHaveCount(4);
   expect(await turns.evaluateAll((els) => els.map((e) => e.getAttribute("data-push")))).toEqual(["", "lol:augment:1", "lol:augment:2", `lol:${OPENING}`]);
+  // 切到 summary 模式：卸载 iframe，改为仅显示摘要
+  await page.evaluate(() => window.floatingTest.setCardMode("summary"));
+  await expect(matchCard.getByTestId("mcp-app-frame")).toHaveCount(0);
+  await expect(matchCard.getByTestId("plugin-card-summary")).toHaveText("我方：改过的名字 3 连胜");
+  // 切回 full 模式后滚回卡片位置，重新挂载并加载紧凑视图
+  await page.evaluate(() => window.floatingTest.setCardMode("full"));
+  await card.scrollIntoViewIfNeeded();
+  await expect(matchCard.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   // 新的一条推送：放在最后面
   await page.evaluate(async () => {
     const t = window.floatingTest;
@@ -471,8 +483,7 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   await card.scrollIntoViewIfNeeded();
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-card"), omitBackground: true });
 
-  // 开局战绩的卡头和小窗展开按钮都直接打开完整的「这局」：第 4 步 8e 起前端只交推送里记着的卡片地址（这里是旧对话的旧地址），
-  // 打开哪一页由后端照清单 `[[cards]] page` 定（`builtin::card_page_of`：旧地址、新的卡片地址都落到 ui://lol/match）
+  // 开局战绩的卡头和小窗展开按钮都直接打开完整的「这局」
   await card.getByTestId("plugin-card-open").click();
   const openMatch = { conversationId: "c1", key: OPENING, card: "ui://kotone/lol/match" };
   await expect.poll(() => calls(page, "auto_card_open")).toEqual([openMatch]);
@@ -496,6 +507,10 @@ test("mini chat: a popped card shows recent turns, is only its summary (no page)
   const strip = rel(avatarBox!, 0.5, 0);
   expect(hitAt(layout.boxes, strip[0], strip[1] - 40)).toBe(-1);
   expect(hitAt(layout.boxes, strip[0], 4)).toBe(-1);
+  // 隐藏小窗：卸载卡片 iframe，避免后台常驻内存
+  await page.evaluate(() => window.floatingTest.view({ revision: 11, shown: false, ring: null }));
+  await expect(page.getByTestId("floating-mini")).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
 });
 
 test("the bubble folds into the avatar before the mini unfolds; the composer sends to that chat and takes focus only on request", async ({ page }) => {
@@ -761,40 +776,43 @@ test("bubble: her line and the newest three push lines share one bubble (no mini
   await expect(floating).toHaveAttribute("data-mode", "mini");
 });
 
-// 8e 审查：以前这里量开局战绩的页面在小窗里放得下就整个放、放不下底部渐隐加“在 Kotone 里看完整的”——那是悬浮窗里放页面的例外
-// （清单 `[[cards]] floating`），照 ADR 066 删了：小窗高低都只有摘要，没有页面、没有“看完整的”，点卡头打开完整的「这局」
-test("mini chat: a card is only its summary however much room there is, and its header opens the full match", async ({ page }) => {
+// full 模式：小窗内直接渲染卡片紧凑视图，高度随内容自适应并封顶在 maxHeight；切到 summary 模式则只显示摘要、不放 iframe，点卡头打开完整「这局」。
+test("mini chat: full mode adapts height within maxHeight and summary mode shows only summary; header opens the full match", async ({ page }) => {
   await open(page, { width: 460, height: 820 });
+  const mini = page.getByTestId("floating-mini");
   const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"]');
   for (const [revision, maxHeight] of [[10, 360], [11, 750]]) {
     await page.evaluate(({ revision, maxHeight }) => window.floatingTest.view({
       revision, maxHeight, ring: { totalMs: 5_000, leftMs: 5_000, running: true, atMs: Date.now() },
       mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" },
     }), { revision, maxHeight });
-    await expect(card.getByTestId("plugin-card-summary")).toHaveText("对面：寒冰 5 连败。还在查 1 人");
-    await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
-    await expect(card.getByTestId("mcp-app-more")).toHaveCount(0);
-    await expect(card).toBeInViewport({ ratio: 0.99 });
+    await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+    await expect.poll(async () => (await mini.boundingBox())?.height ?? 0).toBeLessThanOrEqual(maxHeight + 1);
   }
-  expect(page.frames().some((f) => /\/app\/lol\//.test(f.url()))).toBe(false);
+  expect(page.frames().some((f) => /\/app\/lol\//.test(f.url()))).toBe(true);
+  // 切到 summary 模式：只显示摘要，无 iframe
+  await page.evaluate(() => window.floatingTest.setCardMode("summary"));
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText("对面：寒冰 5 连败。还在查 1 人");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
+  await expect(card.getByTestId("mcp-app-more")).toHaveCount(0);
+  await expect(card).toBeInViewport({ ratio: 0.99 });
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-card-clipped"), omitBackground: true });
   // 点卡头：打开 Kotone 看完整的「这局」（打开哪一页由后端照清单 `[[cards]] page` 定）
   await card.getByTestId("plugin-card-open").click();
   await expect.poll(() => calls(page, "auto_card_open")).toEqual([{ conversationId: "c1", key: OPENING, card: "ui://kotone/lol/match" }]);
 });
 
-test("mini chat: its width and max height come from the backend (the settings, clamped to the screen); the card is never taller than the list", async ({ page }) => {
+test("mini chat: its width and max height come from the backend (the settings, clamped to the screen) in both full and summary card modes", async ({ page }) => {
   await open(page, { width: 700, height: 820 });
   const mini = page.getByTestId("floating-mini");
   const list = page.getByTestId("floating-list");
-  // 8e 审查：卡片在悬浮窗里只有摘要（ADR 066），量的是卡片那一块（以前是小窗里的页面）
   const card = page.locator('[data-testid="floating-turn"][data-push="lol:opening:9100000"] [data-testid="plugin-card"]');
-  // 旧后端不给宽度：360
+  // 旧后端不给宽度：360；默认 full 模式下小窗高度仍受 maxHeight 限制
   await page.evaluate(() => window.floatingTest.view({ revision: 1, maxHeight: 420,
     mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" } }));
-  await expect(card.getByTestId("plugin-card-summary")).toBeVisible();
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   await expect.poll(async () => (await mini.boundingBox())?.width).toBe(360);
-  await expect.poll(async () => (await mini.boundingBox())?.height ?? 0).toBeLessThanOrEqual(420);
+  await expect.poll(async () => (await mini.boundingBox())?.height ?? 0).toBeLessThanOrEqual(420 + 1);
   // 设置里改成更宽、更高：后端发新的样子，小窗跟着变，报上去的大小也跟着变
   await page.evaluate(() => window.floatingTest.view({ revision: 2, maxHeight: 600, miniWidth: 480,
     mini: { conversationId: "c1", focus: "lol:opening:9100000", key: "opening:9100000" } }));
@@ -805,11 +823,15 @@ test("mini chat: its width and max height come from the backend (the settings, c
   expect(layout.height).toBeLessThanOrEqual(600 + 16);
   const box = await mini.boundingBox();
   expect(layout.boxes.some(([, , w]) => w === Math.round(box!.width) + 16)).toBe(true);
-  // 卡片任何时候都不比列表高（同一轮里量：不等下一帧）
-  const [boxHeight, listHeight] = await Promise.all([
-    card.evaluate((el) => el.getBoundingClientRect().height), list.evaluate((el) => el.clientHeight)]);
-  expect(boxHeight).toBeLessThanOrEqual(listHeight);
-  expect((await mini.boundingBox())!.height).toBeLessThanOrEqual(600);
+  expect((await mini.boundingBox())!.height).toBeLessThanOrEqual(600 + 1);
+  // 切到 summary 模式：卡片紧凑不高于列表
+  await page.evaluate(() => window.floatingTest.setCardMode("summary"));
+  await expect(card.getByTestId("plugin-card-summary")).toBeVisible();
+  await expect.poll(async () => {
+    const [boxHeight, listHeight] = await Promise.all([
+      card.evaluate((el) => el.getBoundingClientRect().height), list.evaluate((el) => el.clientHeight)]);
+    return boxHeight <= listHeight;
+  }).toBe(true);
   await screenshot(page.getByTestId("floating"), { path: shot("floating-mini-wide"), omitBackground: true });
 });
 
@@ -897,7 +919,7 @@ test("long conversation (500 turns, 50 cards): timings for the mini chat appeari
   for (const ms of timings.pushes) expect(ms).toBeLessThan(1_000);
 });
 
-test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how long the bubble and the mini chat stay, the mini chat size, where it sits, reset after a drag, danmaku", async ({ page }) => {
+test("settings 设置 → 聊天: chat stream fold + floating window (cardMode, stay, size, corner, reset, danmaku)", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.route("**/__floating-settings-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
@@ -939,9 +961,22 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
     }, { shouldMockEvents: true });
     await import("/src/main.ts");
   });
-  type Stored = { output: { bubble: Record<string, unknown> }; agent: { autoCards: Record<string, unknown> } };
+  type Stored = { output: { chatStreamFold?: string; bubble: Record<string, unknown> }; agent: { autoCards: Record<string, unknown> } };
   const stored = () => page.evaluate(() => structuredClone((window as unknown as { floatingSettings: { settings: unknown } }).floatingSettings.settings) as Stored);
-  await openSettingsTab(page, "reply");
+  await openSettingsTab(page, "chat");
+  // 主聊天流：局内轻流水收纳四选一（默认 live）
+  await expect(page.getByTestId("chat-stream-fold")).toHaveAttribute("data-value", "live");
+  await expect(page.getByTestId("chat-stream-fold")).toHaveText("实时收纳（默认）");
+  await expect(page.getByTestId("chat-stream-fold-hint")).toContainText("最新 2 条");
+  await page.getByTestId("chat-stream-fold").click();
+  await expect(page.getByRole("option")).toHaveText(["实时收纳（默认）", "稍后收纳", "全部展开", "隐藏轻流水"]);
+  await page.getByRole("option", { name: "稍后收纳" }).click();
+  await expect.poll(async () => (await stored()).output.chatStreamFold).toBe("after_turn");
+  await expect(page.getByTestId("chat-stream-fold-hint")).toContainText("保持展开");
+  await page.getByTestId("chat-stream-fold").click();
+  await page.getByRole("option", { name: "实时收纳（默认）" }).click();
+  await expect.poll(async () => (await stored()).output.chatStreamFold).toBe("live");
+
   const section = page.locator("#bubble-settings");
   await expect(section).toContainText("悬浮窗");
   // 说明照新的样子：头像旁边是气泡或聊天小窗
@@ -951,23 +986,34 @@ test("settings 交互 → 悬浮窗: show, pop up the mini chat for pushes, how 
   await expect(page.getByTestId("push-settings")).toHaveCount(0);
   await expect(page.getByTestId("bubble-enabled")).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("push-popup")).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("bubble-card-mode")).toHaveAttribute("data-value", "full");
+  await expect(page.getByTestId("bubble-card-mode")).toHaveText("完整内容（默认）");
+  await page.getByTestId("bubble-card-mode").click();
+  await expect(page.getByRole("option")).toHaveText(["完整内容（默认）", "仅显示摘要"]);
+  await page.getByRole("option", { name: "仅显示摘要" }).click();
+  await expect.poll(async () => (await stored()).output.bubble.cardMode).toBe("summary");
+  await page.getByTestId("bubble-card-mode").click();
+  await page.getByRole("option", { name: "完整内容（默认）" }).click();
+  await expect.poll(async () => (await stored()).output.bubble.cardMode).toBe("full");
   await expect(page.getByTestId("bubble-danmaku")).toHaveAttribute("aria-checked", "false");
   // 没拖过：位置还原是灰的
   await expect(page.getByTestId("bubble-reset")).toBeDisabled();
   await page.getByLabel("悬浮窗放在哪个角").click();
   await page.getByRole("option", { name: "左下角" }).click();
   await expect.poll(async () => (await stored()).output.bubble.corner).toBe("bottom-left");
-  expect((await stored()).output.bubble).toMatchObject({ enabled: true, corner: "bottom-left", offsetY: 0, alsoDanmaku: false });
+  expect((await stored()).output.bubble).toMatchObject({ enabled: true, corner: "bottom-left", offsetY: 0, alsoDanmaku: false, cardMode: "full" });
   // 来卡片时弹出小窗：只写 agent.autoCards.popup（旧的总开关 `enabled` 第 9b 期删了，不再写）
   await page.getByTestId("push-popup").click();
   await expect.poll(async () => (await stored()).agent.autoCards).toEqual({ popup: false });
-  // 关掉悬浮窗：来卡片时弹出小窗灰掉
+  // 关掉悬浮窗：来卡片时弹出小窗、小窗卡片显示与停留时间灰掉
   await page.getByTestId("bubble-enabled").click();
   await expect(page.getByTestId("push-popup")).toBeDisabled();
+  await expect(page.getByTestId("bubble-card-mode")).toBeDisabled();
   await expect(page.getByTestId("bubble-stay")).toBeDisabled();
   await expect(page.getByTestId("mini-stay")).toBeDisabled();
   await page.getByTestId("bubble-enabled").click();
   await expect(page.getByTestId("push-popup")).toBeEnabled();
+  await expect(page.getByTestId("bubble-card-mode")).toBeEnabled();
 
   // 停留时间（rc.14 试玩：默认小窗 5 秒、气泡 3 秒）：和两个开关放在一起；旧设置没有这两项时显示默认
   await expect(page.getByTestId("bubble-stay")).toHaveAttribute("data-value", "3");

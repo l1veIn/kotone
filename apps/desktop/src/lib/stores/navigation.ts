@@ -43,7 +43,7 @@ export const sidebarPagesOpen = writable(false);
 /** 「设置」的分页（页面 ID 不变）。 */
 export const ADVANCED_TABS: Record<string, string> = {
   // i18n-ignore-start：设置位置的词：要和后端 config/foundation.rs（设置说明表）写的位置一字不差（玩家点“去看看”时据此跳转），不是界面文字
-  "模型": "models", "API 连接": "connections", "声音": "sound", "调参": "tuning", "外观": "appearance", "系统": "system",
+  "模型": "models", "API 连接": "connections", "声音": "sound", "调参": "tuning", "外观": "appearance", "聊天": "chat", "系统": "system",
   "浏览器": "browser", "热键": "hotkeys",
   // 「设置 → 权限」（ADR 059 第 3 期：权限只有一张表）
   "权限": "permissions",
@@ -54,6 +54,7 @@ export const ADVANCED_TABS: Record<string, string> = {
 /** 分页里的分组锚点（第三段）。 */
 const ADVANCED_ANCHORS: Record<string, Record<string, string>> = {
   models: { "语音识别": "models-asr", "文字识别": "models-ocr", "语音合成": "models-tts", "联网搜索": "models-search" },
+  chat: { "聊天流": "chat-stream-settings", "悬浮窗": "bubble-settings", "气泡": "bubble-settings" },
   system: { "停下": "system-stop" },
 };
 
@@ -70,10 +71,13 @@ const COMPANION_ANCHORS: Record<string, Record<string, string>> = {
 };
 /** 原来「设置 → 她怎么回答」里“她用的模型”那一组的锚点（旧的跳转请求里还有）。 */
 const OLD_MODEL_ANCHOR = "settings-reply-ai";
+/** 原来「琴音 → 交互」里悬浮窗那一组的锚点：现已搬至「设置 → 聊天」。 */
+const OLD_BUBBLE_ANCHOR = "settings-reply-bubble";
 
-/** 角色页的分页 + 分组；她用的模型落到聊天页，打开输入框旁的模型菜单。 */
+/** 角色页的分页 + 分组；她用的模型落到聊天页，悬浮窗落到「设置 → 聊天」。 */
 export function companionTarget(section: CompanionSection, anchor?: string): PageTarget {
   if (anchor === CHAT_MODEL_ANCHOR || anchor === OLD_MODEL_ANCHOR) return { page: "assistant", section: "chat", anchor: CHAT_MODEL_ANCHOR };
+  if (anchor === OLD_BUBBLE_ANCHOR) return { page: "advanced", tab: "chat", anchor: "bubble-settings" };
   return { page: "assistant", section, ...(anchor ? { anchor } : {}) };
 }
 

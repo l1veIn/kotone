@@ -46,6 +46,8 @@ export const FROM_PAGE = "_fromPage";
 
 /** 悬浮小窗给下方插件卡片的宿主标记。 */
 export const FLOATING_PLUGIN_APP = Symbol("kotone.floatingPluginApp");
+/** 悬浮小窗当前是否处于展开/可见状态的响应式 getter（小窗隐藏或收起时卸载 iframe 省内存）。 */
+export const FLOATING_PLUGIN_ACTIVE = Symbol("kotone.floatingPluginActive");
 
 /** 一个页面拿到的东西：地址、参数、数据（structuredContent；null = 页面自己去读）、桥。 */
 export interface PluginViewProps {
