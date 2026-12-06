@@ -6,15 +6,13 @@ import { screenshot } from "./screenshot.cjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-// ADR 067 第 3 期：插件带的自动化能做什么（两档、叫她每天的上限）。拿插件桥的例子 `hello` 作为第三方插件：页面加载前放
-// `window.__kotonePluginGrantsSeed`——后端 `plugin_automation_grants` 给的样子，就是 Rust 测试 hellos_grants_match_the_ui_sample
-// 比对的那份样本（automation-grants.json，装上还没点“好”），不手抄。真的规矩（第二档被拒、第 21 次 LIMIT_REACHED、卡片进聊天）
-// 在 Rust 测试里（apps/desktop/src-tauri/src/automation/grants/tests.rs）。
-// - 第三方插件信任连上、它带的自动化出现了就弹说明（不等玩家点开插件页）：带几条、第一档“装上就允许”、第二档每一样“默认关
-//   [打开]”、叫她写明会花钱和每天最多几次、接管入口方法单独一行默认关；内置插件第一次打开插件页时弹；
+// ADR 067 第 3 期：插件自带自动化的权限配置面板（两档、调用伙伴每日上限、外部网络访问、可折叠卡片）。
+// 拿插件桥的例子 `hello` 作为第三方插件：页面加载前放 `window.__kotonePluginGrantsSeed`——后端
+// `plugin_automation_grants` 给的样子（automation-grants.json，装上还没确认），不手抄。
+// - 第三方插件信任连上、它带的自动化出现了就弹说明（不等玩家点开插件页）；
 // - 说明弹完才轮到“风险和许可”，两个不叠在一起；
-// - 说明里的条目和「设置 → 权限」里那个插件那一行一样（同一份数据、同一个组件）；
-// - 在说明里打开一样、点“好”，插件页「设置」和「设置 → 权限」跟着变；插件页能调上限、写着今天叫了几次。
+// - 未确认状态默认展开并突出确认按钮；已确认状态默认折叠为紧凑摘要卡片头，点击后平滑展开完整配置区；
+// - 弹窗、插件页「设置」和「设置 → 权限」共用同一份数据与组件。
 
 const GRANTS = JSON.parse(readFileSync(join(repo, "crates", "kotone-plugin", "examples", "hello", "automation-grants.json"), "utf8"));
 const INSTANCE = JSON.parse(readFileSync(join(repo, "crates", "kotone-plugin", "examples", "hello", "automation-instance.json"), "utf8"));
@@ -48,7 +46,7 @@ async function openPlugin(page: Page) {
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-plugin-id", "hello");
 }
 
-/** 一块“能做什么”里的条目：第一档那一行的字，第二档每一样（名字、开没开、默认）。 */
+/** 一块权限面板里的条目：第一档那一行的字，第二档每一样（名字、开没开、默认）。 */
 async function items(grants: Locator) {
   const second = grants.getByTestId("plugin-grants-second");
   const rows: string[] = [];
@@ -59,53 +57,61 @@ async function items(grants: Locator) {
   return { first: (await grants.getByTestId("plugin-grants-first").innerText()).replace(/\s+/g, " ").trim(), second: rows };
 }
 
-test("a third-party plugin's note pops without opening the plugin page, and the permissions page shows the same row", async ({ page }, testInfo) => {
+test("a third-party plugin's note pops without opening the plugin page, and the permissions page shows the same row expanded when unapproved", async ({ page }, testInfo) => {
   await seed(page, [GRANTS]);
   await page.goto("/#/settings?onboarding=never");
   const dialog = page.getByTestId("plugin-grants-dialog");
   await expect(dialog).toBeVisible();
   await expect(page.getByTestId("plugin-page")).toHaveCount(0);
-  await expect(dialog).toContainText("「你好」带的自动化能做什么");
+  await expect(dialog).toContainText("「你好」自带自动化权限");
   const grants = dialog.getByTestId("plugin-grants");
-  await expect(grants.getByTestId("plugin-grants-count")).toHaveText("这个插件带 4 条自动化，会用到：");
-  await expect(grants.getByTestId("plugin-grants-first")).toContainText("说一句 · 弹卡片");
-  await expect(grants.getByTestId("plugin-grants-first")).toContainText("装上就允许");
+  await expect(grants.getByTestId("plugin-grants-count")).toHaveText("包含 4 条自带自动化，涉及以下权限：");
+  await expect(grants.getByTestId("plugin-grants-first")).toContainText("基础输出");
+  await expect(grants.getByTestId("plugin-grants-first")).toContainText("说一句 · 卡片");
+  await expect(grants.getByTestId("plugin-grants-first")).toContainText("安装后默认允许");
   const chat = grants.locator('[data-testid="plugin-grants-second"][data-output="game_chat.send"]');
   const ask = grants.locator('[data-testid="plugin-grants-second"][data-output="ask"]');
   await expect(chat).toContainText("发到游戏聊天");
   await expect(chat).toContainText("默认关");
   await expect(chat).toHaveAttribute("data-on", "false");
-  await expect(ask).toContainText("会花钱，每天最多 20 次");
+  await expect(ask).toContainText("调用 琴音（每日上限 20 次）");
   await expect(ask).toHaveAttribute("data-on", "false");
-  // 接管入口方法：单独一行、默认关，写明打开后这个游戏里谁发聊天都经过它
+  // 模型额度提示收进 HelpTip ⓘ
+  const askHelp = ask.getByTestId("plugin-grants-second-ask-help");
+  await askHelp.hover();
+  await expect(page.getByTestId("plugin-grants-second-ask-help-content")).toContainText("消耗模型额度");
+  await page.keyboard.press("Escape");
+  // 接管入口方法：单独一行、默认关，写明开启后的影响范围
   const methods = grants.getByTestId("plugin-grants-methods");
   await expect(methods).toHaveAttribute("data-on", "false");
-  await expect(methods).toContainText("接管hello-game里怎么发游戏聊天");
-  await expect(methods.getByTestId("plugin-grants-methods-note")).toContainText("这个游戏里所有人");
-  // 没带技能、没声明会连的网站：这两行不显示
+  await expect(methods).toContainText("接管 hello-game 的游戏聊天与语音");
+  await expect(methods.getByTestId("plugin-grants-methods-note")).toContainText("发送、读取聊天或游戏语音都将经由此插件");
+  // 没带技能、没声明外部网络访问：这两块不显示
   await expect(grants.getByTestId("plugin-grants-skills")).toHaveCount(0);
   await expect(grants.getByTestId("plugin-grants-network")).toHaveCount(0);
   const before = await items(grants);
   await screenshot(page, { path: testInfo.outputPath("plugin-grants-dialog.png"), animations: "disabled" });
 
-  // 「设置 → 权限」那一行：同样的条目
+  // 「设置 → 权限」那一行：未确认默认展开，展示同样的条目并突出确认按钮
   await page.getByTestId("plugin-grants-later").click();
   await expect(dialog).toHaveCount(0);
   await openPermissions(page);
   const row = page.locator('[data-testid="permissions-plugin"][data-plugin-id="hello"]');
   await expect(row).toBeVisible();
   await expect(row).toContainText("第三方");
+  await expect(row.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "true");
+  await expect(row.getByTestId("plugin-grants-body")).toBeVisible();
   expect(await items(row.getByTestId("plugin-grants"))).toEqual(before);
   await expect(row.getByTestId("plugin-grants-methods")).toHaveAttribute("data-on", "false");
   await expect(row.getByTestId("permissions-plugin-accept")).toBeVisible();
-  // “以后再说”：这次运行里打开插件页也不再弹
+  // “暂不确认”：这次运行里打开插件页也不再弹
   await page.getByTestId("settings-nav-plugins").click();
   await page.getByTestId("plugins-card-hello-open").click();
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-plugin-id", "hello");
   await expect(dialog).toHaveCount(0);
 });
 
-test("opening a second-tier output, the entry methods and saying OK show up on the plugin page and the permissions page", async ({ page }) => {
+test("opening a second-tier output, the entry methods and confirming collapse the panel by default with summary, and expand to edit", async ({ page }) => {
   await seed(page, [GRANTS]);
   await page.goto("/#/settings?onboarding=never");
   const dialog = page.getByTestId("plugin-grants-dialog");
@@ -117,35 +123,84 @@ test("opening a second-tier output, the entry methods and saying OK show up on t
   await dialog.getByTestId("plugin-grants-ok").click();
   await expect(dialog).toHaveCount(0);
 
-  // 插件页「设置」里那一块：点过“好”，写着今天叫了几次，能调上限
+  // 插件页「设置」里那一块：已确认默认折叠，显示紧凑摘要；点击展开后可查看今日调用并调上限
   await openPlugin(page);
   await page.getByTestId("plugin-settings-button").click();
   const block = page.getByTestId("plugin-automations-grants");
-  await expect(block.getByTestId("plugin-grants-state")).toHaveText("已经点过“好”：它带的自动化会运行");
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
+  await expect(block.getByTestId("plugin-grants-body")).toHaveCount(0);
+  await expect(block.getByTestId("plugin-grants-state")).toHaveText("已确认 · 自带自动化可运行");
+  await expect(block.getByTestId("plugin-grants-summary")).toHaveText("4 条自带自动化 · 已开启 2 项高级权限");
   await expect(block.getByTestId("plugin-grants-accept")).toHaveCount(0);
+
+  await block.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "true");
+  await expect(block.getByTestId("plugin-grants-body")).toBeVisible();
   await expect(block.locator('[data-testid="plugin-grants-second"][data-output="game_chat.send"]')).toHaveAttribute("data-on", "true");
-  await expect(block.getByTestId("plugin-grants-asks-today")).toHaveText("今天已经叫了 0 次");
+  await expect(block.getByTestId("plugin-grants-asks-today")).toHaveText("今日已调用 0 次");
   const limit = block.getByTestId("plugin-grants-asks-limit");
   await limit.fill("5");
   await limit.press("Enter");
   await limit.blur();
-  await expect(block.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每天最多 5 次");
+  await expect(block.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每日上限 5 次");
 
-  // 「设置 → 权限」那一行跟着变
+  // 「设置 → 权限」那一行跟着变：已确认默认折叠，展开后看到同步更新后的开关与上限
   await openPermissions(page);
   const row = page.locator('[data-testid="permissions-plugin"][data-plugin-id="hello"]');
-  await expect(row.locator('[data-testid="plugin-grants-second"][data-output="game_chat.send"]')).toHaveAttribute("data-on", "true");
-  await expect(row.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每天最多 5 次");
-  await expect(row.getByTestId("plugin-grants-methods")).toHaveAttribute("data-on", "true");
+  await expect(row.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
+  await expect(row.getByTestId("plugin-grants-summary")).toHaveText("4 条自带自动化 · 已开启 2 项高级权限");
   await expect(row.getByTestId("permissions-plugin-accept")).toHaveCount(0);
+  await row.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(row.locator('[data-testid="plugin-grants-second"][data-output="game_chat.send"]')).toHaveAttribute("data-on", "true");
+  await expect(row.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每日上限 5 次");
+  await expect(row.getByTestId("plugin-grants-methods")).toHaveAttribute("data-on", "true");
 });
 
-test("a plugin that already got an OK does not pop the note again", async ({ page }) => {
+test("a plugin that already got confirmed does not pop the note again and starts collapsed on its settings page", async ({ page }) => {
   await seed(page, [{ ...GRANTS, accepted: true }]);
   await openPlugin(page);
   await page.getByTestId("plugin-settings-button").click();
-  await expect(page.getByTestId("plugin-automations-grants")).toBeVisible();
+  const block = page.getByTestId("plugin-automations-grants");
+  await expect(block).toBeVisible();
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
   await expect(page.getByTestId("plugin-grants-dialog")).toHaveCount(0);
+});
+
+test("an approved panel with external network hosts starts collapsed and expands to show monospace host badges and HelpTip", async ({ page }, testInfo) => {
+  const withNetwork = structuredClone(GRANTS);
+  withNetwork.accepted = true;
+  withNetwork.network = ["api.example.com", "cdn.example.net"];
+  withNetwork.skills = [{ name: "greeting-guide", description: "How to greet" }];
+  await seed(page, [withNetwork]);
+  await openPlugin(page);
+  await page.getByTestId("plugin-settings-button").click();
+  const block = page.getByTestId("plugin-automations-grants");
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
+  await expect(block.getByTestId("plugin-grants-status-dot")).toBeVisible();
+  await expect(block.getByTestId("plugin-grants-state")).toHaveText("已确认 · 自带自动化可运行");
+  await expect(block.getByTestId("plugin-grants-summary")).toHaveText("4 条自带自动化 · 未开启高级权限");
+  await expect(block.getByTestId("plugin-grants-network")).toHaveCount(0);
+
+  await block.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "true");
+  const network = block.getByTestId("plugin-grants-network");
+  await expect(network).toContainText("外部网络访问");
+  await expect(network.getByTestId("plugin-grants-network-host")).toHaveText(["api.example.com", "cdn.example.net"]);
+  await network.getByTestId("plugin-grants-network-help").hover();
+  await expect(page.getByTestId("plugin-grants-network-help-content")).toContainText("不受 Kotone 拦截");
+  await page.keyboard.press("Escape");
+  await expect(block.getByTestId("plugin-grants-skills")).toContainText("附带 1 个技能");
+  await expect(block.getByTestId("plugin-grants-skills")).toContainText("greeting-guide");
+  await screenshot(page, { path: testInfo.outputPath("plugin-grants-expanded.png"), animations: "disabled" });
+
+  // 展开状态下可直接操作开关并再次收起
+  const chat = block.locator('[data-testid="plugin-grants-second"][data-output="game_chat.send"]');
+  await chat.getByTestId("plugin-grants-toggle").click();
+  await expect(chat).toHaveAttribute("data-on", "true");
+  await expect(block.getByTestId("plugin-grants-summary")).toHaveText("4 条自带自动化 · 已开启 1 项高级权限");
+  await block.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(block.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
+  await expect(block.getByTestId("plugin-grants-body")).toHaveCount(0);
 });
 
 test("the note comes first; the risks dialog waits until it is closed", async ({ page }) => {
@@ -195,13 +250,13 @@ test("a plugin that comes with Kotone pops the note on first open, with second-t
   await expect(page.getByTestId("plugin-grants-dialog")).toHaveCount(0);
   await openPlugin(page);
   const dialog = page.getByTestId("plugin-grants-dialog");
-  await expect(dialog).toContainText("Kotone 自带的插件");
-  await expect(dialog.getByTestId("plugin-grants-first")).toContainText("允许");
+  await expect(dialog).toContainText("Kotone 内置插件");
+  await expect(dialog.getByTestId("plugin-grants-first")).toContainText("默认允许");
   const ask = dialog.locator('[data-testid="plugin-grants-second"][data-output="ask"]');
   await expect(ask).toHaveAttribute("data-on", "true");
   await expect(ask.getByTestId("plugin-grants-default")).toHaveText("默认开");
   await expect(dialog.getByTestId("plugin-grants-methods")).toHaveCount(0);
-  // 每条自动化自己的默认（hello 的“叫她说一句”这条默认关）
+  // 每条自动化自己的默认（hello 的“打完招呼叫她说一句”这条默认关）
   await expect(dialog.getByTestId("plugin-grants-automation-defaults").last()).toContainText("打完招呼叫她说一句：默认关");
   await dialog.getByTestId("plugin-grants-ok").click();
   await expect(dialog).toHaveCount(0);
@@ -223,11 +278,14 @@ test("a third-party plugin without automations gets a first-tier row on the perm
   await expect(page.getByTestId("plugin-grants-dialog")).toHaveCount(0);
   await openPermissions(page);
   const row = page.locator('[data-testid="permissions-plugin"][data-plugin-id="weather"]');
-  await expect(row.getByTestId("plugin-grants-count")).toContainText("这个插件不带自动化");
+  await expect(row.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "true");
+  await expect(row.getByTestId("plugin-grants-count")).toContainText("此插件不包含自带自动化");
   await expect(row.getByTestId("plugin-grants-first")).toContainText("问你");
   await row.getByTestId("permissions-plugin-accept").click();
   await expect(row.getByTestId("permissions-plugin-accept")).toHaveCount(0);
-  // 次数记录坏了：不写“叫了 500 次”
+  // 次数记录损坏：展开后不写“今日已调用 500 次”
   const hello = page.locator('[data-testid="permissions-plugin"][data-plugin-id="hello"]');
-  await expect(hello.getByTestId("plugin-grants-asks-today")).toHaveText("次数记录坏了，今天先不叫琴音");
+  await expect(hello.getByTestId("plugin-grants")).toHaveAttribute("data-expanded", "false");
+  await hello.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(hello.getByTestId("plugin-grants-asks-today")).toHaveText("调用计数异常，今日已暂停调用 琴音");
 });

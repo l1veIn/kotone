@@ -106,10 +106,10 @@
     {/if}
     {#if blocked.length}
       <!-- 这一页要的数据开关关着（读不到这一页）：说要打开哪个，下面就是数据开关 -->
-      <section class="mx-auto w-full max-w-3xl space-y-2 px-6 py-6" data-testid="bridge-plugin-needs" data-uri={shown}>
-        <p class="m-0 text-sm text-muted-foreground">
+      <section class="mx-auto w-full max-w-3xl space-y-2.5 px-6 py-6" data-testid="bridge-plugin-needs" data-uri={shown}>
+        <p class="m-0 px-1 text-sm text-muted-foreground">
           {m.system_plugin_page_needs({ page: shownPage?.title ?? "", sources: blocked.join(m.system_mcp_manifest_separator()) })}</p>
-        <PluginSwitches {plugin} showPluginSwitch={false} />
+        <PluginSwitches {plugin} showPluginSwitch={false} card />
       </section>
     {:else}
       {#key appNav ? `${shown}#${opened}` : shown}

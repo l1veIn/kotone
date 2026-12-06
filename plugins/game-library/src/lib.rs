@@ -326,7 +326,7 @@ async fn resolve(
     .await?
     .ok_or_else(|| {
         ToolError::new(format!(
-            "不认得 {id}：游戏库认得的有 {}，装了的游戏用 game-library.find 看",
+            "未收录游戏 {id}：已收录游戏有 {}，本机已安装游戏请用 game-library.find 查看",
             inner
                 .library()
                 .games()

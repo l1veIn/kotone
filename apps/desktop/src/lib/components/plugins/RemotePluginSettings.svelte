@@ -149,9 +149,9 @@
 
   {#if plugin.manifest.sources.length}
     <!-- 0.2 清单的数据开关（ADR 065 第 5 期审查）：和内置插件同一套，风险说明在“风险和许可”里 -->
-    <section class="space-y-1" data-testid="remote-plugin-sources">
-      <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
-      <PluginSwitches {plugin} showPluginSwitch={false} />
+    <section class="space-y-2" data-testid="remote-plugin-sources">
+      <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
+      <PluginSwitches {plugin} showPluginSwitch={false} card />
     </section>
   {/if}
 

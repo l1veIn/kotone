@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { ArrowRight } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
+  import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import PluginAutomationItem from "$lib/components/plugins/PluginAutomationItem.svelte";
   import { listSaved, pluginAutomations, subscribeAutomations, type Automation } from "$lib/automation";
   import PluginGrantPanel from "$lib/components/plugins/PluginGrantPanel.svelte";
@@ -59,11 +60,11 @@
 
 <div data-testid="plugin-automations-slot" hidden={!items.length}>
   {#if items.length}
-    <section class="ui-scope mx-auto w-full max-w-3xl space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-automations" data-plugin-id={plugin}>
-      <div class="flex flex-wrap items-end justify-between gap-2">
-        <div>
+    <section class="ui-scope mx-auto w-full max-w-3xl space-y-2.5 px-6 pt-6 text-foreground" data-testid="plugin-automations" data-plugin-id={plugin}>
+      <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+        <div class="flex items-center gap-1.5">
           <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_automations_title()}</h2>
-          <p class="mt-0.5 mb-0 text-xs text-muted-foreground">{m.system_plugin_automations_hint()}</p>
+          <HelpTip content={m.system_plugin_automations_hint()} testid="plugin-automations-help" />
         </div>
         <Button size="sm" variant="ghost" class="h-7 gap-1 px-2 text-xs" data-testid="plugin-automations-open"
           onclick={() => openTarget({ page: "automation", tab: "rules", anchor: `plugin:${plugin}` })}>{m.system_plugin_automations_open()}<ArrowRight class="size-3.5" /></Button>
@@ -74,15 +75,15 @@
         {/each}
       </ul>
       {#if grants}
-        <!-- 它们能做什么：两档、叫她每天最多几次 · 今天叫了几次、要确认的工具（和「设置 → 权限」那一行一样） -->
-        <div class="rounded-2xl border border-hairline bg-card/70 px-4 py-3" data-testid="plugin-automations-grants">
-          <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-            <span data-testid="plugin-grants-state">{grants.accepted || grants.builtin ? m.system_grants_accepted() : m.system_grants_not_accepted()}</span>
-            {#if !grants.accepted && !grants.builtin}
-              <Button size="sm" class="h-7 px-2 text-xs" data-testid="plugin-grants-accept" onclick={() => void accept()}>{m.system_grants_accept()}</Button>
-            {/if}
-          </div>
-          <PluginGrantPanel {grants} onchange={(next) => (grants = next)} />
+        <!-- 权限配置面板：已确认默认折叠，未确认默认展开，与「设置 → 权限」共用同一份数据与组件 -->
+        <div class="overflow-hidden rounded-2xl border border-hairline bg-card/70" data-testid="plugin-automations-grants">
+          <PluginGrantPanel
+            {grants}
+            collapsible
+            onAccept={accept}
+            acceptTestid="plugin-grants-accept"
+            onchange={(next) => (grants = next)}
+          />
         </div>
       {/if}
     </section>

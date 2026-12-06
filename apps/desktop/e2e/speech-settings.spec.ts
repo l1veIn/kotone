@@ -249,8 +249,8 @@ test("MiniMax: key is checked before saving, voices come from the provider and a
   await page.getByRole("option", { name: "我的声音（复刻）· my-voice-01", exact: true }).click();
   await expect(voice).toHaveAttribute("data-value", "minimax/my-voice-01");
   expect((await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings())).modelConfigs["minimax-tts"]).toMatchObject({ voice: "my-voice-01" });
-  // 清掉自己填的，换成同一家 API 连接的 Key
-  await speech.getByRole("button", { name: "清掉", exact: true }).click();
+  // 清除自己填的，换成同一家 API 连接的 Key
+  await speech.getByRole("button", { name: "清除", exact: true }).click();
   await expect(key).toBeVisible();
   await page.evaluate(async () => {
     const ipc = await import("/src/lib/ipc.ts");

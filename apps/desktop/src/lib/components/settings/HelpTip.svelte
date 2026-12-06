@@ -109,11 +109,13 @@
     pointerDown = true;
   }
 
-  function onTriggerFocus() {
+  function onTriggerFocus(event: FocusEvent) {
     if (pointerDown) {
       pointerDown = false;
       return;
     }
+    const target = event.currentTarget as HTMLElement | null;
+    if (target && !target.matches(":focus-visible")) return;
     cancelClose();
     focused = true;
   }

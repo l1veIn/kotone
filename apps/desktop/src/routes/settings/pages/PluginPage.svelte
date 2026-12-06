@@ -235,40 +235,42 @@
             {@const here = sidebarNow?.plugin.manifest.id === id}
             <!-- 左侧栏底部（ADR 066 侧栏的固定位置；同一时间一个插件） -->
             <section class="ui-scope mx-auto w-full max-w-3xl space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-sidebar" data-here={here}>
-              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_sidebar_title()}</h2>
-              <p class="m-0 text-xs leading-relaxed text-muted-foreground" data-testid="plugin-sidebar-note">
-                {here ? m.system_plugin_sidebar_here()
-                  : !sidebarOk ? m.system_plugin_sidebar_off()
-                  : sidebarNow?.builtin ? m.system_plugin_sidebar_other_builtin({ name: pluginName(sidebarNow.plugin.manifest) })
-                  : sidebarNow ? m.system_plugin_sidebar_other({ name: pluginName(sidebarNow.plugin.manifest) })
-                  : m.system_plugin_sidebar_free()}
-              </p>
-              {#if sidebarOk && !here}
-                <Button size="sm" variant="outline" class="h-7 text-xs" disabled={sidebarBusy} data-testid="plugin-sidebar-choose"
-                  onclick={() => void chooseSidebar()}>{m.system_plugin_sidebar_choose()}</Button>
-              {/if}
+              <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{m.system_plugin_sidebar_title()}</h2>
+              <div class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-card/70 px-4 py-3">
+                <p class="m-0 min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground" data-testid="plugin-sidebar-note">
+                  {here ? m.system_plugin_sidebar_here()
+                    : !sidebarOk ? m.system_plugin_sidebar_off()
+                    : sidebarNow?.builtin ? m.system_plugin_sidebar_other_builtin({ name: pluginName(sidebarNow.plugin.manifest) })
+                    : sidebarNow ? m.system_plugin_sidebar_other({ name: pluginName(sidebarNow.plugin.manifest) })
+                    : m.system_plugin_sidebar_free()}
+                </p>
+                {#if sidebarOk && !here}
+                  <Button size="sm" variant="outline" class="h-7 shrink-0 text-xs" disabled={sidebarBusy} data-testid="plugin-sidebar-choose"
+                    onclick={() => void chooseSidebar()}>{m.system_plugin_sidebar_choose()}</Button>
+                {/if}
+              </div>
             </section>
           {/if}
           <PluginAutomations plugin={id} />
           <!-- 数据开关（ADR 066：表单下面是自带的自动化，再下面是数据开关和风险和许可） -->
           {#if bridgeSources && plugin}
-            <section class="ui-scope mx-auto w-full max-w-3xl space-y-1 px-6 pt-6 text-foreground" data-testid="plugin-sources">
-              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
-              <PluginSwitches {plugin} showPluginSwitch={false} />
+            <section class="ui-scope mx-auto w-full max-w-3xl space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-sources">
+              <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{m.system_mcp_settings_sources()}</h2>
+              <PluginSwitches {plugin} showPluginSwitch={false} card />
             </section>
           {/if}
           {#each settingsPages as entry (entry.uri)}
             <!-- 去插件某一页的入口（清单 [[settings.pages]]） -->
             <section class="ui-scope mx-auto w-full max-w-3xl min-w-0 space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-settings-page" data-uri={entry.uri}>
-              <h2 class="m-0 text-sm font-semibold text-foreground">{entry.label}</h2>
+              <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{entry.label}</h2>
               {#if !pluginEnabled($settingsStore, plugin.manifest)}
-                <p class="m-0 rounded-xl border border-hairline bg-card/40 px-4 py-3 text-xs text-muted-foreground" data-testid="plugin-settings-page-off">
+                <p class="m-0 rounded-2xl border border-hairline bg-card/40 px-4 py-3 text-xs text-muted-foreground" data-testid="plugin-settings-page-off">
                   {m.system_plugin_settings_page_off({ plugin: pluginName(plugin.manifest) })}
                 </p>
               {:else}
-                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-hairline px-3 py-2 text-xs">
+                <div class="flex flex-wrap items-center gap-3 rounded-2xl border border-hairline bg-card/70 px-4 py-3 text-xs">
                   <span class="min-w-0 flex-1 text-muted-foreground">{entry.description ?? ""}</span>
-                  <Button size="sm" variant="outline" class="h-7 text-xs" data-testid="plugin-settings-page-open"
+                  <Button size="sm" variant="outline" class="h-7 shrink-0 text-xs" data-testid="plugin-settings-page-open"
                     onclick={() => openLoginPage(entry.uri)}>{m.system_plugin_settings_page_open()}</Button>
                 </div>
               {/if}
@@ -277,24 +279,26 @@
           {#if hotkeys.length}
             <!-- 清单声明的热键：现在绑的键和“去改”，没绑的说怎么绑（热键只在「设置 → 热键」改） -->
             <section class="ui-scope mx-auto w-full max-w-3xl min-w-0 space-y-2 px-6 pt-6 text-foreground" data-testid="plugin-hotkeys">
-              <h2 class="m-0 text-sm font-semibold text-foreground">{m.system_plugin_hotkeys_title()}</h2>
-              {#each hotkeys as hotkey (hotkey.id)}
-                {@const bound = boundKeys(hotkey.id)}
-                <div class="flex flex-wrap items-center gap-2 rounded-xl border border-hairline px-3 py-2 text-xs" data-testid="plugin-hotkey"
-                  data-hotkey-id={hotkey.id} data-bound={bound.length > 0}>
-                  <div class="min-w-0 flex-1">
-                    <p class="m-0 font-medium text-foreground">{hotkey.label}</p>
-                    <p class="m-0 text-muted-foreground">{hotkey.description}</p>
-                    {#if !bound.length}<p class="m-0 text-muted-foreground" data-testid="plugin-hotkey-hint">{m.system_plugin_hotkeys_hint()}</p>{/if}
+              <h2 class="m-0 px-1 text-sm font-semibold text-foreground">{m.system_plugin_hotkeys_title()}</h2>
+              <div class="divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline bg-card/70">
+                {#each hotkeys as hotkey (hotkey.id)}
+                  {@const bound = boundKeys(hotkey.id)}
+                  <div class="flex flex-wrap items-center gap-2 px-4 py-3 text-xs" data-testid="plugin-hotkey"
+                    data-hotkey-id={hotkey.id} data-bound={bound.length > 0}>
+                    <div class="min-w-0 flex-1">
+                      <p class="m-0 text-[13px] font-medium text-foreground">{hotkey.label}</p>
+                      <p class="mt-0.5 mb-0 text-muted-foreground">{hotkey.description}</p>
+                      {#if !bound.length}<p class="mt-0.5 mb-0 text-muted-foreground" data-testid="plugin-hotkey-hint">{m.system_plugin_hotkeys_hint()}</p>{/if}
+                    </div>
+                    {#each bound as entry, i (i)}
+                      <kbd class="rounded-md border border-hairline bg-background/60 px-2 py-0.5 font-sans text-xs text-foreground" data-testid="plugin-hotkey-key">{hotkeyLabel(entry.key)}</kbd>
+                    {/each}
+                    <Button size="sm" variant="ghost" class="h-7 gap-1 px-2 text-xs" data-testid="plugin-hotkey-bind"
+                      onclick={() => openTarget({ page: "advanced", tab: "hotkeys", ...(bound.length === 1 && bound[0].row ? { anchor: `hotkey-${bound[0].row}` } : {}) })}>
+                      {bound.length ? m.hotkeys_change_in_table() : m.system_plugin_hotkey_bind()}<ArrowRight class="size-3.5" /></Button>
                   </div>
-                  {#each bound as entry, i (i)}
-                    <kbd class="rounded-md border border-hairline bg-background/60 px-2 py-0.5 font-sans text-xs text-foreground" data-testid="plugin-hotkey-key">{hotkeyLabel(entry.key)}</kbd>
-                  {/each}
-                  <Button size="sm" variant="ghost" class="h-7 gap-1 px-2 text-xs" data-testid="plugin-hotkey-bind"
-                    onclick={() => openTarget({ page: "advanced", tab: "hotkeys", ...(bound.length === 1 && bound[0].row ? { anchor: `hotkey-${bound[0].row}` } : {}) })}>
-                    {bound.length ? m.hotkeys_change_in_table() : m.system_plugin_hotkey_bind()}<ArrowRight class="size-3.5" /></Button>
-                </div>
-              {/each}
+                {/each}
+              </div>
             </section>
           {/if}
           {#if settingsPages.length || hotkeys.length}<div class="pb-10"></div>{/if}

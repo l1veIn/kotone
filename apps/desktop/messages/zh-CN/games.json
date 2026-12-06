@@ -1,6 +1,6 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
-  "game_library_off_note": "游戏库插件关着：本机的游戏、打开游戏、每个游戏怎么认，都在它的页面里。在「插件」里打开它就能用。",
+  "game_library_off_note": "游戏库插件已关闭：本机游戏、启动与进程匹配配置均在其页面中管理，请在「插件」页启用后使用。",
   "game_library_open_plugins": "去「插件」",
   "game_computer_use_ask": "先问我",
   "game_computer_use_ask_desc": "每段对话第一次操作前问一次",
@@ -164,7 +164,7 @@
   "auto_template_chat_repeat": "每隔几秒在聊天里发一句",
   "auto_template_chat_repeat_desc": "定时喊话：往游戏聊天里发一句（聊天键和频道用「语音输入」里这个游戏的方案），隔一会儿再发，发够次数为止。别刷屏。",
   "auto_template_text_then_key": "看到某段文字就点它或按键",
-  "auto_template_text_then_key_desc": "盯着画面上的一块区域，认出这段文字就点它（或按一个键），例如“接受”出现就点接受。每隔一会儿识别一次文字；用在线文字识别会按次计费。",
+  "auto_template_text_then_key_desc": "盯着画面上的一块区域，识别到这段文字就点它（或按一个键），例如“接受”出现就点接受。每隔一会儿识别一次文字；用在线文字识别会按次计费。",
   "auto_template_color_then_key": "看到某个颜色就按键",
   "auto_template_color_then_key_desc": "盯着一块区域的颜色（例如血条），这个颜色出现（或消失）时按一个键（例如喝药），按完歇一会儿再看。",
   "auto_editor_name": "名字",

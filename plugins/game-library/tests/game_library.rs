@@ -276,7 +276,7 @@ async fn launch_opens_through_the_host_and_skips_running_games() {
     let text = fails(&host, "launch", json!({"game": "lol"})).await;
     assert!(text.contains("没在这台电脑上找到"), "{text}");
     let text = fails(&host, "launch", json!({"game": "steam:1"})).await;
-    assert!(text.contains("不认得") && text.contains("lol"), "{text}");
+    assert!(text.contains("未收录") && text.contains("lol"), "{text}");
     host.close().await;
 }
 

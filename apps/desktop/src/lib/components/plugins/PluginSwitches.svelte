@@ -12,10 +12,12 @@
   } from "$lib/plugins";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { plugin, showPluginSwitch = true }: {
+  let { plugin, showPluginSwitch = true, card = false }: {
     plugin: PluginInfo;
     /** 显示插件本身的开关（插件页里也显示；游戏配置页的小节只要数据开关时用 false）。 */
     showPluginSwitch?: boolean;
+    /** 为 true 时套用与 SettingsSection 一致的圆角卡片容器。 */
+    card?: boolean;
   } = $props();
 
   const manifest = $derived(plugin.manifest);
@@ -26,7 +28,10 @@
   }
 </script>
 
-<div class="divide-y divide-hairline" data-testid={`plugin-switches-${manifest.id}`}>
+<div
+  class="divide-y divide-hairline {card ? 'rounded-2xl border border-hairline bg-card/70 px-4' : ''}"
+  data-testid={`plugin-switches-${manifest.id}`}
+>
   {#if showPluginSwitch}
     <div class="py-3">
       <ToggleField

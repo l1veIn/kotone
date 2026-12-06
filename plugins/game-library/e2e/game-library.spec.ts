@@ -134,6 +134,7 @@ test("the library lists the games on this PC, opens the matching game's page, th
   await expect(list.getByTestId("installed-game")).toHaveCount(3);
   const lol = list.locator('[data-game-id="tencent:lol"]');
   await expect(lol).toContainText("腾讯");
+  await expect(lol).toContainText("已收录");
   await expect(lol.getByTestId("installed-game-icon")).toBeVisible();
   await expect(app.getByTestId("game-page")).toHaveCount(0);
   await screenshot(page, { path: testInfo.outputPath("local-game-list.png"), animations: "disabled" });
@@ -253,7 +254,7 @@ test("with the library off the sidebar page only says so and points to Plugins",
   await page.evaluate(`import("/src/lib/plugins.ts").then((plugins) => plugins.setPluginEnabled("game-library", false))`);
   await page.getByTestId("settings-nav-game").click();
   const off = page.getByTestId("game-library-off");
-  await expect(off).toContainText("游戏库插件关着");
+  await expect(off).toContainText("游戏库插件已关闭");
   // 左侧栏底部网易云的小播放条不算（第 4 步 4b 起它是网易云自己的页面，一放上就加载着，没在放歌时收着）
   await expect(page.locator('iframe:not([data-testid="sidebar-plugin-app"] iframe)')).toHaveCount(0);
   await off.getByTestId("game-library-open-plugins").click();

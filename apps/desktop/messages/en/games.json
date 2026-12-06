@@ -1,6 +1,6 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
-  "game_library_off_note": "The Game library plugin is off. Your installed games, launching them, and how each game is recognized all live on its page. Turn it on in Plugins to use it.",
+  "game_library_off_note": "The Game library plugin is off. Local games, launching, and process matching are managed on its page. Enable it in Plugins to use it.",
   "game_library_open_plugins": "Open Plugins",
   "game_computer_use_ask": "Ask first",
   "game_computer_use_ask_desc": "Ask once per conversation, before the first action",

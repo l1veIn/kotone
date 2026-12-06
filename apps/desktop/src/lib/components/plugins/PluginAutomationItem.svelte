@@ -6,6 +6,7 @@
   import { ChevronDown, Code, Gamepad2, Pencil, SlidersHorizontal } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { Switch } from "$lib/components/ui/switch";
+  import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
   import { getAutomation, setPluginAutomation, type Automation, type AutomationInstance } from "$lib/automation";
   import { describeTrigger, eventCatalog } from "$lib/automationTriggers";
@@ -96,8 +97,12 @@
     <Switch class="mt-0.5" data-testid="plugin-automation-toggle" checked={view.enabled} disabled={busy}
       aria-label={m.auto_plugin_toggle_aria({ name })} onCheckedChange={(checked) => void toggle(checked)} />
     <div class="min-w-0 flex-1">
-      <p class="m-0 truncate text-[13px] font-medium text-foreground" data-testid="plugin-automation-name">{name}</p>
-      {#if item.description}<p class="m-0 mt-0.5 text-xs text-muted-foreground" data-testid="plugin-automation-description">{tr(item.description)}</p>{/if}
+      <div class="flex items-center gap-1.5">
+        <p class="m-0 truncate text-[13px] font-medium text-foreground" data-testid="plugin-automation-name">{name}</p>
+        {#if item.description}
+          <HelpTip content={tr(item.description)} testid="plugin-automation-description-help" />
+        {/if}
+      </div>
       <p class="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
         {#if item.on}<span class="flex items-center gap-1" data-testid="plugin-automation-trigger"><Gamepad2 class="size-3" />{describeTrigger(item.on, catalog)}</span>{/if}
         {#if view.fields.length}<span data-testid="plugin-automation-values">{form.fields.map((f) => {

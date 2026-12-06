@@ -396,16 +396,17 @@ test("when today's asks are used up, 开始 says so (not 'off or not allowed') a
   await expect(app.getByTestId("interpreter-listening")).toHaveText("没在听");
   await screenshot(page, { path: shot(testInfo, "interpreter-asks-used-up") });
 
-  // 去插件的设置：“叫她”每天的上限在这里调（今天已经叫了 20 次），调成 25
+  // 去插件的设置：“调用 琴音”每天的上限在这里调（已确认默认折叠，展开后调成 25）
   await blocked.getByTestId("interpreter-allow").click();
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-view", "settings");
   const grants = page.getByTestId("plugin-automations-grants");
-  await expect(grants.getByTestId("plugin-grants-asks-today")).toHaveText("今天已经叫了 20 次");
+  await grants.getByTestId("plugin-grants-collapse-toggle").click();
+  await expect(grants.getByTestId("plugin-grants-asks-today")).toHaveText("今日已调用 20 次");
   const limit = grants.getByTestId("plugin-grants-asks-limit");
   await limit.fill("25");
   await limit.press("Enter");
   await limit.blur();
-  await expect(grants.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每天最多 25 次");
+  await expect(grants.locator('[data-testid="plugin-grants-second"][data-output="ask"]')).toContainText("每日上限 25 次");
 
   // 回到首页再点：跑了，提示收起
   await page.getByTestId("plugin-app-name").click();

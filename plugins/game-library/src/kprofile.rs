@@ -47,7 +47,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
             .map_err(|e| format!("读游戏配置包失败：{e}"))?;
         let name = entry
             .name()
-            .map_err(|e| format!("游戏配置包里有认不出的文件名：{e}"))?
+            .map_err(|e| format!("游戏配置包里有无法识别的文件名：{e}"))?
             .to_string();
         if entry.is_dir() || entry.enclosed_name().is_none() || name.contains(['/', '\\']) {
             return Err(format!("游戏配置包里有不该有的：{name}"));
@@ -59,7 +59,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
                     return Err("游戏配置包里最多一个图标".into());
                 }
             }
-            _ => return Err(format!("游戏配置包里有不认得的：{name}")),
+            _ => return Err(format!("游戏配置包里有无法识别的文件：{name}")),
         }
     }
     if profiles != 1 {
@@ -74,7 +74,7 @@ pub fn read(path: &Path) -> Result<Package, String> {
     )?;
     let text = String::from_utf8(json).map_err(|_| "profile.json 要是 UTF-8 文本".to_string())?;
     let old: OldProfile =
-        serde_json::from_str(&text).map_err(|e| format!("读不懂 profile.json：{e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("无法解析 profile.json：{e}"))?;
     let name = old.display_name.trim().to_string();
     if name.is_empty() {
         return Err("profile.json 里没有游戏的名字（displayName）".into());

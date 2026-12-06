@@ -550,7 +550,7 @@
 
     function renderHome(view, actions) {
       document.getElementById("title").textContent = t("游戏库");
-      document.getElementById("subtitle").textContent = t("本机装了的游戏，和 Kotone 认得的游戏：怎么认它、怎么启动。");
+      document.getElementById("subtitle").textContent = t("管理本机已安装的游戏，以及已收录游戏的进程匹配与启动方式。");
       actions.appendChild(button(state.busy ? t("导入中…") : t("导入游戏"), function () { document.getElementById("import-file").click(); },
         { "data-testid": "library-import", disabled: state.busy, title: t("导入导出的游戏（.json）或旧版 Kotone 的游戏配置包（.kprofile / .zip）") }));
 
@@ -574,7 +574,7 @@
             el("button", { type: "button", class: "link", "data-testid": "installed-game-detail", onclick: function () { openInstalled(game); } }, [
               cover(game.id, game.name),
               el("span", { class: "grow" }, [el("strong", { class: "name", text: game.name }), el("span", { class: "muted small", text: sourceName(game.source) })]),
-              playing ? el("span", { class: "chip on", text: t("在玩") }) : own ? el("span", { class: "chip", text: t("游戏库认得") }) : null,
+              playing ? el("span", { class: "chip on", text: t("在玩") }) : own ? el("span", { class: "chip", text: t("已收录") }) : null,
             ]),
             playing ? button(t("切到前台"), function () { void focus(own.id); }, { "data-testid": "installed-game-focus" }) : null,
             !playing && game.launch ? button(t("打开"), function () { void launch(game.id, game.name); },
@@ -590,12 +590,12 @@
       // 游戏库里的游戏
       var library = el("section", { "data-testid": "library-games" }, [
         el("div", { class: "section-head" }, [el("h2", { text: t("游戏库里的游戏") })]),
-        el("p", { class: "muted tiny", style: "margin-top:6px", text: t("Kotone 认得这些游戏：开了、关了会告诉自动化和别的插件。点开一个游戏，改怎么认它、怎么启动。") }),
+        el("p", { class: "muted tiny", style: "margin-top:6px", text: t("已收录游戏在启动或退出时会通知自动化与其他插件。点击游戏可配置进程匹配与启动方式。") }),
       ]);
       var rows = el("ul", { class: "list" });
       games().forEach(function (game) {
         var playing = running(game.id);
-        var detail = game.processNames.length ? t("认 {count} 个进程", { count: game.processNames.length }) : t("没写进程名");
+        var detail = game.processNames.length ? t("匹配 {count} 个进程", { count: game.processNames.length }) : t("未配置进程名");
         rows.appendChild(el("li", { "data-testid": "library-game", "data-game-id": game.id }, [
           el("button", { type: "button", class: "link", "data-testid": "library-game-open", onclick: function () { openGame(game.id); } }, [
             cover(game.id, game.name),
@@ -641,18 +641,18 @@
       if (playing) actions.appendChild(button(t("切到前台"), function () { void focus(d.id); }, { "data-testid": "game-focus" }));
       else actions.appendChild(button(t("打开"), function () { void launch(d.id, d.name); }, { class: "primary", "data-testid": "game-launch", disabled: state.busy }));
       if (installed && UPDATABLE.indexOf(installed.source) >= 0) actions.appendChild(button(t("更新"), function () { void update(installed.id, installed.name); }, { "data-testid": "game-update", disabled: state.busy }));
-      actions.appendChild(button(t("导出"), function () { void exportGame(d); }, { "data-testid": "game-export", title: t("导出成一个小 JSON 文件（怎么认它、怎么启动），在别的电脑上导入") }));
+      actions.appendChild(button(t("导出"), function () { void exportGame(d); }, { "data-testid": "game-export", title: t("导出为 JSON 配置文件（进程匹配与启动方式），便于在其他电脑导入") }));
       var confirming = state.confirmRemove === d.id;
       actions.appendChild(button(confirming ? (d.builtin ? t("再点确认恢复") : t("再点确认删除")) : (d.builtin ? t("恢复默认") : t("删除")), remove,
         { class: confirming ? "danger" : "ghost danger", "data-testid": "game-remove", title: d.builtin ? t("恢复成游戏库自带的样子（名字、进程名、启动路径、图标）") : t("从游戏库里删掉这个游戏") }));
       var page = el("div", { "data-testid": "game-page", "data-game-id": d.id });
       view.appendChild(page);
 
-      // 怎么认它
+      // 进程匹配
       var iconUrl = d.newIcon ? "data:image/" + (d.newIcon.extension === "jpg" ? "jpeg" : d.newIcon.extension) + ";base64," + d.newIcon.data
         : d.removeIcon ? "" : state.icons[d.id];
       page.appendChild(el("div", { class: "box", "data-testid": "game-identity" }, [
-        el("h3", { text: t("怎么认它") }),
+        el("h3", { text: t("进程匹配") }),
         el("div", { class: "row" }, [
           el("span", { class: "cover large" }, [iconUrl ? el("img", { src: iconUrl, alt: "", "data-testid": "game-icon" }) : Array.from(String(d.name || "?").trim())[0] || "?"]),
           el("div", { class: "row wrap" }, [
@@ -665,7 +665,7 @@
         el("label", { class: "field" }, [el("span", { text: t("进程名（每行一个）") }),
           el("textarea", { rows: "3", spellcheck: "false", "data-testid": "game-process-names", oninput: function (e) { d.processText = e.target.value; } }, [
             d.processText !== undefined ? d.processText : d.processNames.join("\n")]),
-          el("p", { class: "muted tiny", style: "margin-top:4px", text: t("这些程序在跑，就算这个游戏开着（例如 League of Legends.exe）。一个程序只能算一个游戏。") })]),
+          el("p", { class: "muted tiny", style: "margin-top:4px", text: t("以下任意进程运行时即识别为该游戏运行中（例如 League of Legends.exe）。同一进程名仅可归属一个游戏。") })]),
       ]));
 
       // 启动

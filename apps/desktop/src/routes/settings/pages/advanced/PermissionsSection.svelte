@@ -312,20 +312,23 @@
       <p class="my-3 text-xs text-muted-foreground" data-testid="permissions-plugins-empty">{m.system_permissions_plugins_empty()}</p>
     {/if}
     {#each pluginRows as row, i (row.plugin)}
-      <div class="space-y-2 py-3" data-testid="permissions-plugin" data-plugin-id={row.plugin}>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="m-0 text-[13px] font-medium text-foreground">
-            {row.name}
-            <span class="ml-1 text-[11px] font-normal text-muted-foreground">{row.builtin ? m.system_grants_builtin() : m.system_grants_third_party()}{#if row.automations.length} · {m.system_grants_count({ count: row.automations.length })}{/if}</span>
-          </p>
-          {#if !row.accepted && !row.builtin}
-            <Button size="sm" class="h-7 px-2 text-xs" data-testid="permissions-plugin-accept"
-              onclick={() => void setPluginGrant(row.plugin, { accept: true }).then((next) => (pluginRows[i] = next)).catch((error) => toast(false, m.system_grants_failed({ error: errText(error) })))}>{m.system_grants_accept()}</Button>
-          {:else if !row.builtin}
-            <span class="text-[11px] text-muted-foreground">{m.system_grants_accepted()}</span>
-          {/if}
-        </div>
-        <PluginGrantPanel grants={row} compact onchange={(next) => (pluginRows[i] = next)} />
+      <div data-testid="permissions-plugin" data-plugin-id={row.plugin}>
+        <PluginGrantPanel
+          grants={row}
+          compact
+          collapsible
+          title={row.name}
+          badge={row.builtin ? m.system_grants_builtin() : m.system_grants_third_party()}
+          acceptTestid="permissions-plugin-accept"
+          onAccept={async () => {
+            try {
+              pluginRows[i] = await setPluginGrant(row.plugin, { accept: true });
+            } catch (error) {
+              toast(false, m.system_grants_failed({ error: errText(error) }));
+            }
+          }}
+          onchange={(next) => (pluginRows[i] = next)}
+        />
       </div>
     {/each}
   </SettingsSection>
