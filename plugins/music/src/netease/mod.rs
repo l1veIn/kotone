@@ -13,7 +13,7 @@ pub(crate) mod crypto;
 pub(crate) mod parse;
 pub(crate) mod session;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::cache::{TtlCache, TTL};
 use crate::{
-    Account, MusicError, MusicProvider, Playlist, QrPoll, QrStart, Quality, SessionStore,
+    Account, Lyrics, MusicError, MusicProvider, Playlist, QrPoll, QrStart, Quality, SessionStore,
     StreamInfo, Track,
 };
 use parse::Ctx;
@@ -38,12 +38,17 @@ pub const MIN_GAP: Duration = Duration::from_millis(150);
 pub const MAX_PLAYLIST_TRACKS: usize = 1000;
 const DETAIL_CHUNK: usize = 500;
 
+/// 歌词内存缓存条目上限。
+const MAX_LYRICS_CACHE: usize = 200;
+
 /// 网易云音乐。`store` 存登录状态（Cookie、设备号）。
 pub struct NeteaseProvider {
     http: reqwest::Client,
     store: Arc<dyn SessionStore>,
     session: Mutex<Session>,
     cache: TtlCache,
+    /// 按歌曲数字 ID 缓存解析后的歌词。
+    lyrics_cache: Mutex<HashMap<u64, Lyrics>>,
     /// 账号：外层 None = 还没问过。
     account: Mutex<Option<Option<Account>>>,
     /// “我喜欢的音乐”的歌曲 ID（红心判断用）。
@@ -69,6 +74,7 @@ impl NeteaseProvider {
             store,
             session: Mutex::new(session),
             cache: TtlCache::new(TTL),
+            lyrics_cache: Mutex::new(HashMap::new()),
             account: Mutex::new(None),
             liked_ids: Mutex::new(None),
             last_request: tokio::sync::Mutex::new(None),
@@ -676,6 +682,33 @@ impl MusicProvider for NeteaseProvider {
         }
         let id = raw_id(track_id)?;
         Ok(self.liked_set().await?.contains(&id))
+    }
+
+    async fn lyrics(&self, track_id: &str) -> Result<Lyrics, MusicError> {
+        let id = raw_id(track_id)?;
+        if let Some(hit) = self.lyrics_cache.lock().unwrap().get(&id).cloned() {
+            return Ok(hit);
+        }
+        let v = self
+            .request(
+                Crypto::Weapi,
+                BASE,
+                "/api/song/lyric",
+                json!({ "id": id, "lv": -1, "tv": -1, "rv": -1, "kv": -1 }),
+                &[("os", "pc")],
+                true,
+            )
+            .await?;
+        let v = check(v)?;
+        let parsed = crate::lyrics::parse_netease_lyrics(&v);
+        {
+            let mut cache = self.lyrics_cache.lock().unwrap();
+            if cache.len() >= MAX_LYRICS_CACHE {
+                cache.clear();
+            }
+            cache.insert(id, parsed.clone());
+        }
+        Ok(parsed)
     }
 }
 

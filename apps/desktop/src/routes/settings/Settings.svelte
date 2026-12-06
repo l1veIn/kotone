@@ -49,7 +49,8 @@
   import CharacterPage from "./pages/CharacterPage.svelte";
   import PluginPage from "./pages/PluginPage.svelte";
   import PluginsPage from "./pages/PluginsPage.svelte";
-  import { listPlugins, pluginOfPage, pluginPageId } from "../../lib/plugins";
+  import { listPlugins, pluginOfPage, pluginPageId, pluginsStore } from "../../lib/plugins";
+  import { bridgeOf } from "../../lib/pluginUi";
   import { chatShowing, listenUiOpen } from "../../lib/stores/uiOpen";
   import { initializeAppearance, resolvedTheme } from "../../lib/appearance/appearanceRuntime";
 
@@ -163,6 +164,10 @@
   let page = $state<PageId>("assistant");
   let advancedSection = $state<AdvancedSection>("models");
   const chatActive = $derived(page === "assistant" && (assistantOpen?.section ?? "chat") === "chat");
+  const activePluginId = $derived(pluginOfPage(page));
+  const activePluginFill = $derived(
+    activePluginId ? !!bridgeOf($pluginsStore.find((p) => p.manifest.id === activePluginId))?.fill : false,
+  );
   // `ui.open` 看玩家是不是正看着聊天页：不在就不切过去（stores/uiOpen.ts）
   $effect(() => { chatShowing.set(chatActive); });
   let advancedAnchor = $state<{ id: string; n: number } | null>(null);
@@ -327,7 +332,8 @@
   {/if}
 
   <!-- 内容区：比侧边栏亮一档的底色，左上圆角（参照 DeepSeek Harness 的 Windows 外框） -->
-  <main class="relative z-10 min-w-0 flex-1 overflow-y-auto border-t border-hairline bg-background [scrollbar-gutter:stable]
+  <main class="relative z-10 min-w-0 flex-1 border-t border-hairline bg-background
+    {activePluginFill ? 'overflow-hidden' : 'overflow-y-auto [scrollbar-gutter:stable]'}
     {narrow ? '' : 'rounded-tl-2xl border-l'}" bind:this={mainEl}>
     {#if loading}
       <p class="px-8 py-10 text-sm text-muted-foreground">{m.shell_settings_loading()}</p>

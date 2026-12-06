@@ -361,6 +361,8 @@ pub const BUILTINS: &[Builtin] = &[
         // 设置）。只给页面的工具不进她、自动化、外部 Agent 的清单，页面调用记为玩家、不问：标记只让分级照实，玩家看到的不变
         side_effects: &[
             (kotone_plugin_music::TOOL_PLAYER, &["plays-media"]),
+            (kotone_plugin_music::TOOL_MODE, &["plays-media"]),
+            (kotone_plugin_music::TOOL_SEEK, &["plays-media"]),
             (
                 kotone_plugin_music::TOOL_LOGIN_START,
                 &["shows-ui", "writes-credentials"],
@@ -380,8 +382,11 @@ pub const BUILTINS: &[Builtin] = &[
         data_egress: &[],
         // 以前 music 马上返回、进主会话；只给页面的那些不给模型，这一格不影响它们
         background_only: &[],
-        // 歌名、歌手、歌单名是网易云上别人写的（和以前的 music 一样）
-        untrusted: &[kotone_plugin_music::TOOL_PLAYER],
+        // 歌名、歌手、歌单名、歌词是网易云上别人写的（和以前的 music 一样）
+        untrusted: &[
+            kotone_plugin_music::TOOL_PLAYER,
+            kotone_plugin_music::TOOL_LYRICS,
+        ],
         // 放歌以前一直都在（老清单 enabled_by_default = true）
         enabled_by_default: true,
         // 登录过期提醒（以前的 login 推送）
@@ -782,6 +787,8 @@ pub fn describe(builtin: &Builtin) -> Value {
         }).collect::<Vec<_>>(),
         // 页面自己带导航（`[ui] app_nav`）：插件页不画一排切换
         "appNav": manifest.ui.as_ref().is_some_and(|ui| ui.app_nav),
+        // 页面占满可视区并在内部自己滚（`[ui] fill`）：外层宿主不滚动、避免双滚动条
+        "fill": manifest.ui.as_ref().is_some_and(|ui| ui.fill),
         // 声明的热键（`[[resources]] kind = "hotkey"`，第 4 步 8e）：插件页「设置」里每个一行“去绑键”
         "hotkeys": manifest.resources.iter().filter(|r| r.kind == kotone_plugin::ResourceKind::Hotkey).map(|r| json!({
             "id": r.id,

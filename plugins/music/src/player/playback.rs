@@ -30,6 +30,7 @@ pub(crate) enum Event {
     Started {
         duration_ms: Option<u64>,
     },
+    Seeked,
     Ended,
     Failed(String),
 }
@@ -175,13 +176,24 @@ fn run(
         }
         if let Some(ms) = control.take_seek() {
             let time = Time::new(ms / 1000, (ms % 1000) as f64 / 1000.0);
-            match format.seek(
-                SeekMode::Coarse,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(track_id),
-                },
-            ) {
+            let seek_res = format
+                .seek(
+                    SeekMode::Coarse,
+                    SeekTo::Time {
+                        time,
+                        track_id: Some(track_id),
+                    },
+                )
+                .or_else(|_| {
+                    format.seek(
+                        SeekMode::Accurate,
+                        SeekTo::Time {
+                            time,
+                            track_id: Some(track_id),
+                        },
+                    )
+                });
+            match seek_res {
                 Ok(seeked) => {
                     decoder.reset();
                     frames.clear();
@@ -193,11 +205,15 @@ fn run(
                             ((t.seconds as f64 + t.frac) * rate as f64) as u64
                         })
                         .unwrap_or(ms * rate as u64 / 1000);
-                    control.consumed.store(at, Ordering::Relaxed);
+                    control.finish_seek(Some(at));
                     ended = false;
                     drained_at = None;
+                    events(Event::Seeked);
                 }
-                Err(e) => crate::log::log(&format!("music: seek failed: {e}")),
+                Err(e) => {
+                    control.finish_seek(None);
+                    crate::log::log(&format!("music: seek failed: {e}"));
+                }
             }
         }
         if ended {

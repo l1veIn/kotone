@@ -484,7 +484,7 @@ const neededNotice = {
 
 /** 聊天页或悬浮窗（`window`）：对话里有一张“登录过期”卡片（`uri`，默认是现在的地址）。字符串形式求值（这个目录的测试按 CommonJS
  * 编译，函数里的 import() 会被改写）。和游戏语音的 e2e 同一个做法。 */
-async function openWithCard(page: Page, window: "settings" | "floating", uri = LOGIN_CARD) {
+async function openWithCard(page: Page, window: "settings" | "floating", uri = LOGIN_CARD, cardMode?: "full" | "summary") {
   const conversation = conversationWith(uri);
   const path = window === "floating" ? "/__music-floating-test" : "/__music-chat-test";
   await page.route(`**${path}`, (route) => route.fulfill({
@@ -498,7 +498,7 @@ async function openWithCard(page: Page, window: "settings" | "floating", uri = L
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    await browser.updateSettings({ assistant: { connectionId: "test-ai" } });
+    await browser.updateSettings({ assistant: { connectionId: "test-ai" }${cardMode ? `, output: { bubble: { cardMode: ${JSON.stringify(cardMode)} } }` : ""} });
     const state = { current: "c1", running: null, notReadyReason: null, permissions: { mode: "default", rules: {} },
       conversations: [{ id: "c1", title: conversation.title, createdAtMs: conversation.createdAtMs, updatedAtMs: T, messageCount: conversation.messages.length }] };
     mockWindows(${JSON.stringify(window)});
@@ -599,7 +599,7 @@ test("when she wants to play and you're logged out, the chat gets a 要登录 ca
 
 test("in the floating window (and so in game) the 登录过期 card is only its summary: no iframe", async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 640 });
-  await openWithCard(page, "floating");
+  await openWithCard(page, "floating", LOGIN_CARD, "summary");
   await expect(page.getByTestId("floating")).toBeAttached();
   await page.evaluate("window.showExpired()");
   const turn = page.locator(`[data-testid="floating-turn"][data-push="music:${KEY}"]`);
@@ -631,4 +631,87 @@ test("the mini page's address is only the sidebar's: it is not one of the plugin
   await expect(page.getByTestId("sidebar-plugin-app")).toHaveAttribute("data-builtin", "true");
   // 内置插件不标来源（和以前的小播放条一样）
   await expect(page.getByTestId("sidebar-plugin-app-source")).toHaveCount(0);
+});
+
+test("bottom docked player bar, single scrollbar, play modes, seek, queue actions, and synced lyrics view", async ({ page }, testInfo) => {
+  const app = await openMusic(page, "&mockMusic=playing");
+  const bar = app.getByTestId("music-player-bar");
+  await expect(bar).toHaveAttribute("data-status", "playing");
+
+  // 1. 消除双滚动条：宿主外层 main 不出现滚动条，mcp-app-frame 占满视口，播放条固定在页面底部
+  await expect(page.getByTestId("bridge-plugin-app").getByTestId("mcp-app-frame")).toHaveAttribute("data-fill", "true");
+  const outerScroll = await page.locator("main").evaluate((el) => ({
+    overflowY: getComputedStyle(el).overflowY,
+    scrollable: el.scrollHeight > el.clientHeight + 1,
+  }));
+  expect(outerScroll.overflowY).toBe("hidden");
+  expect(outerScroll.scrollable).toBe(false);
+
+  const layout = await app.evaluate(() => {
+    const doc = document.documentElement;
+    const content = document.getElementById("content")!;
+    const barEl = document.getElementById("bar")!;
+    const contentRect = content.getBoundingClientRect();
+    const barRect = barEl.getBoundingClientRect();
+    return {
+      docOverflows: doc.scrollHeight > window.innerHeight + 1,
+      contentOverflowY: getComputedStyle(content).overflowY,
+      barBelowContent: barRect.top >= contentRect.bottom - 2,
+      barAtBottom: Math.abs(barRect.bottom - window.innerHeight) <= 4,
+    };
+  });
+  expect(layout.docOverflows).toBe(false);
+  expect(layout.contentOverflowY).toBe("auto");
+  expect(layout.barBelowContent).toBe(true);
+  expect(layout.barAtBottom).toBe(true);
+
+  // 2. 切换 4 种播放模式
+  const modeBtn = bar.getByTestId("music-player-mode");
+  await expect(modeBtn).toHaveAttribute("data-mode", "loop");
+  await modeBtn.click();
+  await expect(modeBtn).toHaveAttribute("data-mode", "single");
+  await modeBtn.click();
+  await expect(modeBtn).toHaveAttribute("data-mode", "shuffle");
+  await modeBtn.click();
+  await expect(modeBtn).toHaveAttribute("data-mode", "order");
+  await modeBtn.click();
+  await expect(modeBtn).toHaveAttribute("data-mode", "loop");
+
+  // 3. 拖动进度条跳转进度（调用 music.seek）
+  const progress = bar.getByTestId("music-player-progress");
+  await progress.evaluate((el: HTMLInputElement) => {
+    el.value = "32000";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(bar.getByTestId("music-player-time")).toContainText("0:32");
+
+  // 4. 打开「正在播放 / 歌词详情页」：高亮当前句、点击歌词行跳进度、Esc 收起
+  await bar.getByTestId("music-open-lyrics").click();
+  const nowPlaying = app.getByTestId("music-now-playing");
+  await expect(nowPlaying).toHaveAttribute("aria-hidden", "false");
+  await expect(nowPlaying.getByTestId("music-now-playing-title")).toHaveText("晴天（翻唱）");
+  const lyricLines = nowPlaying.getByTestId("music-lyric-line");
+  await expect(lyricLines).toHaveCount(5);
+  // 0:32 应高亮第 3 句（timeMs = 30000）
+  await expect(lyricLines.nth(2)).toHaveAttribute("data-active", "true");
+  await expect.poll(() => nowPlaying.evaluate((el) => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.98);
+  await screenshot(page, { path: shot(testInfo, "music-now-playing-lyrics") });
+
+  // 点击第 5 句歌词（timeMs = 95000 = 1:35）：自动调用 music.seek 跳转并切换高亮
+  await lyricLines.nth(4).click();
+  await expect(lyricLines.nth(4)).toHaveAttribute("data-active", "true");
+  await expect(bar.getByTestId("music-player-time")).toContainText("1:35");
+
+  await page.keyboard.press("Escape");
+  await expect(nowPlaying).toHaveAttribute("aria-hidden", "true");
+
+  // 5. 队列抽屉：移除单曲 + 清空队列
+  await bar.getByTestId("music-player-queue").click();
+  const queue = app.getByTestId("music-queue");
+  await expect(queue.getByTestId("music-queue-item")).toHaveCount(10);
+  await queue.getByTestId("music-queue-item").last().getByTestId("music-queue-remove").click({ force: true });
+  await expect(queue.getByTestId("music-queue-item")).toHaveCount(9);
+  await queue.getByTestId("music-queue-clear").click();
+  await expect(bar).toBeHidden();
 });

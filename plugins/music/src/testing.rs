@@ -8,8 +8,8 @@ use async_trait::async_trait;
 
 use crate::app::{Build, Deck, Netease, OnState};
 use crate::{
-    Account, MusicError, MusicProvider, PlayOutcome, Playable, PlayerState, Playlist, QrPoll,
-    QrStart, Quality, SessionStore, Status, StreamInfo, Track,
+    Account, LyricLine, Lyrics, MusicError, MusicProvider, PlayMode, PlayOutcome, Playable,
+    PlayerState, Playlist, QrPoll, QrStart, Quality, SessionStore, Status, StreamInfo, Track,
 };
 
 /// 一份“登录过”的凭据（假的 Cookie）。
@@ -114,6 +114,33 @@ impl MusicProvider for FakeNetease {
     async fn is_liked(&self, _: &str) -> Result<bool, MusicError> {
         Ok(false)
     }
+    async fn lyrics(&self, track_id: &str) -> Result<Lyrics, MusicError> {
+        if track_id == "ne:inst" {
+            return Ok(Lyrics {
+                synced: false,
+                instrumental: true,
+                lines: Vec::new(),
+                plain: "纯音乐，请欣赏".into(),
+            });
+        }
+        Ok(Lyrics {
+            synced: true,
+            instrumental: false,
+            lines: vec![
+                LyricLine {
+                    time_ms: 0,
+                    text: "故事的小黄花".into(),
+                    translation: Some("Little yellow flower of the story".into()),
+                },
+                LyricLine {
+                    time_ms: 15_000,
+                    text: "从出生那年就飘着".into(),
+                    translation: None,
+                },
+            ],
+            plain: "故事的小黄花\n从出生那年就飘着".into(),
+        })
+    }
 }
 
 #[async_trait]
@@ -133,6 +160,7 @@ impl Netease for FakeNetease {
 /// 假播放器：放了就是“在放”（不出声）；`play_delay_ms` 让放歌慢一点（测同时进行的调用）。
 pub struct FakeDeck {
     pub state: Mutex<PlayerState>,
+    pub queue: Mutex<Vec<Track>>,
     pub on_state: OnState,
     /// 现在压低着。
     pub ducked: AtomicBool,
@@ -161,10 +189,11 @@ impl FakeDeck {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
         let started = tracks.get(index).cloned();
+        *self.queue.lock().unwrap() = tracks.clone();
         self.change(|s| {
             s.status = Status::Playing;
             s.track = started.clone();
-            s.duration_ms = 269_000;
+            s.duration_ms = started.as_ref().map(|t| t.duration_ms).unwrap_or(269_000);
             s.position_ms = 0;
             s.index = index;
             s.queue_len = tracks.len();
@@ -184,6 +213,12 @@ impl Deck for FakeDeck {
     }
     fn set_volume(&self, volume: u8) {
         self.change(|s| s.volume = volume);
+    }
+    fn mode(&self) -> PlayMode {
+        self.state.lock().unwrap().mode
+    }
+    fn set_mode(&self, mode: PlayMode) {
+        self.change(|s| s.mode = mode);
     }
     fn duck(&self, on: bool) {
         self.ducked.store(on, Ordering::SeqCst);
@@ -233,7 +268,61 @@ impl Deck for FakeDeck {
         Ok(PlayOutcome::default())
     }
     fn seek(&self, ms: u64) {
-        self.change(|s| s.position_ms = ms);
+        self.change(|s| {
+            s.position_ms = if s.duration_ms > 0 {
+                ms.min(s.duration_ms)
+            } else {
+                ms
+            };
+        });
+    }
+    async fn play_index(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        let tracks = self.queue.lock().unwrap().clone();
+        if index >= tracks.len() {
+            return Ok(PlayOutcome::default());
+        }
+        let source = self.state.lock().unwrap().source.clone();
+        Ok(self.start(tracks, index, source).await)
+    }
+    async fn remove_at(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        let mut tracks = self.queue.lock().unwrap().clone();
+        if index >= tracks.len() {
+            return Ok(PlayOutcome::default());
+        }
+        tracks.remove(index);
+        *self.queue.lock().unwrap() = tracks.clone();
+        if tracks.is_empty() {
+            self.stop();
+            return Ok(PlayOutcome::default());
+        }
+        let cur = self.state.lock().unwrap().index;
+        let next_idx = if index < cur {
+            cur - 1
+        } else {
+            cur.min(tracks.len() - 1)
+        };
+        let started = tracks.get(next_idx).cloned();
+        self.change(|s| {
+            s.index = next_idx;
+            s.queue_len = tracks.len();
+            s.track = started.clone();
+        });
+        Ok(PlayOutcome {
+            started,
+            skipped: Vec::new(),
+        })
+    }
+    fn clear_queue(&self) {
+        self.queue.lock().unwrap().clear();
+        self.change(|s| {
+            s.status = Status::Idle;
+            s.track = None;
+            s.index = 0;
+            s.queue_len = 0;
+            s.position_ms = 0;
+            s.duration_ms = 0;
+            s.source = None;
+        });
     }
     async fn like(&self, _: bool) -> Result<(), MusicError> {
         Ok(())
@@ -242,7 +331,10 @@ impl Deck for FakeDeck {
         self.state.lock().unwrap().clone()
     }
     fn queue(&self) -> (Vec<Track>, usize) {
-        (Vec::new(), 0)
+        (
+            self.queue.lock().unwrap().clone(),
+            self.state.lock().unwrap().index,
+        )
     }
 }
 
@@ -254,6 +346,7 @@ pub fn idle() -> PlayerState {
         position_ms: 0,
         duration_ms: 0,
         volume: 70,
+        mode: PlayMode::Loop,
         index: 0,
         queue_len: 0,
         liked: false,
@@ -281,6 +374,7 @@ impl Built {
             });
             let deck = Arc::new(FakeDeck {
                 state: Mutex::new(idle()),
+                queue: Mutex::new(Vec::new()),
                 on_state,
                 ducked: AtomicBool::new(false),
                 stops: AtomicUsize::new(0),

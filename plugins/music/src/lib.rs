@@ -19,6 +19,7 @@ pub mod app;
 mod cache;
 pub mod log;
 pub mod login;
+pub mod lyrics;
 pub mod netease;
 mod player;
 pub mod qr;
@@ -35,8 +36,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+pub use lyrics::{LyricLine, Lyrics};
 pub use netease::NeteaseProvider;
-pub use player::{PlayOutcome, Player, PlayerState, Status, DUCK_GAIN, MAX_TRIES};
+pub use player::{PlayMode, PlayOutcome, Player, PlayerState, Status, DUCK_GAIN, MAX_TRIES};
 
 /// 一首歌。`id` 带来源前缀（`ne:12345`）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -262,6 +264,8 @@ pub trait MusicProvider: Send + Sync {
     async fn like(&self, track_id: &str, like: bool) -> Result<(), MusicError>;
     /// 这首歌在不在“我喜欢的音乐”里（没登录是 false）。
     async fn is_liked(&self, track_id: &str) -> Result<bool, MusicError>;
+    /// 获取一首歌的歌词（按 songId 缓存）。
+    async fn lyrics(&self, track_id: &str) -> Result<Lyrics, MusicError>;
 }
 
 /// 拆开带前缀的 ID：`ne:123` → `("ne", "123")`。
@@ -316,6 +320,10 @@ pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 
 /// 她放歌的工具（以前叫 `music`）。
 pub const TOOL_PLAYER: &str = "music.player";
+/// 播放模式 / 进度跳转 / 歌词查询（给伙伴、自动化、外部 Agent、页面）。
+pub const TOOL_MODE: &str = "music.mode";
+pub const TOOL_SEEK: &str = "music.seek";
+pub const TOOL_LYRICS: &str = "music.lyrics";
 /// 只给页面的工具。
 pub const TOOL_STATE: &str = "music.state";
 pub const TOOL_LOGIN_START: &str = "music.login_start";
@@ -368,10 +376,11 @@ pub fn playback_change(tool: &str, arguments: &serde_json::Value) -> Option<bool
         .unwrap_or("");
     match (tool, action) {
         (TOOL_PLAY, _) => Some(true),
-        (TOOL_PLAYER | TOOL_CONTROL, "play" | "resume" | "next" | "previous" | "toggle") => {
-            Some(true)
-        }
-        (TOOL_PLAYER | TOOL_CONTROL, "pause" | "stop") => Some(false),
+        (
+            TOOL_PLAYER | TOOL_CONTROL,
+            "play" | "resume" | "next" | "previous" | "toggle" | "queue_play",
+        ) => Some(true),
+        (TOOL_PLAYER | TOOL_CONTROL, "pause" | "stop" | "queue_clear") => Some(false),
         _ => None,
     }
 }

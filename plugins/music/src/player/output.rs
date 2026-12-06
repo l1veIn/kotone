@@ -18,6 +18,9 @@ pub(crate) struct Control {
     /// 源采样率（解码出来才知道）。
     pub rate: AtomicU32,
     seek: Mutex<Option<u64>>,
+    /// 已请求但解码线程尚未落地的目标毫秒（让刚调 `seek` 后马上读状态不跳回旧位置）。
+    pending_seek_ms: AtomicU64,
+    has_pending_seek: AtomicBool,
 }
 
 impl Control {
@@ -37,6 +40,8 @@ impl Control {
     }
 
     pub(crate) fn request_seek(&self, ms: u64) {
+        self.pending_seek_ms.store(ms, Ordering::SeqCst);
+        self.has_pending_seek.store(true, Ordering::SeqCst);
         *self.seek.lock().unwrap() = Some(ms);
     }
 
@@ -44,7 +49,20 @@ impl Control {
         self.seek.lock().unwrap().take()
     }
 
+    pub(crate) fn finish_seek(&self, consumed_frames: Option<u64>) {
+        if let Some(at) = consumed_frames {
+            self.consumed.store(at, Ordering::Relaxed);
+        }
+        // 若期间没有更新的 seek 请求，才清掉挂起标记
+        if self.seek.lock().unwrap().is_none() {
+            self.has_pending_seek.store(false, Ordering::SeqCst);
+        }
+    }
+
     pub(crate) fn position_ms(&self) -> u64 {
+        if self.has_pending_seek.load(Ordering::SeqCst) {
+            return self.pending_seek_ms.load(Ordering::SeqCst);
+        }
         let rate = self.rate.load(Ordering::Relaxed) as u64;
         (self.consumed.load(Ordering::Relaxed) * 1000)
             .checked_div(rate)
@@ -314,7 +332,10 @@ mod tests {
         control.consumed.store(44_100 * 3, Ordering::Relaxed);
         assert_eq!(control.position_ms(), 3000);
         control.request_seek(1234);
+        assert_eq!(control.position_ms(), 1234);
         assert_eq!(control.take_seek(), Some(1234));
         assert_eq!(control.take_seek(), None);
+        control.finish_seek(Some(44_100 * 2));
+        assert_eq!(control.position_ms(), 2000);
     }
 }

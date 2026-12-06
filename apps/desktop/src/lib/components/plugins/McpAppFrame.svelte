@@ -151,13 +151,15 @@
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
 
-  let { uri, pluginId = null, displayMode, data = null, params = {}, onOpenPage, onRequestFullscreen, minHeight, maxHeight, onPhase, onSize, eager = false }: {
+  let { uri, pluginId = null, displayMode, fill = false, data = null, params = {}, onOpenPage, onRequestFullscreen, minHeight, maxHeight, onPhase, onSize, eager = false }: {
     /** `ui://kotone/<插件>/<页面>`；第三方插件的是它的服务器给的 `ui://` 地址。 */
     uri: string;
     /** 知道是哪个插件的页面时写上（第三方插件的插件页）：两个服务器给了同一个地址时后端不猜。 */
     pluginId?: string | null;
     /** fullscreen：插件页、右侧栏（宽度占满，高度跟 App 报的走、至少 22rem，外面的页面滚）；inline：聊天卡片（高度跟 App 报的走，不在里面滚；聊天页防呆上限 2000）。 */
     displayMode: "inline" | "fullscreen";
+    /** fullscreen 时占满容器高度（由 App 内部滚动，不拉高外层，避免双滚动条）。 */
+    fill?: boolean;
     /**
      * 工具结果给页面的数据（structuredContent）：有就在握手后推给 App。null 而 `params` 有东西（她 `ui.open` 带参数打开、
      * 别处跳过来）时宿主先替 App 调这一页的工具再推（App 照样只认推来的结果）；都没有 = App 自己去取。
@@ -197,7 +199,8 @@
   /** 聊天页里点了“展开”（不再截）。 */
   let expanded = $state(false);
   const inline = $derived(displayMode === "inline");
-  /** iframe 的高：App 要多高给多高（里面就没有可滚的）。 */
+  const fillViewport = $derived(!inline && fill);
+  /** iframe 的高：App 要多高给多高（里面就没有可滚的）；fill 模式下占满父容器。 */
   const natural = $derived(inline ? Math.max(minHeight ?? INLINE_MIN, height) : Math.max(FULL_MIN, height));
   /** 外面这一块最高多高：侧栏底部写明的，聊天页里防呆上限（展开了不截），完整页面不截。 */
   const cap = $derived(!inline ? Infinity : maxHeight ? maxHeight : expanded ? Infinity : INLINE_CAP);
@@ -207,7 +210,8 @@
   let plugin = $state("");
 
   $effect(() => {
-    if (frameElement) frameElement.style.height = `${natural}px`;
+    if (!frameElement) return;
+    frameElement.style.height = fillViewport ? "100%" : `${natural}px`;
   });
   /** 截了一截的卡片：原地展开。 */
   function more() {
@@ -242,10 +246,11 @@
     });
   }
 
-  /** 容器尺寸：宽度固定，高度不限（App 要多高宿主给多高，宿主自己在外面截，App 不用在里面滚）；侧栏底部写明最高多高。 */
+  /** 容器尺寸：宽度固定，高度不限（App 要多高宿主给多高，宿主自己在外面截，App 不用在里面滚）；fill 模式告诉 App 容器高；侧栏底部写明最高多高。 */
   const dimensions = (): McpUiHostContext["containerDimensions"] => {
     const width = Math.round(container?.clientWidth ?? 0);
-    const limit = inline && maxHeight ? { maxHeight } : {};
+    const clientHeight = fillViewport ? Math.round(container?.clientHeight ?? 0) : 0;
+    const limit = inline && maxHeight ? { maxHeight } : clientHeight > 0 ? { height: clientHeight } : {};
     return (width ? { width, ...limit } : limit) as McpUiHostContext["containerDimensions"];
   };
   $effect(() => onPhase?.(phase));
@@ -337,10 +342,10 @@
       frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
       frame.setAttribute("referrerpolicy", "no-referrer");
       frame.setAttribute("data-testid", "mcp-app-iframe");
-      // 卡片：iframe 一直是 App 的整个高度，自己不出滚动条，滚轮交给外面（完整页面不报高度的第三方 App 还能在里面滚）
-      if (displayMode === "inline") frame.setAttribute("scrolling", "no");
+      // 卡片和 fill 模式：iframe 自身不出滚动条，避免双滚动条
+      if (displayMode === "inline" || fillViewport) frame.setAttribute("scrolling", "no");
       frame.title = uri;
-      frame.style.cssText = `display:block;width:100%;height:${natural}px;border:0;background:transparent;color-scheme:normal`;
+      frame.style.cssText = `display:block;width:100%;height:${fillViewport ? "100%" : `${natural}px`};border:0;background:transparent;color-scheme:normal`;
       container.appendChild(frame);
       frameElement = frame;
 
@@ -534,9 +539,9 @@
   });
 </script>
 
-<div class="relative w-full" data-testid="mcp-app-frame" data-uri={uri} data-plugin={plugin} data-display={displayMode}
-  data-phase={phase} data-clipped={clipped} out:handOff|global>
-  <div bind:this={container} class="relative w-full overflow-hidden" class:clipped style:height={`${shownHeight}px`}>
+<div class="relative w-full {fillViewport ? 'flex h-full min-h-0 flex-1 flex-col overflow-hidden' : ''}" data-testid="mcp-app-frame" data-uri={uri} data-plugin={plugin} data-display={displayMode}
+  data-fill={fillViewport ? "true" : undefined} data-phase={phase} data-clipped={clipped} out:handOff|global>
+  <div bind:this={container} class="relative w-full overflow-hidden {fillViewport ? 'h-full min-h-0 flex-1' : ''}" class:clipped style:height={fillViewport ? undefined : `${shownHeight}px`}>
     {#if phase === "waiting" || phase === "loading"}
       <div class="pointer-events-none absolute inset-0 animate-pulse rounded-lg bg-muted/40"></div>
     {:else if phase === "failed"}

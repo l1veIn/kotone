@@ -26,6 +26,8 @@
   const pages = $derived(bridgeOf(plugin)?.pages ?? []);
   /** 页面自己带导航（清单 `[ui] app_nav`）：不画一排切换。 */
   const appNav = $derived(!!bridgeOf(plugin)?.appNav);
+  /** 页面占满可视区并在内部自己滚（清单 `[ui] fill`）：外层宿主不滚动、避免双滚动条。 */
+  const fill = $derived(!!bridgeOf(plugin)?.fill);
   /** 跟着插件页一起来的那一页（设置页的地址不算：那是打开设置）。 */
   function firstPage(): string | null {
     const want = open?.params.page;
@@ -82,7 +84,7 @@
   });
 </script>
 
-<div class="flex min-h-full flex-col" data-testid="bridge-plugin-page" data-plugin-id={id}>
+<div class="flex {fill ? 'h-full min-h-0 flex-1 overflow-hidden' : 'min-h-full'} flex-col" data-testid="bridge-plugin-page" data-plugin-id={id}>
   {#if !on}
     <p class="m-0 px-6 py-8 text-sm text-muted-foreground" data-testid="bridge-plugin-off">{m.system_mcp_off_note()}</p>
   {:else if shown}
@@ -111,8 +113,8 @@
       </section>
     {:else}
       {#key appNav ? `${shown}#${opened}` : shown}
-        <div class="min-h-0 flex-1" data-testid="bridge-plugin-app" data-uri={shown}>
-          <McpAppFrame uri={shown} pluginId={id} displayMode="fullscreen" onOpenPage={openPage} />
+        <div class="min-h-0 flex-1 {fill ? 'flex flex-col overflow-hidden' : ''}" data-testid="bridge-plugin-app" data-uri={shown}>
+          <McpAppFrame uri={shown} pluginId={id} displayMode="fullscreen" {fill} onOpenPage={openPage} />
         </div>
       {/key}
     {/if}

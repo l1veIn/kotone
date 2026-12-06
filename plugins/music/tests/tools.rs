@@ -213,8 +213,11 @@ async fn her_play_sounds_at_once_and_is_marked_player_started() {
     assert_eq!(state["status"], "playing");
     assert_eq!(state["track"], "晴天 - 周杰伦");
     assert_eq!(state["source"], "晴天");
+    assert_eq!(state["mode"], "loop");
     assert_eq!(state["durationSec"], 269);
+    assert_eq!(state["durationMs"], 269_000);
     assert_eq!(state["positionSec"], 0);
+    assert_eq!(state["positionMs"], 0);
 
     call(&host, music::TOOL_PLAYER, json!({"action": "pause"})).await;
     assert!(host.player_started().is_empty(), "暂停：标记去掉");
@@ -325,6 +328,109 @@ async fn changed_settings_reach_the_player() {
     host.close().await;
 }
 
+/// 新增工具与队列控制：`music.mode`、`music.seek`、`music.lyrics`、以及 `music.control` 的队列播放/删除/清空。
+#[tokio::test]
+async fn mode_seek_lyrics_and_queue_tools_work_and_update_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let built = Built::default();
+    let host = host_with(&built, true, dir.path(), logged_in_before()).await;
+    eventually("登录了", || {
+        state_field(&host, "loggedIn") == json!(true)
+    })
+    .await;
+
+    // 默认播放模式：loop；支持查询与切换全部 4 种模式
+    let cur = call(&host, music::TOOL_MODE, json!({})).await;
+    assert_eq!(cur, json!({"mode": "loop", "label": "列表循环"}));
+    for (mode, label) in [
+        ("single", "单曲循环"),
+        ("shuffle", "随机播放"),
+        ("order", "顺序播放"),
+        ("loop", "列表循环"),
+    ] {
+        let switched = call(&host, music::TOOL_MODE, json!({"mode": mode})).await;
+        assert_eq!(switched, json!({"mode": mode, "label": label}));
+        eventually("状态表同步模式", || {
+            state_field(&host, "mode") == json!(mode)
+        })
+        .await;
+    }
+
+    // 没在放歌时：seek 报错；lyrics 不传 id 报错，传 id 可查纯音乐
+    assert!(
+        host.call_tool(music::TOOL_SEEK, json!({"positionSeconds": 10}))
+            .await
+            .unwrap()
+            .is_error
+    );
+    assert!(
+        host.call_tool(music::TOOL_LYRICS, json!({}))
+            .await
+            .unwrap()
+            .is_error
+    );
+    let inst = call(&host, music::TOOL_LYRICS, json!({"id": "ne:inst"})).await;
+    assert_eq!(inst["instrumental"], true);
+    assert_eq!(inst["synced"], false);
+
+    // 放两首歌后测 seek（含秒/毫秒/钳位）与 lyrics（默认当前曲）
+    call(
+        &host,
+        music::TOOL_PLAY,
+        json!({"tracks": [track("2", "晴天"), track("3", "七里香")], "index": 0}),
+    )
+    .await;
+    let sought = call(&host, music::TOOL_SEEK, json!({"positionSeconds": 45.5})).await;
+    assert_eq!(sought["positionMs"], 45_500);
+    assert_eq!(sought["durationMs"], 269_000);
+    eventually("状态表同步进度", || {
+        state_field(&host, "positionMs") == json!(45_500)
+    })
+    .await;
+
+    let clamped = call(&host, music::TOOL_SEEK, json!({"positionMs": 999_999})).await;
+    assert_eq!(clamped["positionMs"], 269_000);
+
+    let lyr = call(&host, music::TOOL_LYRICS, json!({})).await;
+    assert_eq!(lyr["songId"], "ne:2");
+    assert_eq!(lyr["title"], "晴天");
+    assert_eq!(lyr["synced"], true);
+    assert_eq!(lyr["instrumental"], false);
+    assert_eq!(lyr["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        lyr["lines"][0]["translation"],
+        "Little yellow flower of the story"
+    );
+
+    // 队列：切歌、删歌、清空
+    call(
+        &host,
+        music::TOOL_CONTROL,
+        json!({"action": "queue_play", "value": 1}),
+    )
+    .await;
+    let q = call(&host, music::TOOL_QUEUE, json!({})).await;
+    assert_eq!(q["index"], 1);
+    assert_eq!(q["tracks"].as_array().unwrap().len(), 2);
+
+    call(
+        &host,
+        music::TOOL_CONTROL,
+        json!({"action": "queue_remove", "value": 0}),
+    )
+    .await;
+    let q = call(&host, music::TOOL_QUEUE, json!({})).await;
+    assert_eq!(q["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(q["index"], 0);
+
+    call(&host, music::TOOL_CONTROL, json!({"action": "queue_clear"})).await;
+    let q = call(&host, music::TOOL_QUEUE, json!({})).await;
+    assert!(q["tracks"].as_array().unwrap().is_empty());
+    assert_eq!(built.deck().state().status, Status::Idle);
+
+    host.close().await;
+}
+
 // ---------- 清单、自带的自动化、卡片、技能、英文 ----------
 
 #[test]
@@ -350,21 +456,28 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         manifest.activation,
         Some(Activation::Mode(ActivationMode::Always))
     );
-    let player = manifest
-        .tools
-        .iter()
-        .find(|t| t.name == music::TOOL_PLAYER)
-        .unwrap();
-    assert_eq!(
-        player.visible_to,
-        [
-            Audience::Companion,
-            Audience::Automation,
-            Audience::External,
-            Audience::Page
-        ],
-        "和以前的 music 一样谁都给"
-    );
+    for public_tool in [
+        music::TOOL_PLAYER,
+        music::TOOL_MODE,
+        music::TOOL_SEEK,
+        music::TOOL_LYRICS,
+    ] {
+        let tool = manifest
+            .tools
+            .iter()
+            .find(|t| t.name == public_tool)
+            .unwrap_or_else(|| panic!("缺少工具 {public_tool}"));
+        assert_eq!(
+            tool.visible_to,
+            [
+                Audience::Companion,
+                Audience::Automation,
+                Audience::External,
+                Audience::Page
+            ],
+            "{public_tool} 四出口均可见"
+        );
+    }
     let page_only: Vec<&str> = manifest
         .tools
         .iter()
@@ -540,7 +653,11 @@ fn the_pages_carry_their_translations_and_use_the_plugin_tools() {
         assert_eq!(app.matches(music::MESSAGES_SLOT).count(), 1);
         assert!(!html.contains(music::MESSAGES_SLOT));
         let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-        let end = start + html[start..].find(";\n").unwrap();
+        let end = start
+            + html[start..]
+                .find(";\n")
+                .or_else(|| html[start..].find(";\r\n"))
+                .unwrap();
         let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
         assert_eq!(embedded["en"][key], english);
         assert!(!html[start..end].contains("</"));
@@ -582,6 +699,9 @@ fn the_pages_carry_their_translations_and_use_the_plugin_tools() {
         (
             music::HOME_APP,
             &[
+                music::TOOL_MODE,
+                music::TOOL_SEEK,
+                music::TOOL_LYRICS,
                 music::TOOL_STATE,
                 music::TOOL_LOGIN_START,
                 music::TOOL_LOGIN_CANCEL,

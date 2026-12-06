@@ -48,6 +48,7 @@
 
   let { id, open = null }: { id: string; open?: { params: Record<string, unknown>; n: number } | null } = $props();
   const plugin = $derived($pluginsStore.find((p) => p.manifest.id === id));
+  const fill = $derived(!!bridgeOf(plugin)?.fill);
   const ui = $derived(pluginUiOf(plugin));
   const Page = $derived(ui?.page);
   const Settings = $derived(ui?.settings);
@@ -177,7 +178,7 @@
   });
 </script>
 
-<div class="flex min-h-full flex-col" data-testid="plugin-page" data-plugin-id={id} data-view={showSettings ? "settings" : "app"}>
+<div class="flex {fill ? 'h-full overflow-hidden' : 'min-h-full'} flex-col" data-testid="plugin-page" data-plugin-id={id} data-view={showSettings ? "settings" : "app"}>
   <!-- 宿主的栏：返回、名字；插件有设置时右边一个“设置” -->
   <div class="flex h-9 shrink-0 items-center gap-2 border-b border-hairline px-3" data-testid="plugin-app-bar">
     <button type="button" data-testid="plugin-page-back" title={m.shell_plugin_back()} aria-label={m.shell_plugin_back()}
@@ -215,14 +216,14 @@
     </div>
   </div>
   <!-- App 的位置：插件自己的界面，宿主不加边距、标题、样式 -->
-  <div class="relative min-h-0 flex-1" data-testid="plugin-app">
+  <div class="relative min-h-0 flex-1 {fill ? 'flex flex-col overflow-hidden' : ''}" data-testid="plugin-app">
     {#if plugin && Page}
       <!-- 玩家在 App 里点了：宿主记下（ADR 061 第 3 期，只有这之后的那一次页面调用能替玩家对她说话） -->
-      <div class:hidden={showSettings} class="min-h-full" use:pluginClicks={id}>
+      <div class:hidden={showSettings} class="{fill ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'min-h-full'}" use:pluginClicks={id}>
         <Page {plugin} open={loginOpen ?? open} openSettings={hasSettings ? openSettings : undefined} />
       </div>
       {#if showSettings && hasSettings}
-        <div data-testid="plugin-settings">
+        <div data-testid="plugin-settings" class="{fill ? 'min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]' : ''}">
           {#if form}
             <!-- 清单声明的设置（最上面），下面是“这个插件带的自动化”（ADR 067） -->
             <div class="ui-scope mx-auto w-full max-w-3xl px-6 pt-6 text-foreground">

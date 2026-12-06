@@ -24,13 +24,37 @@ effect = "local"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, required = ["action"], properties = { action = { enum = ["play", "pause", "resume", "next", "previous", "stop", "volume", "now", "like"] }, query = { type = "string", maxLength = 100, description = "play：要搜的歌名 / 歌手" }, from = { enum = ["daily", "liked", "fm", "playlist"], description = "play：不搜歌，放这里的歌" }, playlist = { type = "string", maxLength = 100, description = "from = playlist 时：歌单名（玩家自己的或收藏的）" }, value = { type = "integer", minimum = 0, maximum = 100, description = "volume：音量 0–100" } } }
 
+[[tools]]
+name = "music.mode"
+title = "播放模式"
+description = "查询或切换网易云音乐播放模式：loop（列表循环，默认）、single（单曲循环）、shuffle（随机播放）、order（顺序播放）。不传 mode 时查询当前模式；返回 { mode, label }。"
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { mode = { type = "string", enum = ["loop", "single", "shuffle", "order"], description = "要切换到的播放模式；不传则查询当前模式" } } }
+
+[[tools]]
+name = "music.seek"
+title = "跳转播放进度"
+description = "把正在放的歌跳转到指定进度（自动钳位到 [0, durationMs]）：传 positionMs（毫秒）或 positionSeconds（秒），二选一；返回跳转后的播放状态。"
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { positionMs = { type = "integer", minimum = 0, description = "目标进度（毫秒），与 positionSeconds 二选一" }, positionSeconds = { type = "number", minimum = 0, description = "目标进度（秒），与 positionMs 二选一" } } }
+
+[[tools]]
+name = "music.lyrics"
+title = "获取歌词"
+description = "获取歌曲的同步 LRC 歌词与译文（按歌曲 ID 缓存）。不传 id 时默认取当前正在放的歌；返回 { songId, title, artist, synced, instrumental, lines, plain }。"
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { id = { type = "string", maxLength = 64, description = "歌曲 ID（如 ne:12345）；不传则取当前正在放的歌" } } }
+
 # 下面的只给页面（音乐页、左侧栏的小播放条、“登录过期”的卡片），都是玩家在页面上点的（页面调用记为玩家，不问；她、自动化、
 # 外部 Agent 看不到它们）。影响分级照实写（第 4 步 4b，4a 待定 3）：读的是 read；登录、退出、放歌、控制、换音质动本机（local，
 # 外壳 builtin.rs 里配同一档的副作用标记）。只给页面的工具不进任何权限表、询问规则，玩家看到的不变。
 [[tools]]
 name = "music.state"
 title = "网易云音乐的状态"
-description = "Everything the music pages show: provider, account {id, nickname, avatarUrl, vip} or null, login {stage, qrSvg, message}, player {status, track, positionMs, durationMs, volume, index, queueLength, liked, source, error}, quality."
+description = "Everything the music pages show: provider, account {id, nickname, avatarUrl, vip} or null, login {stage, qrSvg, message}, player {status, track, positionMs, durationMs, volume, mode, index, queueLength, liked, source, error}, quality."
 effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", properties = {} }
@@ -96,7 +120,7 @@ input_schema = { type = "object", properties = { tracks = { type = "array" }, in
 [[tools]]
 name = "music.control"
 title = "控制播放"
-description = "Player bar: action pause / resume / toggle / next / previous / stop / seek (value ms) / volume (value 0-100, saved in the plugin settings) / like (value true/false). Returns the music state."
+description = "Player bar: action pause / resume / toggle / next / previous / stop / seek (value ms) / mode (value loop|single|shuffle|order) / queue_play (value index) / queue_remove (value index) / queue_clear / volume (value 0-100, saved in the plugin settings) / like (value true/false). Returns the music state."
 effect = "local"
 visible_to = ["page"]
 input_schema = { type = "object", properties = { action = { type = "string" }, value = {} } }
@@ -144,7 +168,10 @@ schema = { type = "object", properties = { nickname = { type = "string", descrip
 
 # 状态表（ADR 075）：放歌的核心实时态（变了才写；在放的时候进度每 5 秒写一次）。
 [state]
-schema = { type = "object", properties = { status = { type = "string", enum = ["idle", "loading", "playing", "paused", "error"], description = "播放器：idle 没在放、loading 在加载（切歌）、playing 在放、paused 暂停了、error 出错了" }, playing = { type = "boolean", description = "在出声（在放或在加载下一首）" }, track = { type = "string", description = "现在这首：“歌名 - 歌手”；没有歌时没有这个字段" }, source = { type = "string", description = "在放的是哪一组：每日推荐、歌单名、搜的词；没有时没有这个字段" }, positionSec = { type = "integer", description = "放到第几秒（秒）" }, durationSec = { type = "integer", description = "这首多长（秒）" }, volume = { type = "integer", description = "音量（0–100）" }, loggedIn = { type = "boolean", description = "登录了网易云" }, loginExpired = { type = "boolean", description = "登录过期了、还没重新登录" } } }
+schema = { type = "object", properties = { status = { type = "string", enum = ["idle", "loading", "playing", "paused", "error"], description = "播放器：idle 没在放、loading 在加载（切歌）、playing 在放、paused 暂停了、error 出错了" }, playing = { type = "boolean", description = "在出声（在放或在加载下一首）" }, track = { type = "string", description = "现在这首：“歌名 - 歌手”；没有歌时没有这个字段" }, source = { type = "string", description = "在放的是哪一组：每日推荐、歌单名、搜的词；没有时没有这个字段" }, mode = { type = "string", enum = ["loop", "single", "shuffle", "order"], description = "播放模式：loop 列表循环、single 单曲循环、shuffle 随机播放、order 顺序播放" }, positionSec = { type = "integer", description = "放到第几秒（秒）" }, positionMs = { type = "integer", description = "放到第几毫秒（毫秒）" }, durationSec = { type = "integer", description = "这首多长（秒）" }, durationMs = { type = "integer", description = "这首多长（毫秒）" }, volume = { type = "integer", description = "音量（0–100）" }, loggedIn = { type = "boolean", description = "登录了网易云" }, loginExpired = { type = "boolean", description = "登录过期了、还没重新登录" } } }
+
+[ui]
+fill = true
 
 # 音乐页（ADR 068 第 4 步 4b：原来外壳里的 Svelte 页面 ui://kotone/music/home）：搜歌、每日推荐、私人 FM、你的歌单、播放条、扫码登录。
 # 页面要显示网易云的封面（*.music.126.net）：资源的 _meta.ui.csp 声明（src/app.rs）。

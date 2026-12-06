@@ -10,13 +10,14 @@
   import { m } from "$lib/paraglide/messages.js";
   import McpAppFrame from "./McpAppFrame.svelte";
 
-  let { uri, pluginId = null, params = {}, data = null, compact = false, onOpen, onReplace, onFullscreen, onPhase }: {
+  let { uri, pluginId = null, params = {}, data = null, compact = false, fill = false, onOpen, onReplace, onFullscreen, onPhase }: {
     uri: string;
     /** 哪个插件的页面（知道时写上，交给 McpAppFrame）：走插件桥的插件的地址可能有两个服务器都给，后端不猜。 */
     pluginId?: string | null;
     params?: Record<string, unknown>;
     data?: unknown;
     compact?: boolean;
+    fill?: boolean;
     /** 页面里点进下一页（右侧栏、插件页各自决定放在哪）。 */
     onOpen?: (uri: string, params?: Record<string, unknown>, data?: unknown) => void;
     /** 页面记下自己现在的样子（返回到它时用）。 */
@@ -50,7 +51,7 @@
 </script>
 
 {#if !found && isBridgeAppUri(uri)}
-  <McpAppFrame {uri} {pluginId} {params} {data} displayMode={compact ? "inline" : "fullscreen"}
+  <McpAppFrame {uri} {pluginId} {params} {data} displayMode={compact ? "inline" : "fullscreen"} {fill}
     onOpenPage={openFromApp} onRequestFullscreen={onFullscreen} {onPhase} />
 {:else if View}
   <View {uri} {params} {data} {bridge} />

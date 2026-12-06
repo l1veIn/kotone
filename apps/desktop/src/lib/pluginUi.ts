@@ -142,6 +142,8 @@ export interface BuiltinBridge {
   cards?: { uri: string; title: string; page?: string }[];
   /** 页面自己带导航（清单 `[ui] app_nav`，第 4 步 8e）：插件页不画一排页面的切换。 */
   appNav?: boolean;
+  /** 页面占满可视区并在内部自己滚（清单 `[ui] fill`）：外层宿主不滚动、避免双滚动条。 */
+  fill?: boolean;
   /** 声明的热键（清单 `[[resources]] kind = "hotkey"`，第 4 步 8e）：插件页「设置」里每个一行“去绑键”。 */
   hotkeys?: { id: string; label: string; description: string }[];
   /** 声明了游戏信号的那个（游戏库）：侧栏「游戏库」放它的页面。 */

@@ -3,7 +3,7 @@
   // 右侧栏（叠在 stores/pluginPages.ts）和左侧栏的插件页（叠在页面自己的状态里）都用它。
   import { ArrowLeft, X } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
-  import { bridgeAppTitle, isKotoneView, viewOf } from "$lib/pluginUi";
+  import { bridgeAppTitle, bridgeOf, isKotoneView, viewOf } from "$lib/pluginUi";
   import { pluginClicks, pluginsStore } from "$lib/plugins";
   import { m } from "$lib/paraglide/messages.js";
   import PluginView from "./PluginView.svelte";
@@ -26,6 +26,9 @@
   const title = $derived(top ? (top.title || (viewOf(top.uri)?.view.title() ?? bridgeAppTitle(top.uri, $pluginsStore) ?? "")) : "");
   /** 这一页是哪个插件的（玩家在上面点了记给它）；Kotone 自己画的卡片不是插件的，不记。 */
   const clickOwner = $derived(top && !isKotoneView(top.uri) ? viewOf(top.uri)?.plugin : undefined);
+  const topFill = $derived(
+    !!top && $pluginsStore.some((p) => !!bridgeOf(p)?.fill && (p.manifest.id === top.plugin || bridgeOf(p)?.pages.some((pg) => pg.uri === top.uri))),
+  );
 </script>
 
 {#if top}
@@ -42,9 +45,9 @@
       {/if}
     </div>
     <!-- 玩家在页面里点了：宿主记下（ADR 061 第 3 期） -->
-    <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3" use:pluginClicks={clickOwner}>
+    <div class="min-h-0 flex-1 {topFill ? 'flex flex-col overflow-hidden' : 'overflow-y-auto px-3 py-3'}" use:pluginClicks={clickOwner}>
       {#key top.key}
-        <PluginView uri={top.uri} pluginId={top.plugin ?? null} params={top.params} data={top.data} onOpen={onPush} {onReplace} />
+        <PluginView uri={top.uri} pluginId={top.plugin ?? null} params={top.params} data={top.data} fill={topFill} onOpen={onPush} {onReplace} />
       {/key}
     </div>
   </div>

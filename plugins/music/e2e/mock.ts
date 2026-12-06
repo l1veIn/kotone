@@ -53,11 +53,15 @@ export const musicManifest: PluginManifest = {
 export const musicBridge = {
   i18n: { default: "zh-CN", messages: { en } },
   pages: [{ uri: HOME_PAGE, title: "网易云音乐" }],
+  fill: true,
   library: false,
   sidebar: { uri: MINI_PAGE },
   // 工具的显示名（清单 [[tools]] title）
   tools: [
     { name: "music.player", title: "放歌" },
+    { name: "music.mode", title: "播放模式" },
+    { name: "music.seek", title: "跳转播放进度" },
+    { name: "music.lyrics", title: "获取歌词" },
     { name: "music.state", title: "网易云音乐的状态" },
     { name: "music.login_start", title: "登录网易云音乐" },
     { name: "music.login_cancel", title: "取消登录" },
@@ -76,6 +80,9 @@ export const musicBridge = {
 const PAGE_TOOLS = ["state", "login_start", "login_cancel", "logout", "search", "home", "playlist", "play", "control", "queue", "set_quality"];
 export const musicTools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
   { name: "music.player", needs: [], visibility: ["model", "app"], page: null },
+  { name: "music.mode", needs: [], visibility: ["model", "app"], page: null },
+  { name: "music.seek", needs: [], visibility: ["model", "app"], page: null },
+  { name: "music.lyrics", needs: [], visibility: ["model", "app"], page: null },
   ...PAGE_TOOLS.map((t) => ({ name: `music.${t}`, needs: [], visibility: ["app"] as PluginVisibility[], page: null })),
 ];
 
@@ -105,9 +112,16 @@ interface Track { id: string; name: string; artists: string[]; album: string; co
 interface Playlist { id: string; name: string; coverUrl: string | null; trackCount: number; creator: string; liked: boolean; mine: boolean }
 interface Account { id: string; nickname: string; avatarUrl: string | null; vip: boolean }
 type Quality = "standard" | "exhigh" | "lossless";
+type PlayMode = "loop" | "single" | "shuffle" | "order";
+const MODE_LABELS: Record<PlayMode, string> = {
+  loop: "列表循环",
+  single: "单曲循环",
+  shuffle: "随机播放",
+  order: "顺序播放",
+};
 interface PlayerState {
   status: "idle" | "loading" | "playing" | "paused" | "error";
-  track: Track | null; positionMs: number; durationMs: number; volume: number; index: number; queueLength: number;
+  track: Track | null; positionMs: number; durationMs: number; volume: number; mode: PlayMode; index: number; queueLength: number;
   liked: boolean; source: string | null; error: string | null;
 }
 interface MusicState {
@@ -184,7 +198,7 @@ const startedLog: { tool: string; playerStarted: boolean }[] = typeof window !==
 function idle(): MusicState {
   return {
     provider: "netease", account: null, login: { stage: "idle", qrSvg: null, message: null }, quality: "exhigh",
-    player: { status: "idle", track: null, positionMs: 0, durationMs: 0, volume: 70, index: 0, queueLength: 0, liked: false, source: null, error: null },
+    player: { status: "idle", track: null, positionMs: 0, durationMs: 0, volume: 70, mode: "loop", index: 0, queueLength: 0, liked: false, source: null, error: null },
   };
 }
 
@@ -281,7 +295,7 @@ function startTick() {
   tick = setInterval(() => {
     if (state.player.status !== "playing") return;
     state.player.positionMs = Math.min(state.player.durationMs, state.player.positionMs + 1000);
-    if (state.player.positionMs >= state.player.durationMs) void step(1).catch(() => {});
+    if (state.player.positionMs >= state.player.durationMs) void step(1, true).catch(() => {});
   }, 1000);
 }
 
@@ -305,16 +319,57 @@ async function startAt(tracks: Track[], index: number, source: string | null): P
   return snapshot();
 }
 
-async function step(delta: 1 | -1): Promise<MusicState> {
+async function step(delta: 1 | -1, auto = false): Promise<MusicState> {
   if (!queue.length) return snapshot();
+  const mode = state.player.mode;
+  if (auto && mode === "single") {
+    return startAt(queue, state.player.index, state.player.source);
+  }
+  if (mode === "shuffle" && queue.length > 1) {
+    const playable = queue.map((t, idx) => (t.playable === "full" && idx !== state.player.index ? idx : -1)).filter((idx) => idx >= 0);
+    if (playable.length) {
+      const picked = playable[Math.floor(Math.random() * playable.length)];
+      return startAt(queue, picked, state.player.source);
+    }
+  }
   let i = state.player.index + delta;
   while (i >= 0 && i < queue.length && queue[i].playable !== "full") i += delta;
   if (i < 0 || i >= queue.length) {
+    if (mode === "loop" || mode === "single") {
+      let wrap = delta > 0 ? 0 : queue.length - 1;
+      while (wrap >= 0 && wrap < queue.length && queue[wrap].playable !== "full") wrap += delta;
+      if (wrap >= 0 && wrap < queue.length) return startAt(queue, wrap, state.player.source);
+    }
     stopTick();
     state.player = { ...state.player, status: "idle", positionMs: 0 };
     return snapshot();
   }
   return startAt(queue, i, state.player.source);
+}
+
+function mockLyrics(songId: string) {
+  const tr = state.player.track?.id === songId
+    ? state.player.track
+    : queue.find((t) => t.id === songId) ?? TRACKS.find((t) => t.id === songId) ?? null;
+  if (tr?.name.includes("钢琴版")) {
+    return { songId, title: tr.name, artist: tr.artists.join(" / "), synced: false, instrumental: true, lines: [], plain: "纯音乐，请欣赏" };
+  }
+  const lines = [
+    { timeMs: 0, text: "故事的小黄花", translation: "Little yellow flower of the story" },
+    { timeMs: 12000, text: "从出生那年就飘着", translation: "Floating since the year we were born" },
+    { timeMs: 30000, text: "童年的荡秋千", translation: "The swing from childhood" },
+    { timeMs: 60000, text: "随记忆一直晃到现在", translation: "Swaying with memories until now" },
+    { timeMs: 95000, text: "吹着前奏望着天空", translation: "Humming the intro while gazing at the sky" },
+  ];
+  return {
+    songId,
+    title: tr?.name ?? "",
+    artist: tr?.artists.join(" / ") ?? "",
+    synced: true,
+    instrumental: false,
+    lines,
+    plain: lines.map((l) => l.text).join("\n"),
+  };
 }
 
 function search(text: string): Track[] {
@@ -367,6 +422,36 @@ async function control(action: string, value: unknown): Promise<MusicState> {
     case "previous": return step(-1);
     case "stop": stopTick(); state.player = { ...p, status: "idle", track: null, positionMs: 0, durationMs: 0, queueLength: 0, source: null }; queue = []; break;
     case "seek": if (p.track && typeof value === "number") p.positionMs = Math.max(0, Math.min(p.durationMs, Math.round(value))); break;
+    case "mode":
+      if (value === "loop" || value === "single" || value === "shuffle" || value === "order") p.mode = value;
+      break;
+    case "queue_play":
+      if (typeof value === "number" && value >= 0 && value < queue.length) return startAt(queue, Math.round(value), p.source);
+      break;
+    case "queue_remove":
+      if (typeof value === "number") {
+        const idx = Math.round(value);
+        if (idx >= 0 && idx < queue.length) {
+          queue.splice(idx, 1);
+          if (!queue.length) {
+            stopTick();
+            state.player = { ...p, status: "idle", track: null, positionMs: 0, durationMs: 0, index: 0, queueLength: 0, source: null };
+          } else if (idx < p.index) {
+            p.index -= 1;
+            p.queueLength = queue.length;
+          } else if (idx === p.index) {
+            return startAt(queue, Math.min(idx, queue.length - 1), p.source);
+          } else {
+            p.queueLength = queue.length;
+          }
+        }
+      }
+      break;
+    case "queue_clear":
+      stopTick();
+      queue = [];
+      state.player = { ...p, status: "idle", track: null, positionMs: 0, durationMs: 0, index: 0, queueLength: 0, source: null };
+      break;
     case "volume": if (typeof value === "number") p.volume = Math.max(0, Math.min(100, Math.round(value))); break;
     case "like":
       requireLogin();
@@ -388,6 +473,34 @@ export async function musicCall(tool: string, args: Record<string, unknown>): Pr
   ensureStarted();
   switch (tool) {
     case "music.state": return ok(snapshot());
+    case "music.mode": {
+      const m = args.mode;
+      if (m === "loop" || m === "single" || m === "shuffle" || m === "order") state.player.mode = m;
+      return ok({ mode: state.player.mode, label: MODE_LABELS[state.player.mode] });
+    }
+    case "music.seek": {
+      const p = state.player;
+      if (!p.track) throw new Error("现在没在放歌");
+      const raw = typeof args.positionMs === "number" ? args.positionMs : typeof args.positionSeconds === "number" ? args.positionSeconds * 1000 : NaN;
+      if (!Number.isFinite(raw) || raw < 0) throw new Error("请提供 positionMs 或 positionSeconds");
+      p.positionMs = Math.max(0, Math.min(p.durationMs, Math.round(raw)));
+      return ok({
+        status: p.status,
+        playing: `${p.track.name} - ${p.track.artists.join("/")}`,
+        source: p.source,
+        mode: p.mode,
+        modeLabel: MODE_LABELS[p.mode],
+        positionMs: p.positionMs,
+        durationMs: p.durationMs,
+        volume: p.volume,
+        liked: liked.has(p.track.id),
+      });
+    }
+    case "music.lyrics": {
+      const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : state.player.track?.id;
+      if (!id) throw new Error("现在没在放歌");
+      return ok(mockLyrics(id));
+    }
     case "music.login_start": return ok(loginStart(args.method));
     case "music.login_cancel": clearLogin(); state.login = { stage: "idle", qrSvg: null, message: null }; return ok(snapshot());
     case "music.logout": clearLogin(); stopTick(); state = { ...idle(), quality: state.quality }; queue = []; return ok(snapshot());

@@ -671,6 +671,9 @@ pub struct Ui {
     /// 悬浮窗里点开的卡片、她的 `ui.open`）再换。几个页面是同一个 App、在 App 里自己换页的插件写它。
     #[serde(default, skip_serializing_if = "is_false")]
     pub app_nav: bool,
+    /// 页面占满可视区高度并在内部自己滚（固定顶栏 / 底栏的 App，如音乐播放器）：宿主不再按内容拉高 iframe，避免内外双滚动条。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fill: bool,
 }
 
 /// 设置：Kotone 照这些字段画表单，存进 `plugins.<id>.settings`（`secret` 进凭据库）。

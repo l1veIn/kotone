@@ -37,6 +37,47 @@ pub enum Status {
     Error,
 }
 
+/// 播放模式：列表循环（默认）/ 单曲循环 / 随机播放 / 顺序播放。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlayMode {
+    #[default]
+    Loop,
+    Single,
+    Shuffle,
+    Order,
+}
+
+impl PlayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loop => "loop",
+            Self::Single => "single",
+            Self::Shuffle => "shuffle",
+            Self::Order => "order",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Loop => "列表循环",
+            Self::Single => "单曲循环",
+            Self::Shuffle => "随机播放",
+            Self::Order => "顺序播放",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "loop" => Some(Self::Loop),
+            "single" => Some(Self::Single),
+            "shuffle" => Some(Self::Shuffle),
+            "order" => Some(Self::Order),
+            _ => None,
+        }
+    }
+}
+
 /// 播放器现在的样子（界面、她的 `music` 工具都看这个）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +87,7 @@ pub struct PlayerState {
     pub position_ms: u64,
     pub duration_ms: u64,
     pub volume: u8,
+    pub mode: PlayMode,
     pub index: usize,
     /// 前端合同里叫 `queueLength`。
     #[serde(rename = "queueLength")]
@@ -71,6 +113,9 @@ struct Data {
     error: Option<String>,
     volume: u8,
     quality: Quality,
+    mode: PlayMode,
+    /// 随机播放历史索引（用于“上一首”回溯）。
+    shuffle_history: Vec<usize>,
     liked: bool,
     /// 私人 FM：放完这一批自动要下一批。
     fm: bool,
@@ -131,6 +176,8 @@ impl Player {
                 error: None,
                 volume: 70,
                 quality: Quality::default(),
+                mode: PlayMode::default(),
+                shuffle_history: Vec::new(),
                 liked: false,
                 fm: false,
                 duration_ms: 0,
@@ -163,6 +210,15 @@ impl Player {
     pub fn set_volume(&self, volume: u8) {
         self.inner.data.lock().unwrap().volume = volume.min(100);
         self.inner.apply_gain();
+        self.inner.emit();
+    }
+
+    pub fn mode(&self) -> PlayMode {
+        self.inner.data.lock().unwrap().mode
+    }
+
+    pub fn set_mode(&self, mode: PlayMode) {
+        self.inner.data.lock().unwrap().mode = mode;
         self.inner.emit();
     }
 
@@ -219,35 +275,166 @@ impl Player {
 
     pub async fn next(&self) -> Result<PlayOutcome, MusicError> {
         let _op = self.inner.op.lock().await;
-        self.inner.advance().await
+        self.inner.advance(false).await
     }
 
     pub async fn previous(&self) -> Result<PlayOutcome, MusicError> {
         let _op = self.inner.op.lock().await;
         let position = self.inner.position_ms();
-        let (queue, index, current) = {
-            let data = self.inner.data.lock().unwrap();
-            (
-                data.queue.clone(),
-                data.index,
-                data.queue.get(data.index).cloned(),
-            )
+        let (queue, index, mode, current, history) = {
+            let mut data = self.inner.data.lock().unwrap();
+            let current = data.queue.get(data.index).cloned();
+            let history = data.shuffle_history.clone();
+            // 仅在不重头播时从历史弹出
+            if position <= RESTART_AFTER_MS && data.mode == PlayMode::Shuffle {
+                while let Some(prev) = data.shuffle_history.pop() {
+                    if prev < data.queue.len() && prev != data.index {
+                        break;
+                    }
+                }
+            }
+            (data.queue.clone(), data.index, data.mode, current, history)
         };
-        if position > RESTART_AFTER_MS || index == 0 {
+        if queue.is_empty() {
+            return Ok(PlayOutcome::default());
+        }
+        if position > RESTART_AFTER_MS || (mode == PlayMode::Order && index == 0) {
             self.seek(0);
             return Ok(PlayOutcome {
                 started: current,
                 skipped: Vec::new(),
             });
         }
-        let order: Vec<usize> = (0..index).rev().collect();
+        let order = prev_order(queue.len(), index, mode, &history);
+        if order.is_empty() {
+            self.seek(0);
+            return Ok(PlayOutcome {
+                started: current,
+                skipped: Vec::new(),
+            });
+        }
         self.inner.start_first(&queue, order).await
     }
 
     pub fn seek(&self, ms: u64) {
+        let duration_ms = {
+            let data = self.inner.data.lock().unwrap();
+            if data.duration_ms > 0 {
+                data.duration_ms
+            } else {
+                data.queue
+                    .get(data.index)
+                    .map(|t| t.duration_ms)
+                    .unwrap_or(0)
+            }
+        };
+        let clamped = if duration_ms > 0 {
+            ms.min(duration_ms)
+        } else {
+            ms
+        };
         if let Some(playback) = self.inner.playback.lock().unwrap().as_ref() {
-            playback.control.request_seek(ms);
+            playback.control.request_seek(clamped);
+            self.inner.emit();
         }
+    }
+
+    /// 播放当前队列中指定索引的歌曲（保留队列与来源）。
+    pub async fn play_index(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        let _op = self.inner.op.lock().await;
+        let queue = self.inner.data.lock().unwrap().queue.clone();
+        if index >= queue.len() {
+            return Ok(PlayOutcome::default());
+        }
+        let order: Vec<usize> = (index..queue.len()).collect();
+        self.inner.start_first(&queue, order).await
+    }
+
+    /// 从当前队列移除指定索引的歌曲。
+    pub async fn remove_at(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        let _op = self.inner.op.lock().await;
+        enum Action {
+            None,
+            Clear,
+            RemovedOther(Option<Track>),
+            RemovedCurrent(Vec<Track>, Vec<usize>),
+        }
+        let action = {
+            let mut data = self.inner.data.lock().unwrap();
+            if index >= data.queue.len() {
+                Action::None
+            } else if data.queue.len() == 1 {
+                data.queue.clear();
+                data.index = 0;
+                data.source = None;
+                data.fm = false;
+                data.error = None;
+                data.shuffle_history.clear();
+                Action::Clear
+            } else {
+                data.queue.remove(index);
+                data.shuffle_history.retain(|&i| i != index);
+                for slot in &mut data.shuffle_history {
+                    if *slot > index {
+                        *slot -= 1;
+                    }
+                }
+                if index < data.index {
+                    data.index -= 1;
+                    Action::RemovedOther(data.queue.get(data.index).cloned())
+                } else if index > data.index {
+                    Action::RemovedOther(data.queue.get(data.index).cloned())
+                } else {
+                    let len = data.queue.len();
+                    let next_idx = index.min(len - 1);
+                    let mut order: Vec<usize> = (next_idx..len).collect();
+                    if data.mode != PlayMode::Order {
+                        order.extend(0..next_idx);
+                    }
+                    Action::RemovedCurrent(data.queue.clone(), order)
+                }
+            }
+        };
+        match action {
+            Action::None => Ok(PlayOutcome::default()),
+            Action::Clear => {
+                self.inner.halt(Status::Idle);
+                self.inner.emit();
+                Ok(PlayOutcome::default())
+            }
+            Action::RemovedOther(current) => {
+                self.inner.emit();
+                Ok(PlayOutcome {
+                    started: current,
+                    skipped: Vec::new(),
+                })
+            }
+            Action::RemovedCurrent(queue, order) => {
+                let outcome = self.inner.start_first(&queue, order).await?;
+                if outcome.started.is_none() {
+                    self.inner.halt(Status::Idle);
+                    self.inner.emit();
+                }
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// 清空当前播放队列并停止播放。
+    pub fn clear_queue(&self) {
+        self.inner.halt(Status::Idle);
+        {
+            let mut data = self.inner.data.lock().unwrap();
+            data.queue.clear();
+            data.index = 0;
+            data.source = None;
+            data.error = None;
+            data.fm = false;
+            data.liked = false;
+            data.duration_ms = 0;
+            data.shuffle_history.clear();
+        }
+        self.inner.emit();
     }
 
     /// 红心 / 取消红心正在放的这首。
@@ -327,6 +514,86 @@ fn gain_of(volume: u8, ducked: bool) -> f32 {
     v * v * if ducked { DUCK_GAIN } else { 1.0 }
 }
 
+/// 计算“下一首”的候选队列下标顺序（`auto = true` 表示曲终自动切歌，`false` 表示手动下一曲）。
+pub(crate) fn next_order(
+    len: usize,
+    index: usize,
+    mode: PlayMode,
+    auto: bool,
+    mut rand_u64: impl FnMut() -> u64,
+) -> Vec<usize> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let idx = index.min(len - 1);
+    match mode {
+        PlayMode::Single => {
+            if auto {
+                vec![idx]
+            } else if len == 1 {
+                vec![0]
+            } else {
+                (idx + 1..len).chain(0..idx).collect()
+            }
+        }
+        PlayMode::Loop => (idx + 1..len).chain(0..=idx).collect(),
+        PlayMode::Order => (idx + 1..len).collect(),
+        PlayMode::Shuffle => {
+            if len == 1 {
+                return vec![0];
+            }
+            let mut others: Vec<usize> = (0..len).filter(|&i| i != idx).collect();
+            for i in (1..others.len()).rev() {
+                let j = (rand_u64() as usize) % (i + 1);
+                others.swap(i, j);
+            }
+            // 其他曲目都不可播时才兜底重播当前首
+            others.push(idx);
+            others
+        }
+    }
+}
+
+/// 计算“上一首”的候选队列下标顺序。
+pub(crate) fn prev_order(
+    len: usize,
+    index: usize,
+    mode: PlayMode,
+    history: &[usize],
+) -> Vec<usize> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let idx = index.min(len - 1);
+    match mode {
+        PlayMode::Order => (0..idx).rev().collect(),
+        PlayMode::Loop | PlayMode::Single => {
+            if len == 1 {
+                vec![0]
+            } else {
+                (0..idx).rev().chain((idx + 1..len).rev()).collect()
+            }
+        }
+        PlayMode::Shuffle => {
+            let mut out = Vec::with_capacity(len);
+            for &h in history.iter().rev() {
+                if h < len && h != idx && !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+            for i in (0..idx).rev().chain((idx + 1..len).rev()) {
+                if !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+            if out.is_empty() {
+                out.push(idx);
+            }
+            out
+        }
+    }
+}
+
 impl Inner {
     fn current(&self) -> Option<Track> {
         let data = self.data.lock().unwrap();
@@ -358,9 +625,14 @@ impl Inner {
         PlayerState {
             status: data.status,
             track,
-            position_ms: position_ms.min(duration_ms.max(position_ms)),
+            position_ms: if duration_ms > 0 {
+                position_ms.min(duration_ms)
+            } else {
+                position_ms
+            },
             duration_ms,
             volume: data.volume,
+            mode: data.mode,
             index: data.index,
             queue_len: data.queue.len(),
             liked: data.liked,
@@ -434,6 +706,7 @@ impl Inner {
             data.queue = tracks;
             data.source = source;
             data.fm = fm;
+            data.shuffle_history.clear();
         }
         self.start(i, stream);
         Ok(PlayOutcome {
@@ -462,15 +735,34 @@ impl Inner {
         })
     }
 
-    /// 下一首；放到头了：私人 FM 要下一批，否则停。
-    async fn advance(self: &Arc<Self>) -> Result<PlayOutcome, MusicError> {
-        let (queue, index, fm) = {
-            let data = self.data.lock().unwrap();
-            (data.queue.clone(), data.index, data.fm)
+    /// 下一首（`auto` = 曲终自动切歌）：按播放模式切歌；私人 FM 播完这一批自动要下一批。
+    async fn advance(self: &Arc<Self>, auto: bool) -> Result<PlayOutcome, MusicError> {
+        let (queue, index, fm, mode) = {
+            let mut data = self.data.lock().unwrap();
+            if data.mode == PlayMode::Shuffle && !data.queue.is_empty() {
+                let cur = data.index;
+                if data.shuffle_history.last().copied() != Some(cur) {
+                    data.shuffle_history.push(cur);
+                    if data.shuffle_history.len() > 64 {
+                        data.shuffle_history.remove(0);
+                    }
+                }
+            }
+            (data.queue.clone(), data.index, data.fm, data.mode)
         };
-        let outcome = self
-            .start_first(&queue, (index + 1..queue.len()).collect())
-            .await?;
+        if queue.is_empty() {
+            self.halt(Status::Idle);
+            self.emit();
+            return Ok(PlayOutcome::default());
+        }
+        // 私人 FM 在非单曲循环下按顺序往后播，播完这一批再续下一批
+        let effective_mode = if fm && mode != PlayMode::Single {
+            PlayMode::Order
+        } else {
+            mode
+        };
+        let order = next_order(queue.len(), index, effective_mode, auto, crate::random::u64);
+        let outcome = self.start_first(&queue, order).await?;
         if outcome.started.is_some() || !fm {
             if outcome.started.is_none() {
                 self.halt(Status::Idle);
@@ -571,12 +863,15 @@ impl Inner {
                 }
                 self.emit();
             }
+            Event::Seeked => {
+                self.emit();
+            }
             Event::Ended => {
                 let inner = self.clone();
                 self.rt.spawn(async move {
                     let _op = inner.op.lock().await;
                     if inner.generation.load(Ordering::SeqCst) == generation {
-                        if let Err(e) = inner.advance().await {
+                        if let Err(e) = inner.advance(true).await {
                             inner.fail(e.to_string());
                         }
                     }
@@ -632,7 +927,7 @@ impl Inner {
             }
         }
         self.data.lock().unwrap().error = Some(message.clone());
-        match self.advance().await {
+        match self.advance(true).await {
             Ok(outcome) if outcome.started.is_some() => {}
             Ok(_) => self.fail(message),
             Err(e) => self.fail(e.to_string()),
@@ -728,6 +1023,9 @@ mod tests {
         }
         async fn is_liked(&self, _: &str) -> Result<bool, MusicError> {
             Ok(false)
+        }
+        async fn lyrics(&self, _: &str) -> Result<crate::Lyrics, MusicError> {
+            Ok(crate::Lyrics::default())
         }
     }
 
@@ -856,6 +1154,7 @@ mod tests {
             position_ms: 1,
             duration_ms: 2,
             volume: 70,
+            mode: PlayMode::Loop,
             index: 0,
             queue_len: 0,
             liked: false,
@@ -866,5 +1165,43 @@ mod tests {
         assert_eq!(v["status"], "playing");
         assert_eq!(v["positionMs"], 1);
         assert_eq!(v["queueLength"], 0);
+        assert_eq!(v["mode"], "loop");
+        assert_eq!(PlayMode::parse("shuffle"), Some(PlayMode::Shuffle));
+        assert_eq!(PlayMode::Single.label(), "单曲循环");
+    }
+
+    #[test]
+    fn play_modes_compute_next_and_prev_orders() {
+        // 列表循环：末尾自动和手动都绕回开头
+        assert_eq!(next_order(3, 2, PlayMode::Loop, true, || 0), vec![0, 1, 2]);
+        assert_eq!(next_order(3, 0, PlayMode::Loop, false, || 0), vec![1, 2, 0]);
+        assert_eq!(prev_order(3, 0, PlayMode::Loop, &[]), vec![2, 1]);
+
+        // 单曲循环：曲终重播当前首，手动下一首照常切到下一首
+        assert_eq!(next_order(3, 1, PlayMode::Single, true, || 0), vec![1]);
+        assert_eq!(next_order(3, 1, PlayMode::Single, false, || 0), vec![2, 0]);
+        assert_eq!(next_order(1, 0, PlayMode::Single, false, || 0), vec![0]);
+
+        // 顺序播放：末尾为空（停），开头上一首为空（从头重播）
+        assert_eq!(next_order(3, 1, PlayMode::Order, true, || 0), vec![2]);
+        assert!(next_order(3, 2, PlayMode::Order, true, || 0).is_empty());
+        assert!(next_order(3, 2, PlayMode::Order, false, || 0).is_empty());
+        assert!(prev_order(3, 0, PlayMode::Order, &[]).is_empty());
+        assert_eq!(prev_order(3, 2, PlayMode::Order, &[]), vec![1, 0]);
+
+        // 随机播放：多首歌时第一候选绝不立刻重复当前首，兜底放最后
+        let mut seed = 17u64;
+        for current in 0..5 {
+            let order = next_order(5, current, PlayMode::Shuffle, true, || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                seed
+            });
+            assert_eq!(order.len(), 5);
+            assert_ne!(order[0], current, "刚播完不立刻重复同一首");
+            assert_eq!(*order.last().unwrap(), current, "兜底放最后");
+        }
+        assert_eq!(next_order(1, 0, PlayMode::Shuffle, true, || 0), vec![0]);
+        // 随机播放上一首优先按历史回溯
+        assert_eq!(prev_order(4, 2, PlayMode::Shuffle, &[0, 3])[0], 3);
     }
 }

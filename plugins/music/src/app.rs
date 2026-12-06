@@ -150,6 +150,8 @@ impl Netease for NeteaseProvider {
 pub trait Deck: Send + Sync {
     fn set_quality(&self, quality: Quality);
     fn set_volume(&self, volume: u8);
+    fn mode(&self) -> PlayMode;
+    fn set_mode(&self, mode: PlayMode);
     fn duck(&self, on: bool);
     async fn play(
         &self,
@@ -166,6 +168,9 @@ pub trait Deck: Send + Sync {
     async fn next(&self) -> Result<PlayOutcome, MusicError>;
     async fn previous(&self) -> Result<PlayOutcome, MusicError>;
     fn seek(&self, ms: u64);
+    async fn play_index(&self, index: usize) -> Result<PlayOutcome, MusicError>;
+    async fn remove_at(&self, index: usize) -> Result<PlayOutcome, MusicError>;
+    fn clear_queue(&self);
     async fn like(&self, like: bool) -> Result<(), MusicError>;
     fn state(&self) -> PlayerState;
     fn queue(&self) -> (Vec<Track>, usize);
@@ -178,6 +183,12 @@ impl Deck for Player {
     }
     fn set_volume(&self, volume: u8) {
         Player::set_volume(self, volume)
+    }
+    fn mode(&self) -> PlayMode {
+        Player::mode(self)
+    }
+    fn set_mode(&self, mode: PlayMode) {
+        Player::set_mode(self, mode)
     }
     fn duck(&self, on: bool) {
         Player::duck(self, on)
@@ -216,6 +227,15 @@ impl Deck for Player {
     }
     fn seek(&self, ms: u64) {
         Player::seek(self, ms)
+    }
+    async fn play_index(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        Player::play_index(self, index).await
+    }
+    async fn remove_at(&self, index: usize) -> Result<PlayOutcome, MusicError> {
+        Player::remove_at(self, index).await
+    }
+    fn clear_queue(&self) {
+        Player::clear_queue(self)
     }
     async fn like(&self, like: bool) -> Result<(), MusicError> {
         Player::like(self, like).await
@@ -552,7 +572,9 @@ impl Music {
             "playing": sounding(player.status),
             "track": player.track.as_ref().map(Track::title),
             "source": player.source,
+            "mode": player.mode,
             "durationSec": player.duration_ms / 1000,
+            "durationMs": player.duration_ms,
             "volume": player.volume,
             "loggedIn": self.account.lock().unwrap().is_some(),
             "loginExpired": self.expiry.pending().is_some(),
@@ -561,21 +583,27 @@ impl Music {
 
     /// 写状态表：别的字段变了马上写；只有进度变了的，隔 [`POSITION_EVERY`] 写一次。
     fn write_state(&self, player: Option<PlayerState>) {
+        self.write_state_inner(player, false);
+    }
+
+    fn write_state_inner(&self, player: Option<PlayerState>, force: bool) {
         let player = player.unwrap_or_else(|| self.deck.state());
         let live = self.live(&player);
         let position = player.position_ms / 1000;
         let mut written = self.written.lock().unwrap();
-        let due = match written.as_ref() {
-            None => true,
-            Some((last, at_position, at)) => {
-                *last != live || (*at_position != position && at.elapsed() >= POSITION_EVERY)
-            }
-        };
+        let due = force
+            || match written.as_ref() {
+                None => true,
+                Some((last, at_position, at)) => {
+                    *last != live || (*at_position != position && at.elapsed() >= POSITION_EVERY)
+                }
+            };
         if !due {
             return;
         }
         let mut patch = live.clone();
         patch["positionSec"] = json!(position);
+        patch["positionMs"] = json!(player.position_ms);
         *written = Some((live, position, Instant::now()));
         let _ = self.out.send(Out::State(patch));
     }
@@ -970,9 +998,10 @@ impl Music {
         Ok(self.state())
     }
 
-    /// 播放条和她的控制：`pause` / `resume` / `toggle` / `next` / `previous` / `stop` / `seek` / `volume` / `like`。
+    /// 播放条和她的控制：`pause` / `resume` / `toggle` / `next` / `previous` / `stop` / `seek` / `volume` / `like` / `mode` / `queue_play` / `queue_remove` / `queue_clear`。
     pub async fn control(&self, action: &str, value: Option<&Value>) -> Result<Value, String> {
         let number = value.and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
+        let mut force_state = false;
         match action {
             "pause" => self.deck.pause(),
             "resume" => self.deck.resume(),
@@ -984,7 +1013,37 @@ impl Music {
             "previous" => {
                 self.deck.previous().await.map_err(|e| self.failed(e))?;
             }
-            "seek" => self.deck.seek(number as u64),
+            "seek" => {
+                self.deck.seek(number.round() as u64);
+                force_state = true;
+            }
+            "mode" => {
+                let raw = value
+                    .and_then(Value::as_str)
+                    .ok_or("mode 要传 loop / single / shuffle / order")?;
+                let mode =
+                    PlayMode::parse(raw).ok_or_else(|| format!("不认识的播放模式：{raw}"))?;
+                self.deck.set_mode(mode);
+            }
+            "queue_play" => {
+                let index = number.round() as usize;
+                let outcome = self
+                    .deck
+                    .play_index(index)
+                    .await
+                    .map_err(|e| self.failed(e))?;
+                if outcome.started.is_none() && !outcome.skipped.is_empty() {
+                    return Err(nothing_playable(&outcome));
+                }
+            }
+            "queue_remove" => {
+                let index = number.round() as usize;
+                self.deck
+                    .remove_at(index)
+                    .await
+                    .map_err(|e| self.failed(e))?;
+            }
+            "queue_clear" => self.deck.clear_queue(),
             "volume" => {
                 let volume = number.min(100.0) as u8;
                 self.deck.set_volume(volume);
@@ -1000,8 +1059,88 @@ impl Music {
             }
             other => return Err(format!("不认识的操作：{other}")),
         }
-        self.write_state(None);
+        self.write_state_inner(None, force_state);
         Ok(self.state())
+    }
+
+    /// 播放模式工具 `music.mode`：传 `mode` 则切换，不传则查询当前模式，返回 `{ mode, label }`。
+    pub fn mode_tool(&self, arguments: &Value) -> Result<Value, String> {
+        if let Some(raw) = str_arg(arguments, "mode") {
+            let mode = PlayMode::parse(raw).ok_or_else(|| format!("不认识的播放模式：{raw}"))?;
+            self.deck.set_mode(mode);
+            self.write_state(None);
+        }
+        let current = self.deck.mode();
+        Ok(json!({
+            "mode": current.as_str(),
+            "label": current.label(),
+        }))
+    }
+
+    /// 进度跳转工具 `music.seek`：支持 `positionMs` 或 `positionSeconds`（自动钳位到 `[0, durationMs]`），返回跳转后的状态。
+    pub fn seek_tool(&self, arguments: &Value) -> Result<Value, String> {
+        let state = self.deck.state();
+        if state.track.is_none() {
+            return Err("现在没在放歌".into());
+        }
+        let target_ms = if let Some(ms) = arguments.get("positionMs").and_then(Value::as_f64) {
+            if !ms.is_finite() || ms < 0.0 {
+                return Err("positionMs 不能为负数".into());
+            }
+            ms.round() as u64
+        } else if let Some(sec) = arguments.get("positionSeconds").and_then(Value::as_f64) {
+            if !sec.is_finite() || sec < 0.0 {
+                return Err("positionSeconds 不能为负数".into());
+            }
+            (sec * 1000.0).round() as u64
+        } else {
+            return Err("请提供 positionMs 或 positionSeconds".into());
+        };
+        let clamped = if state.duration_ms > 0 {
+            target_ms.min(state.duration_ms)
+        } else {
+            target_ms
+        };
+        self.deck.seek(clamped);
+        self.write_state_inner(None, true);
+        Ok(self.now_json())
+    }
+
+    /// 歌词工具 `music.lyrics`：可选 `id`（默认当前正在播放的歌曲），返回结构化同步歌词与纯文本。
+    pub async fn lyrics_tool(&self, arguments: &Value) -> Result<Value, String> {
+        let state = self.deck.state();
+        let (song_id, title, artist) = if let Some(id) = str_arg(arguments, "id") {
+            let matched = state
+                .track
+                .as_ref()
+                .filter(|t| t.id == id)
+                .cloned()
+                .or_else(|| self.deck.queue().0.into_iter().find(|t| t.id == id));
+            let title = matched.as_ref().map(|t| t.name.clone()).unwrap_or_default();
+            let artist = matched
+                .as_ref()
+                .map(|t| t.artists.join(" / "))
+                .unwrap_or_default();
+            (id.to_string(), title, artist)
+        } else if let Some(track) = state.track {
+            (track.id, track.name, track.artists.join(" / "))
+        } else {
+            return Err("现在没在放歌".into());
+        };
+        let lyrics = self
+            .netease
+            .lyrics(&song_id)
+            .await
+            .map_err(|e| self.failed(e))?;
+        Ok(json!({
+            "songId": song_id,
+            "title": title,
+            "artist": artist,
+            "synced": lyrics.synced,
+            "instrumental": lyrics.instrumental,
+            "lines": lyrics.lines,
+            "plain": lyrics.plain,
+        }))
     }
 
     /// 页面、她改的音量、音质存进插件设置（`kotone/settings.update`，只在工具调用里；存不进去只记日志，这一次照样生效）。
@@ -1056,7 +1195,11 @@ impl Music {
             "status": state.status,
             "playing": state.track.as_ref().map(Track::title),
             "source": state.source,
+            "mode": state.mode,
+            "modeLabel": state.mode.label(),
             "position": format!("{} / {}", clock(state.position_ms), clock(state.duration_ms)),
+            "positionMs": state.position_ms,
+            "durationMs": state.duration_ms,
             "volume": state.volume,
             "liked": state.liked,
             "queue": format!("第 {} 首，共 {} 首", state.index + 1, state.queue_len),
@@ -1125,6 +1268,9 @@ impl Music {
         let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
         let value = match tool {
             TOOL_PLAYER => self.tool(arguments).await?,
+            TOOL_MODE => self.mode_tool(arguments)?,
+            TOOL_SEEK => self.seek_tool(arguments)?,
+            TOOL_LYRICS => self.lyrics_tool(arguments).await?,
             TOOL_STATE => self.state(),
             TOOL_LOGIN_START => self.login_start(text("method") == "qr").await?,
             TOOL_LOGIN_CANCEL => self.login_cancel().await,
@@ -1221,6 +1367,9 @@ impl Holder {
 /// 清单里的工具（全名）。
 const TOOLS: &[&str] = &[
     TOOL_PLAYER,
+    TOOL_MODE,
+    TOOL_SEEK,
+    TOOL_LYRICS,
     TOOL_STATE,
     TOOL_LOGIN_START,
     TOOL_LOGIN_CANCEL,
