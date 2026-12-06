@@ -37,7 +37,7 @@ async function seed(page: Page, instances: unknown[]) {
 async function openLibrary(page: Page) {
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-automation").click();
-  await page.getByTestId("automation-library").click();
+  await page.getByTestId("automation-nav-rules").click();
   return page.getByTestId("automation-page");
 }
 
@@ -100,9 +100,9 @@ test("hello's automation shows up grouped by plugin and on the plugin page; it t
   await form.getByTestId("plugin-settings-save").click();
   await expect(same.getByTestId("plugin-automation-values")).toContainText("怎么告诉你：say");
   await screenshot(page, { path: testInfo.outputPath("plugin-automations-plugin-page.png"), animations: "disabled" });
-  // 回到「自动化」页：开关和参数是同一份
+  // 回到「自动化」页：直达触发规则，开关和参数是同一份
   await page.getByTestId("plugin-automations-open").click();
-  await page.getByTestId("automation-library").click();
+  await expect(page.getByTestId("automation-nav-rules")).toHaveAttribute("aria-current", "page");
   const back = page.locator('[data-testid="plugin-automation"][data-automation-id="hello.greet-aloud"]');
   await expect(back).toHaveAttribute("data-enabled", "false");
   await expect(back.getByTestId("plugin-automation-values")).toContainText("怎么告诉你：say");
@@ -187,7 +187,7 @@ test("removing the plugin asks whether to keep the copies, keeping them by defau
   await expect(page.getByTestId("plugin-page")).toHaveCount(0);
   const library = await (async () => {
     await page.getByTestId("settings-nav-automation").click();
-    await page.getByTestId("automation-library").click();
+    await page.getByTestId("automation-nav-rules").click();
     return page.getByTestId("automation-page");
   })();
   await expect(library.getByTestId("automation-plugin-section")).toHaveCount(0);

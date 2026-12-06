@@ -38,7 +38,7 @@
   import { pendingPrompt } from "../../lib/agentChat/pendingPrompt";
   import Titlebar from "./Titlebar.svelte";
   import ExternalAgentAsks from "../../lib/agentChat/ExternalAgentAsks.svelte";
-  import { navigationRequest, normalizeTarget, sidebarPagesOpen, type AssistantSection, type PageTarget } from "../../lib/stores/navigation";
+  import { navigationRequest, normalizeTarget, sidebarPagesOpen, type AssistantSection, type AutomationTab, type PageTarget } from "../../lib/stores/navigation";
   import AssistantPage from "./pages/AssistantPage.svelte";
   import AutomationPage from "./pages/AutomationPage.svelte";
   import AdvancedPage from "./pages/AdvancedPage.svelte";
@@ -76,6 +76,7 @@
   function navigate(id: PageId) {
     assistantOpen = null;
     pluginOpen = null;
+    automationOpen = null;
     if (id === "advanced" && page !== "advanced") advancedAnchor = null;
     page = id;
     drawerOpen = false;
@@ -87,6 +88,8 @@
    * 唤醒 · 交互 · 权限 · 用量（原「设置」的陪玩组）也在角色页（交接第十一节第 8 条）。
    */
   let assistantOpen = $state<{ section: AssistantSection; anchor?: string; n: number } | null>(null);
+  /** 打开「自动化」页的指定子视图或定位某条规则（普通导航清掉它，回到默认概览）。 */
+  let automationOpen = $state<{ tab?: AutomationTab; anchor?: string; n: number } | null>(null);
   let openCount = 0;
   function openCompanion(section: AssistantSection, anchor?: string) {
     page = "assistant";
@@ -94,12 +97,20 @@
     assistantOpen = { section, anchor, n: ++openCount };
     if (section === "chat") chatRequest++;
   }
+  function openAutomation(tab?: AutomationTab, anchor?: string) {
+    assistantOpen = null;
+    pluginOpen = null;
+    page = "automation";
+    drawerOpen = false;
+    automationOpen = { tab, anchor, n: ++openCount };
+  }
   // 聊天里的“去看看”等：跳到设置说明里写的位置。旧位置（设置里原来的 call / reply / permissions / usage）已在 openTarget 里落到角色页。
   const unsubscribeNavigation = navigationRequest.subscribe((request) => {
     if (!request) return;
     navigationRequest.set(null);
     const target = normalizeTarget(request.target);
     if (target.page === "assistant") openCompanion(target.section, target.anchor);
+    else if (target.page === "automation") openAutomation(target.tab, target.anchor);
     else if (target.page === "sidebar-pages") sidebarPagesOpen.set(true);
     else if (target.page === "plugin") openPlugin(target);
     else if (target.page === "setup-key") onboarding = { initialStep: "key" };
@@ -347,10 +358,12 @@
       />
     {:else if page === "assistant"}
       <AssistantPage {chatRequest} open={assistantOpen}
-        onOpenConnections={() => openAdvanced("connections")} onOpenAutomation={() => navigate("automation")}
+        onOpenConnections={() => openAdvanced("connections")} onOpenAutomation={() => openAutomation("activity")}
         onKeyConnected={keyConnected} />
     {:else if page === "automation"}
-      <AutomationPage onOpenHotkeys={() => openAdvanced("system", "system-stop")} />
+      <AutomationPage open={automationOpen}
+        onOpenHotkeys={() => openAdvanced("system", "system-stop")}
+        onOpenHotkeyBindings={() => openAdvanced("hotkeys", "hotkeys-add-automation")} />
     {:else if page === "game"}
       <!-- 左侧栏的「游戏库」：游戏库插件的页面（ADR 069 第 4 期） -->
       <GameLibraryPage onOpenPlugins={() => navigate("plugins")} />
@@ -384,7 +397,7 @@
     <AdminExplainDialog elevated={adminExplain.elevated} revision={adminExplain.revision} onClose={() => (adminExplain = null)} />
   {:else if upgradeNotesOpen && !loading && !onboarding}
     <!-- “0.2.0 变了什么”（ADR 072）：管理员身份的说明先说完、新手引导走完再出来 -->
-    <UpgradeNotesDialog onClose={() => (upgradeNotesOpen = false)} onOpenAutomation={() => navigate("automation")} />
+    <UpgradeNotesDialog onClose={() => (upgradeNotesOpen = false)} onOpenAutomation={(id) => openAutomation("rules", id)} />
   {:else if elevationNotice && !loading && !onboarding}
     <ElevationNotice reason={elevationNotice} onClose={() => (elevationNotice = null)} />
   {/if}

@@ -114,7 +114,9 @@ export function openField(field: ConfigField): boolean {
     return true;
   }
   if (namespace === "automation") {
-    openTarget({ page: "automation" });
+    const parts = field.key.split(".");
+    const ruleId = parts.length >= 3 ? `${parts[1]}.${parts[2]}` : undefined;
+    openTarget({ page: "automation", tab: "rules", ...(ruleId ? { anchor: ruleId } : {}) });
     return true;
   }
   return field.page ? openLocation(field.page) : false;

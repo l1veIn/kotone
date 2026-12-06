@@ -66,7 +66,7 @@
           <p class="mt-0.5 mb-0 text-xs text-muted-foreground">{m.system_plugin_automations_hint()}</p>
         </div>
         <Button size="sm" variant="ghost" class="h-7 gap-1 px-2 text-xs" data-testid="plugin-automations-open"
-          onclick={() => openTarget({ page: "automation" })}>{m.system_plugin_automations_open()}<ArrowRight class="size-3.5" /></Button>
+          onclick={() => openTarget({ page: "automation", tab: "rules", anchor: `plugin:${plugin}` })}>{m.system_plugin_automations_open()}<ArrowRight class="size-3.5" /></Button>
       </div>
       <ul class="m-0 list-none divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline bg-card/70 p-0">
         {#each items as item (item.id)}

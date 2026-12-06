@@ -26,7 +26,7 @@
   } from "../upgradeNotes";
   import { FolderOpen } from "@lucide/svelte";
 
-  let { onClose, onOpenAutomation }: { onClose: () => void; onOpenAutomation: () => void } = $props();
+  let { onClose, onOpenAutomation }: { onClose: () => void; onOpenAutomation: (id?: string) => void } = $props();
 
   let data = $state<UpgradeNotes | null>(null);
   let renamed = $state<Automation[]>([]);
@@ -92,9 +92,9 @@
     onClose();
   }
 
-  function openAutomation() {
+  function openAutomation(id?: string) {
     onClose();
-    onOpenAutomation();
+    onOpenAutomation(id);
   }
 </script>
 
@@ -190,7 +190,7 @@
             {#each renamed as automation (automation.id)}
               <button type="button" data-testid="upgrade-renamed-automation"
                 class="rounded-lg bg-primary/12 px-3 py-1 text-xs font-semibold text-primary ring-1 ring-primary/35 transition-colors hover:bg-primary/20"
-                onclick={openAutomation}>{automation.name}</button>
+                onclick={() => openAutomation(automation.id)}>{automation.name}</button>
             {/each}
           </div>
         </section>

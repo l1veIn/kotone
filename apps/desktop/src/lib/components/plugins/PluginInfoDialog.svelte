@@ -86,10 +86,10 @@
       })
       .catch(() => { automations = []; });
   });
-  async function openAutomation() {
+  async function openAutomation(id?: string) {
     open = false;
     await tick();
-    openTarget({ page: "automation" });
+    openTarget({ page: "automation", tab: "rules", ...(id ? { anchor: id } : {}) });
   }
 
   /** 游戏配置 id → 名字（打开时读一次；读不到就显示 id）。 */
@@ -184,7 +184,7 @@
               {#each automations as item (item.id)}
                 <li data-testid="plugin-info-automations-item" data-automation-id={item.id} data-enabled={item.enabled}>
                   <button type="button" class="inline-flex max-w-full items-baseline gap-1.5 text-left underline-offset-2 hover:text-foreground hover:underline"
-                    title={m.system_plugins_info_automations_open()} onclick={() => void openAutomation()}>
+                    title={m.system_plugins_info_automations_open()} onclick={() => void openAutomation(item.id)}>
                     <span class="break-all">{item.name}</span>
                     <span class="shrink-0 {item.enabled ? 'text-success' : ''}">{item.enabled ? m.system_plugins_info_automation_on() : m.system_plugins_info_automation_off()}</span>
                   </button>

@@ -117,7 +117,7 @@ test("automations can pick third-party events, and the OneDragon template finds 
   await seed(page, [onedragon()]);
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-automation").click();
-  await page.getByTestId("automation-library").click();
+  await page.getByTestId("automation-nav-rules").click();
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
   const templates = automation.getByTestId("automation-template");
@@ -152,7 +152,7 @@ test("without a plugin using the OneDragon preset the template is not offered", 
   await seed(page, [{ ...onedragon(), kotoneManifest: { ...onedragon().kotoneManifest, preset: null, source: "server" } }]);
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-automation").click();
-  await page.getByTestId("automation-library").click();
+  await page.getByTestId("automation-nav-rules").click();
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
   // 没有：只有总会列的那些，没有“一条龙跑完放一行字”
@@ -236,7 +236,7 @@ test("a 0.1 plugin's events are not offered for new automations (they can't arri
   }]);
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-automation").click();
-  await page.getByTestId("automation-library").click();
+  await page.getByTestId("automation-nav-rules").click();
   const automation = page.getByTestId("automation-page");
   await automation.getByTestId("automation-new").click();
   await automation.locator('[data-template="push"]').click();

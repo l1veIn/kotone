@@ -27,12 +27,15 @@
   import { cronToPreset, presetToCron, type SchedulePreset } from "../../../../lib/automation";
   import { m } from "$lib/paraglide/messages.js";
 
-  let { automation = null, copyOf = null, templates = [], onSaved, onCancel }: {
+  let { automation = null, copyOf = null, templates = [], presetTrigger = null, onOpenHotkeyBindings = null, onSaved, onCancel }: {
     /** 编辑这一个。 */
     automation?: Automation | null;
     /** 照这一个新建一份（列表里点“复制”，改一份自己的）。 */
     copyOf?: Automation | null;
     templates?: AutomationTemplate[];
+    /** 从概览能力引导卡片带入的触发方式。 */
+    presetTrigger?: "event" | "state" | "hotkey" | "schedule" | null;
+    onOpenHotkeyBindings?: (() => void) | null;
     onSaved: (saved: Automation) => void; onCancel: () => void;
   } = $props();
 
@@ -55,7 +58,7 @@
   let error = $state("");
   // 定时（类似 crontab）：常用写法用选择，其余写 cron
   const initialPreset = cronToPreset(base?.schedule?.cron ?? "0 8 * * *");
-  let scheduled = $state(base?.schedule?.enabled ?? false);
+  let scheduled = $state(untrack(() => base?.schedule?.enabled ?? presetTrigger === "schedule"));
   let presetKind = $state<SchedulePreset["kind"]>(initialPreset.kind);
   let presetTime = $state("time" in initialPreset ? initialPreset.time : "08:00");
   let presetEvery = $state("every" in initialPreset ? initialPreset.every : 10);
@@ -67,7 +70,7 @@
   const initialOn: EventTrigger | null = base?.on && !initialState ? ($state.snapshot(base.on) as EventTrigger) : null;
   const initialMatch = (initialOn?.match ?? {}) as Record<string, unknown>;
   // 插件带的自动化：触发开不开照它自己的开关（插件关着、要等权限这些“挡住”的不算，和复制时后端的规矩一样）
-  let triggered = $state(initial?.instance ? initial.instance.enabled : ((initialState ?? initialOn)?.enabled ?? false));
+  let triggered = $state(untrack(() => (initial?.instance ? initial.instance.enabled : ((initialState ?? initialOn)?.enabled ?? presetTrigger === "event"))));
   let onGame = $state(initialOn?.game ?? "");
   // 新建时选第一种现在会发生的事（以前缺省“阶段变化”：游戏中心删了，它不会再发生，ADR 069 第 4 期；见下面的 $effect）
   let onEvent = $state(initialOn?.event[0] ?? "");
@@ -119,6 +122,27 @@
   /** 能选的模板：要第三方插件的，只在加了用着那份预设的插件时列出来。 */
   const shownTemplates = $derived(templates.filter((t) => !t.preset || !!pluginForPreset(t.preset, $pluginsStore)));
 
+  const RECOMMENDED_BY_PRESET: Record<string, Set<string>> = {
+    event: new Set(["say", "push", "ask", "onedragon-push"]),
+    state: new Set(["color-then-key", "text-then-key", "blank"]),
+    hotkey: new Set(["key-repeat", "hold-key", "key-sequence", "auto-click", "say"]),
+    schedule: new Set(["remind-later", "say", "push"]),
+  };
+
+  function isRecommendedTemplate(id: string): boolean {
+    return !!presetTrigger && !!RECOMMENDED_BY_PRESET[presetTrigger]?.has(id);
+  }
+
+  function presetHintText(): string {
+    switch (presetTrigger) {
+      case "event": return m.auto_editor_preset_event();
+      case "schedule": return m.auto_editor_preset_schedule();
+      case "state": return m.auto_editor_preset_state({ companion: $companionName });
+      case "hotkey": return m.auto_editor_preset_hotkey();
+      default: return "";
+    }
+  }
+
   /** 模板的名字和说明按 id 取文案；不认得的 id（以后加的）用后端给的。 */
   function templateText(t: AutomationTemplate): { name: string; description: string } {
     switch (t.id) {
@@ -163,6 +187,11 @@
       onEvent = on.event[0];
       onOnce = on.oncePerMatch ?? false;
       onCooldown = on.cooldownSeconds ?? 0;
+    } else if (presetTrigger === "event") {
+      triggered = true;
+    }
+    if (presetTrigger === "schedule") {
+      scheduled = true;
     }
     picking = false;
   }
@@ -321,14 +350,28 @@
   <section class="rounded-2xl border border-hairline bg-card/70 p-5 text-foreground" data-testid="automation-templates" aria-label={m.auto_editor_title_new()}>
     <h2 class="m-0 text-[15px] font-semibold">{m.auto_editor_title_new()}</h2>
     <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.auto_editor_template_hint()}</p>
+    {#if presetTrigger}
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/6 px-3 py-2 text-xs text-foreground" data-testid="automation-preset-banner" data-preset={presetTrigger}>
+        <span>{presetHintText()}</span>
+        {#if presetTrigger === "hotkey" && onOpenHotkeyBindings}
+          <Button variant="outline" size="sm" class="h-7 text-xs" onclick={onOpenHotkeyBindings} data-testid="automation-preset-hotkey-goto">
+            {m.auto_editor_preset_hotkey_goto()}
+          </Button>
+        {/if}
+      </div>
+    {/if}
     <div class="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
       {#each shownTemplates as t (t.id)}
         {@const text = templateText(t)}
         {@const Icon = ICONS[t.id] ?? Code}
-        <button type="button" class="template" onclick={() => pick(t)} data-testid="automation-template" data-template={t.id}>
+        {@const recommended = isRecommendedTemplate(t.id)}
+        <button type="button" class="template {recommended ? 'border-primary/40 bg-primary/5' : ''}" onclick={() => pick(t)} data-testid="automation-template" data-template={t.id}>
           <span class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary"><Icon class="size-4" /></span>
-          <span class="min-w-0">
-            <span class="block text-[13px] font-medium text-foreground">{text.name}</span>
+          <span class="min-w-0 flex-1">
+            <span class="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
+              <span class="truncate">{text.name}</span>
+              {#if recommended}<span class="shrink-0 rounded bg-primary/12 px-1.5 py-px text-[10px] font-medium text-primary">{m.auto_editor_template_recommended()}</span>{/if}
+            </span>
             <span class="mt-0.5 block text-[11px] leading-relaxed text-muted-foreground">{text.description}</span>
           </span>
         </button>

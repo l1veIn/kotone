@@ -546,6 +546,27 @@ export async function stopRuns(id?: string): Promise<number> {
   return count;
 }
 
+const HISTORY_CLEARED_KEY = "kotone.automation.historyClearedBeforeMs";
+
+/** 桌面端记住“清空记录”的时间戳，仅隐藏早于该时刻的已结束执行（不影响进行中的运行）。 */
+export function getHistoryClearedBefore(): number {
+  if (!isTauri || typeof localStorage === "undefined") return 0;
+  try { return Number(localStorage.getItem(HISTORY_CLEARED_KEY)) || 0; } catch { return 0; }
+}
+
+/** 清空已结束的历史执行记录（保留运行中与等待中）。返回清空条数。 */
+export async function clearHistoryRuns(currentHistoryCount?: number): Promise<number> {
+  if (isTauri) {
+    try { localStorage.setItem(HISTORY_CLEARED_KEY, String(Date.now())); } catch { /* 仅本地视图状态 */ }
+    return currentHistoryCount ?? 0;
+  }
+  const before = previewRuns.length;
+  previewRuns = previewRuns.filter((r) => r.status === "pending" || r.status === "running");
+  const removed = before - previewRuns.length;
+  if (removed > 0) notify();
+  return removed;
+}
+
 /** 已保存的自动化、上限和新建用的模板。 */
 export async function listSaved(): Promise<SavedList> {
   if (isTauri) return invoke("automation_saved_list");

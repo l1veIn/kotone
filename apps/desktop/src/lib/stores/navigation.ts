@@ -21,8 +21,11 @@ export function isCompanionSection(value: string): value is CompanionSection {
 /** 聊天页输入框旁的“她用的模型”菜单（原「设置 → 她怎么回答 → 她用的模型」）。 */
 export const CHAT_MODEL_ANCHOR = "chat-model";
 
+export type AutomationTab = "overview" | "rules" | "activity";
+
 export type PageTarget =
-  | { page: "automation" | "game" | "about"; anchor?: string }
+  | { page: "automation"; tab?: AutomationTab; anchor?: string }
+  | { page: "game" | "about"; anchor?: string }
   /** 左侧栏的“全部页面”（排顺序、显示 / 隐藏；ADR 034 第六节）。 */
   | { page: "sidebar-pages" }
   /** 角色页的一个分页；`anchor` 是分页里的分组（聊天页上是 `chat-model`：打开选模型的菜单）。 */
@@ -204,6 +207,15 @@ function parseOne(where: string): PageTarget | null {
   if (first === "语音输入") return voiceInputTarget(parts);
   // 原来的「通用」随 ADR 056 删掉了：只有里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
   if (first === "通用") return parts.includes("语音识别") ? ASR_SETTINGS : null;
+  if (first === "自动化" || first === "提醒助手") {
+    if (!second) return { page: "automation" };
+    if (second === "概览") return { page: "automation", tab: "overview" };
+    if (second === "最近活动" || second === "活动") return { page: "automation", tab: "activity" };
+    if (second === "触发规则" || second === "规则" || second === "程序库") {
+      return { page: "automation", tab: "rules", ...(third ? { anchor: third } : {}) };
+    }
+    return { page: "automation", tab: "rules", anchor: second };
+  }
   const page = PAGES[first];
   return page ? { page } : null;
 }

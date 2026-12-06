@@ -6,10 +6,10 @@ import { BASE_TEMPLATE_COUNT } from "./nav";
 // 新建先选样子（说一句 / 放一行字 / 让她做 / 空白程序，和以前本体装的提醒、按键连点类，ADR 067 第 5 期）；▶ 只对用到游戏窗口的先倒数。
 // 本体不内置任何自动化：列表里都是玩家（和她）的，没有“内置”标。
 
-async function openAutomation(page: Page, library = true) {
+async function openAutomation(page: Page, tab: "overview" | "rules" | "activity" = "rules") {
   await page.goto("/#/settings?onboarding=never");
   await page.getByTestId("settings-nav-automation").click();
-  if (library) await page.getByTestId("automation-library").click();
+  if (tab !== "overview") await page.getByTestId(`automation-nav-${tab}`).click();
   return page.getByTestId("automation-page");
 }
 
@@ -21,10 +21,10 @@ test("activity home and library share live runs, reminders and history", async (
     if (/^https?:/.test(request.url()) && new URL(request.url()).origin !== origin && !/^(127\.0\.0\.1|localhost)$/.test(new URL(request.url()).hostname)) external.push(request.url());
   });
   await page.setViewportSize({ width: 1040, height: 1000 });
-  const automation = await openAutomation(page, false);
+  const automation = await openAutomation(page, "activity");
   await expect(automation.getByRole("heading", { name: "自动化", exact: true })).toBeVisible();
   await expect(automation.getByText(/界面预览/)).toBeVisible();
-  // 没有“进行中 / 已保存”分页了
+  // 没有旧版“进行中 / 已保存”分页
   await expect(page.getByTestId("automation-nav-open")).toHaveCount(0);
   await expect(automation.getByText("Ctrl+Shift+F12", { exact: true })).toBeVisible();
 
@@ -32,7 +32,7 @@ test("activity home and library share live runs, reminders and history", async (
   await expect(automation.getByTestId("automation-pending")).toContainText("打野有闪了");
   await expect(automation.getByTestId("automation-history")).toContainText("变黑就按回车");
   await screenshot(page, { path: testInfo.outputPath("activity-live.png"), animations: "disabled" });
-  await automation.getByTestId("automation-library").click();
+  await automation.getByTestId("automation-nav-rules").click();
   const items = automation.getByTestId("automation-item");
   await expect(items).toHaveCount(4);
   // 本体不内置任何自动化（ADR 067 第 5 期）：没有“内置”标、不再把提醒排第一，都按名字排（“X 秒之后提醒我”是玩家自己的一条）
@@ -79,7 +79,7 @@ test("activity home and library share live runs, reminders and history", async (
   await pressQ.getByTestId("automation-run-panel").getByRole("button", { name: "取消", exact: true }).click();
 
   // 全部记录：提醒写回答方式，没有种类标签
-  await automation.getByTestId("automation-library").click();
+  await automation.getByTestId("automation-nav-activity").click();
   await expect(automation.getByTestId("automation-active")).toHaveCount(0);
   await expect(automation.getByTestId("automation-pending")).toHaveCount(0);
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0, { timeout: 10000 });
@@ -396,7 +396,8 @@ test("activity controls and the schedule shortcut work in a narrow window", asyn
   await expect(active).toHaveCount(0);
   await pending.getByRole("button", { name: /取消/ }).click();
   await expect(pending).toHaveCount(0);
-  await home.getByRole("button", { name: /喝水提醒/ }).click();
+  await home.getByTestId("automation-nav-overview").click();
+  await home.getByTestId("automation-overview-rules").getByRole("button", { name: /喝水提醒/ }).click();
   const item = home.getByTestId("automation-item").filter({ hasText: "界面示例：喝水提醒" });
   await expect(item.getByTestId("automation-item-toggle")).toBeFocused();
   await expect(item.getByTestId("automation-details")).toBeVisible();
@@ -409,9 +410,9 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await page.addInitScript((source) => {
     (window as unknown as { __kotoneAutomationSeed: unknown }).__kotoneAutomationSeed = [{ name: "晚上换深色", source }];
   }, source);
-  const automation = await openAutomation(page, false);
+  const automation = await openAutomation(page, "overview");
 
-  // 活动首页：等你确认的在最上面，写着要允许什么；点开就是程序库里它那一项
+  // 概览页：等你确认的在顶部醒目展示，写着要允许什么；点开直达触发规则页里它那一项
   const waiting = automation.getByTestId("automation-waiting");
   await expect(waiting.getByTestId("automation-waiting-item")).toHaveCount(1);
   await expect(waiting).toContainText("晚上换深色");
@@ -442,9 +443,9 @@ test("an automation she saved waits for your OK; allowing clears it, and a chang
   await expect(item.getByTestId("automation-tool")).toHaveText(["settings.update", "放歌（music.player）"]);
   await item.getByTestId("automation-item-play").click();
   await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已开始" })).toBeVisible();
-  await automation.getByTestId("automation-library").click();
+  await automation.getByTestId("automation-nav-overview").click();
   await expect(automation.getByTestId("automation-waiting")).toHaveCount(0);
-  await automation.getByTestId("automation-library").click();
+  await automation.getByTestId("automation-nav-rules").click();
 
   // 改了程序要重新允许：存的按钮变成“允许并保存”；改回原样又不用
   await item.getByTestId("automation-item-toggle").click();
@@ -528,4 +529,151 @@ test("a state condition on a plugin's namespace shows the plugin's name, not its
   const automation = await openAutomation(page);
   const item = automation.getByTestId("automation-item").filter({ hasText: "在放歌提醒" });
   await expect(item.getByTestId("automation-item-trigger")).toHaveText("状态条件 · 网易云音乐 · playing ~= nil");
+});
+
+test("dashboard overview shows metrics, 4 trigger capability guides, dual previews and quick jumps", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 1000 });
+  const automation = await openAutomation(page, "overview");
+
+  // 顶部分段导航栏：默认选中概览
+  await expect(automation.getByTestId("automation-nav-overview")).toHaveAttribute("aria-current", "page");
+  await expect(automation.getByTestId("automation-nav").getByRole("button")).toHaveText(["概览", "触发规则", /最近活动/]);
+
+  // 核心指标卡：已启用规则、近期运行、待处理（无待确认时显示“状态正常”）
+  await expect(automation.getByTestId("automation-metric-rules")).toContainText("1");
+  await expect(automation.getByTestId("automation-metric-rules")).toContainText("/ 4");
+  await expect(automation.getByTestId("automation-metric-rules")).toContainText("自定义 4 · 插件自带 0");
+  await expect(automation.getByTestId("automation-metric-runs")).toContainText("3");
+  await expect(automation.getByTestId("automation-metric-runs")).toContainText("运行中 1 · 等待 1");
+  await expect(automation.getByTestId("automation-metric-review")).toHaveAttribute("data-attention", "false");
+  await expect(automation.getByTestId("automation-metric-review")).toContainText("状态正常");
+
+  // 4 张能力引导卡片
+  await expect(automation.getByTestId("automation-guide-event")).toContainText("游戏 / 插件事件");
+  await expect(automation.getByTestId("automation-guide-state")).toContainText("状态条件");
+  await expect(automation.getByTestId("automation-guide-hotkey")).toContainText("热键触发");
+  await expect(automation.getByTestId("automation-guide-schedule")).toContainText("定时计划");
+
+  // 双栏摘要预览：最近活动 + 常用规则
+  await expect(automation.getByTestId("automation-overview-activity").getByTestId("automation-overview-run")).toHaveCount(3);
+  await expect(automation.getByTestId("automation-overview-rules").getByTestId("automation-overview-rule")).toHaveCount(4);
+  await screenshot(page, { path: testInfo.outputPath("automation-overview.png"), animations: "disabled", fullPage: true });
+
+  // 常用规则快捷开关：暂停再恢复「喝水提醒」
+  const drinkRule = automation.getByTestId("automation-overview-rule").filter({ hasText: "界面示例：喝水提醒" });
+  const drinkSwitch = drinkRule.getByTestId("automation-overview-rule-toggle");
+  await expect(drinkSwitch).toHaveAttribute("data-state", "checked");
+  await drinkSwitch.click();
+  await expect(drinkSwitch).toHaveAttribute("data-state", "unchecked");
+  await expect(automation.getByTestId("automation-metric-rules")).toContainText("0");
+  await drinkSwitch.click();
+  await expect(drinkSwitch).toHaveAttribute("data-state", "checked");
+
+  // 概览卡片快捷跳转：点击「查看全部」→ 最近活动；点击「管理全部」→ 触发规则
+  await automation.getByTestId("automation-overview-view-activity").click();
+  await expect(automation.getByTestId("automation-nav-activity")).toHaveAttribute("aria-current", "page");
+  await automation.getByTestId("automation-nav-overview").click();
+  await automation.getByTestId("automation-overview-view-rules").click();
+  await expect(automation.getByTestId("automation-nav-rules")).toHaveAttribute("aria-current", "page");
+
+  // 点击「事件」引导卡进入新建：选完模板后自动开启「按游戏事件运行」，取消后回到概览
+  await automation.getByTestId("automation-nav-overview").click();
+  await automation.getByTestId("automation-guide-event").click();
+  await expect(automation.getByTestId("automation-preset-banner")).toHaveAttribute("data-preset", "event");
+  await automation.locator('[data-template="say"]').click();
+  await expect(automation.getByTestId("automation-trigger-enabled")).toBeChecked();
+  await automation.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(automation.getByTestId("automation-nav-overview")).toHaveAttribute("aria-current", "page");
+
+  // 点击「定时计划」引导卡进入新建：选完模板后自动开启「定时运行」
+  await automation.getByTestId("automation-guide-schedule").click();
+  await expect(automation.getByTestId("automation-preset-banner")).toHaveAttribute("data-preset", "schedule");
+  await automation.locator('[data-template="say"]').click();
+  await expect(automation.getByTestId("automation-schedule-enabled")).toBeChecked();
+  await automation.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(automation.getByTestId("automation-nav-overview")).toHaveAttribute("aria-current", "page");
+});
+
+test("rules view filters by category and keyword; review metric jumps straight to confirm filter", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 1000 });
+  await page.addInitScript(() => {
+    (window as unknown as { __kotoneAutomationSeed: unknown }).__kotoneAutomationSeed = [{
+      name: "待确认示例规则",
+      source: 'tool("settings.update", { patch = {} })\nsay("ok")',
+    }];
+  });
+  const automation = await openAutomation(page, "overview");
+
+  // 有待确认规则时指标卡高亮，点击一键切到触发规则的「需确认」筛选
+  const reviewCard = automation.getByTestId("automation-metric-review");
+  await expect(reviewCard).toHaveAttribute("data-attention", "true");
+  await expect(reviewCard).toContainText("1 条需确认");
+  await reviewCard.click();
+  await expect(automation.getByTestId("automation-nav-rules")).toHaveAttribute("aria-current", "page");
+  await expect(automation.getByTestId("automation-filter-confirm")).toHaveAttribute("aria-pressed", "true");
+  await expect(automation.getByTestId("automation-item")).toHaveCount(1);
+  await expect(automation.getByTestId("automation-item")).toContainText("待确认示例规则");
+
+  // 切换分类筛选胶囊：已启用 / 我创建的 / 插件自带 / 全部
+  await automation.getByTestId("automation-filter-enabled").click();
+  await expect(automation.getByTestId("automation-item")).toHaveCount(1);
+  await expect(automation.getByTestId("automation-item")).toContainText("界面示例：喝水提醒");
+
+  await automation.getByTestId("automation-filter-plugin").click();
+  await expect(automation.getByTestId("automation-rules-filtered-empty")).toBeVisible();
+  await automation.getByTestId("automation-rules-reset").click();
+  await expect(automation.getByTestId("automation-filter-all")).toHaveAttribute("aria-pressed", "true");
+  await expect(automation.getByTestId("automation-item")).toHaveCount(5);
+
+  // 关键词搜索 + 清除
+  const search = automation.getByTestId("automation-rules-search");
+  await search.fill("连按某键");
+  await expect(automation.getByTestId("automation-item")).toHaveCount(1);
+  await expect(automation.getByTestId("automation-item")).toContainText("界面示例：连按某键");
+  await automation.getByTestId("automation-rules-search-clear").click();
+  await expect(automation.getByTestId("automation-item")).toHaveCount(5);
+
+  // 深度链接定位某条规则：自动切到 rules 并展开目标规则
+  await automation.getByTestId("automation-nav-overview").click();
+  await page.evaluate(async () => {
+    (await import("/src/lib/stores/navigation.ts")).openTarget({ page: "automation", anchor: "preview-auto-2" });
+  });
+  await expect(automation.getByTestId("automation-nav-rules")).toHaveAttribute("aria-current", "page");
+  const target = automation.getByTestId("automation-item").filter({ hasText: "界面示例：喝水提醒" });
+  await expect(target.getByTestId("automation-details")).toBeVisible();
+});
+
+test("activity view filters by status and clears finished history while keeping live runs", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 1000 });
+  const automation = await openAutomation(page, "activity");
+
+  // 全部：1 运行中 + 1 等待中 + 1 已完成历史
+  await expect(automation.getByTestId("automation-active")).toBeVisible();
+  await expect(automation.getByTestId("automation-pending")).toBeVisible();
+  await expect(automation.getByTestId("automation-history").getByTestId("automation-run")).toHaveCount(1);
+
+  // 运行中筛选：仅看进行中/等待中，不显示历史
+  await automation.getByTestId("automation-activity-filter-running").click();
+  await expect(automation.getByTestId("automation-active")).toBeVisible();
+  await expect(automation.getByTestId("automation-pending")).toBeVisible();
+  await expect(automation.getByTestId("automation-history")).toHaveCount(0);
+
+  // 成功筛选：仅看已完成
+  await automation.getByTestId("automation-activity-filter-success").click();
+  await expect(automation.getByTestId("automation-active")).toHaveCount(0);
+  await expect(automation.getByTestId("automation-history").getByTestId("automation-run")).toHaveCount(1);
+  await expect(automation.getByTestId("automation-history")).toContainText("变黑就按回车");
+
+  // 失败筛选：当前无失败记录
+  await automation.getByTestId("automation-activity-filter-failed").click();
+  await expect(automation.getByTestId("automation-activity-empty")).toBeVisible();
+
+  // 回到全部并清空历史记录：历史清空、运行中与等待中保留
+  await automation.getByTestId("automation-activity-filter-all").click();
+  await automation.getByTestId("automation-activity-clear").click();
+  await expect(page.locator("[data-sonner-toast]").filter({ hasText: "已清空 1 条历史记录" })).toBeVisible();
+  await expect(automation.getByTestId("automation-active")).toBeVisible();
+  await expect(automation.getByTestId("automation-pending")).toBeVisible();
+  await expect(automation.getByTestId("automation-history").getByTestId("automation-run")).toHaveCount(0);
+  await expect(automation.getByTestId("automation-activity-clear")).toBeDisabled();
 });
