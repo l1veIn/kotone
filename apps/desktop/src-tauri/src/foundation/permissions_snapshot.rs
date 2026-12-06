@@ -31,7 +31,7 @@
 //! 第 4 步 8d-2b 英雄联盟搬上插件桥：一格没变。`lol.shout` 照 0.2 清单不给自动化（`visible_to = ["companion", "external"]`），
 //! 但照旧留在热键和程序用的目录里（`plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS`：以前绑的热键照旧能按，程序里照旧调不了，
 //! 审查后改的），48 格（热键两格、程序三格、「自动化」页三格）和以前一模一样。新的 `lol.control_get` / `lol.control_set` 只给
-//! 页面、`lol.chat_send` 谁都不给，没有格子。
+//! 页面，没有格子。
 
 use std::collections::{BTreeMap, BTreeSet};
 

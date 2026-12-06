@@ -164,6 +164,30 @@ pub(crate) fn input_blocked_in(
     })
 }
 
+/// 将前台窗口信息组装为 `kotone/window.foreground` 的结果（不依赖 Win32 API，便于单测）。
+pub(crate) fn foreground_window_result(
+    info: Option<kotone_core::inject::ForegroundInfo>,
+    title: impl FnOnce(u64) -> Option<String>,
+) -> kotone_plugin::bridge::ForegroundWindowResult {
+    let Some(fg) = info else {
+        return kotone_plugin::bridge::ForegroundWindowResult::default();
+    };
+    let handle = fg.window.0 as u64;
+    let is_kotone = fg.own_process;
+    let is_desktop = !is_kotone
+        && fg.process.as_deref().map_or(true, |p| {
+            p.is_empty() || p.eq_ignore_ascii_case("explorer.exe")
+        });
+    let title = title(handle).filter(|t| !t.is_empty());
+    kotone_plugin::bridge::ForegroundWindowResult {
+        handle: Some(handle),
+        process: fg.process,
+        title,
+        is_kotone,
+        is_desktop,
+    }
+}
+
 impl Services for DesktopServices {
     fn source_enabled(&self, plugin: &str, source: &str) -> bool {
         let by_default = host()
@@ -326,6 +350,44 @@ impl Services for DesktopServices {
             return Err("不切 Kotone 自己的窗口".into());
         }
         kotone_platform_windows::game_window::focus_window(window)
+    }
+
+    /// 内置插件读当前前台窗口（`kotone/window.foreground`，随时可调）：复用 `WinFocusBackend` 与现有窗口标题查询。
+    fn window_foreground(&self, _plugin: &str) -> kotone_plugin::bridge::ForegroundWindowResult {
+        use kotone_core::inject::FocusBackend;
+        let info = kotone_platform_windows::inject::WinFocusBackend.foreground_info();
+        foreground_window_result(info, kotone_platform_windows::window_tools::window_title)
+    }
+
+    /// 内置插件推送当前生效的 ASR 热词列表（`kotone/hearing.set_hotwords`，随时可调）：写入地基内存槽并返回当前引擎是否支持热词。
+    fn hearing_set_hotwords(
+        &self,
+        _plugin: &str,
+        words: Vec<String>,
+    ) -> kotone_plugin::bridge::SetHotwordsResult {
+        let count = kotone_core::hotwords::set(words);
+        let supported = self
+            .app
+            .try_state::<crate::foundation::hearing::HearingManager>()
+            .is_some_and(|manager| manager.hearing.supports_hotwords());
+        kotone_plugin::bridge::SetHotwordsResult { supported, count }
+    }
+
+    /// 内置插件在带 `input` 副作用的工具调用里发纯净 OS 按键/粘贴聊天序列（`kotone/input.send_chat`）：不含游戏名、方法表、频道表。
+    fn input_send_chat(
+        &self,
+        plugin: &str,
+        params: kotone_plugin::bridge::SendChatSequenceParams,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<kotone_plugin::bridge::SendChatSequenceResult, String>> {
+        let app = self.app.clone();
+        let plugin = plugin.to_string();
+        Box::pin(async move {
+            Ok(
+                crate::foundation::game_chat::plugin_send_sequence(&app, &plugin, params, cancel)
+                    .await,
+            )
+        })
     }
 
     /// 内置插件（语音输入的润色、翻译，ADR 070 第 1 期）问一次大模型：用玩家给伙伴选的那条连接（和她同一个模型、同一个 Key，
@@ -818,15 +880,11 @@ pub(crate) fn methods_with(
         .collect()
 }
 
-/// [`methods`] 的筛法：写了选人阶段的只留登记了窗口的（`windows`，第 4 步 8c：前台是那些窗口时经它发；只认 Kotone 自己带的
-/// 插件，宿主已经筛过）。
+/// [`methods`] 的筛法：不放选人阶段方法（游戏插件不再声明选人客户端发聊天方法）。
 fn live_only(methods: Vec<Method>) -> Vec<Method> {
     methods
         .into_iter()
-        .filter(|m| {
-            m.scene != Some(kotone_core::output::method::Scene::ChampSelect)
-                || !m.windows.is_empty()
-        })
+        .filter(|m| m.scene != Some(kotone_core::output::method::Scene::ChampSelect))
         .collect()
 }
 
@@ -1356,179 +1414,225 @@ mod tests {
         );
     }
 
-    /// 第 4 步 8c：选人阶段的方法登记了客户端窗口（`windows`，只认 Kotone 自己带的插件）的留下（前台是那些窗口时经它发）；
-    /// 没登记窗口的照旧去掉（上面那条不变）。
+    /// `kotone/window.foreground` 分类逻辑：正常窗口、Kotone 自身窗口、桌面 / 资源管理器、无前台窗口。
     #[test]
-    fn champ_select_methods_with_client_windows_are_kept() {
-        use kotone_core::output::method::{Scene, GAME_CHAT_SEND};
-        let champ = Method::plugin_tool(GAME_CHAT_SEND, "farm", "farm.send")
-            .for_games(&["lol"])
-            .in_scene(Scene::ChampSelect);
-        let kept = live_only(vec![
-            champ.clone(),
-            champ.clone().in_windows(&["FarmClient.exe"]),
-        ]);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].windows, ["FarmClient.exe"]);
+    fn foreground_window_result_classifies_windows() {
+        use kotone_core::inject::{ForegroundInfo, TargetWindow};
+
+        let none = foreground_window_result(None, |_| Some("should not call".into()));
+        assert_eq!(
+            none,
+            kotone_plugin::bridge::ForegroundWindowResult::default()
+        );
+
+        let normal = foreground_window_result(
+            Some(ForegroundInfo {
+                window: TargetWindow(100),
+                process: Some("notepad.exe".into()),
+                own_process: false,
+            }),
+            |h| {
+                assert_eq!(h, 100);
+                Some("无标题 - 记事本".into())
+            },
+        );
+        assert_eq!(normal.handle, Some(100));
+        assert_eq!(normal.process.as_deref(), Some("notepad.exe"));
+        assert_eq!(normal.title.as_deref(), Some("无标题 - 记事本"));
+        assert!(!normal.is_kotone);
+        assert!(!normal.is_desktop);
+
+        let own = foreground_window_result(
+            Some(ForegroundInfo {
+                window: TargetWindow(200),
+                process: Some("kotone.exe".into()),
+                own_process: true,
+            }),
+            |_| Some(String::new()),
+        );
+        assert!(own.is_kotone);
+        assert!(!own.is_desktop);
+        assert_eq!(own.title, None, "空标题规整为 None");
+
+        let desktop = foreground_window_result(
+            Some(ForegroundInfo {
+                window: TargetWindow(300),
+                process: Some("Explorer.EXE".into()),
+                own_process: false,
+            }),
+            |_| None,
+        );
+        assert!(!desktop.is_kotone);
+        assert!(desktop.is_desktop);
+
+        let unknown_proc = foreground_window_result(
+            Some(ForegroundInfo {
+                window: TargetWindow(301),
+                process: None,
+                own_process: false,
+            }),
+            |_| None,
+        );
+        assert!(unknown_proc.is_desktop);
     }
 
-    /// 第 4 步 8c 的端到端：前台是内置插件登记的客户端窗口 → `GameChat::send` 经外壳的 [`EntryCallback`] 交给宿主回调插件的
-    /// 选人阶段方法（插件经客户端发，不按键）；回执是 `client`，频道照插件说的。对局里（前台是游戏）不经它。
+    /// 3 个纯净 OS 原语的宿主门控与调用验证：
+    /// - `window.foreground` / `hearing.set_hotwords`：内置插件随时可调（含非工具调用期），返回预期结果；
+    /// - `input.send_chat`：仅内置插件且在带 `input` 副作用的工具调用里放行（支持空 `open_key` / `send_key` 纯光标输入）；
+    ///   无 `input` 副作用的工具调用被拒绝。
     #[test]
-    fn game_chat_send_reaches_a_client_window_method() {
-        use kotone_core::inject::SendRoute;
-        use kotone_core::inject::{FocusBackend, ForegroundInfo, TargetWindow};
-        use kotone_core::input_lock::InputLock;
-        use kotone_core::output::game_chat::{ChatRequest, GameChat, SendToGame};
-        use kotone_plugin::host::NoServices;
+    fn plugin_host_gates_and_dispatches_os_primitives() {
+        use kotone_plugin::bridge::{
+            ForegroundWindowResult, SendChatSequenceParams, SendChatSequenceResult,
+            SetHotwordsResult,
+        };
         use kotone_plugin::sdk::{PluginServer, ToolOutput};
 
-        const EXT: &str = r#"
+        const OS_TEST_MANIFEST: &str = r#"
 manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
-id = "ext"
-name = "扩展测试"
+id = "os-probe"
+name = "OS 原语测试"
 version = "0.1.0"
 activation = "on_demand"
 
 [[tools]]
-name = "ext.chat_send"
-description = "经客户端发"
-effect = "game"
+name = "os-probe.read_and_push"
+description = "非 input 工具：测读前台、推热词，以及调 input.send_chat 被拒"
+effect = "read"
 visible_to = []
 
-[[methods]]
-name = "ext.client"
-entry = "game_chat.send"
-games = ["farmsim"]
-scene = "champSelect"
-tool = "ext.chat_send"
-windows = ["FarmClient.exe"]
+[[tools]]
+name = "os-probe.type_cursor"
+description = "带 input 副作用的工具：测纯光标 input.send_chat"
+effect = "game"
+visible_to = []
 "#;
-        static SENT: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-        static DEADLINES: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-        fn server() -> PluginServer {
-            PluginServer::from_toml(EXT).unwrap().tool(
-                "ext.chat_send",
-                |_ctx, args: Value| async move {
-                    SENT.lock().unwrap().push(args["lines"].clone());
-                    DEADLINES.lock().unwrap().push(args["deadlineMs"].clone());
-                    // 第 4 步 8c 评审：没发成照以前客户端发法的原因种类回（SDK 的写法：一行都没发、`stopped` 写原因）
-                    if args["lines"][0] == "拒" {
-                        return Ok(ToolOutput::json(json!({
-                            "sentLines": 0,
-                            "stopped": {"code": "noChatHere", "message": "不在选人里，这次没发"},
-                        })));
-                    }
-                    Ok(ToolOutput::json(json!({"channelName": "选人的聊天"})))
-                },
-            )
+
+        #[derive(Default)]
+        struct ProbeServices {
+            sent: Mutex<Vec<SendChatSequenceParams>>,
         }
-        struct Front(Mutex<&'static str>);
-        impl FocusBackend for Front {
-            fn foreground_window(&self) -> Option<TargetWindow> {
-                Some(TargetWindow(1))
+        impl Services for ProbeServices {
+            fn window_foreground(&self, _plugin: &str) -> ForegroundWindowResult {
+                ForegroundWindowResult {
+                    handle: Some(555),
+                    process: Some("notepad.exe".into()),
+                    title: Some("笔记".into()),
+                    is_kotone: false,
+                    is_desktop: false,
+                }
             }
-            fn restore(&self, _target: TargetWindow) -> bool {
-                true
+            fn hearing_set_hotwords(&self, _plugin: &str, words: Vec<String>) -> SetHotwordsResult {
+                let count = kotone_plugin::bridge::clean_hotwords(words).len();
+                SetHotwordsResult {
+                    supported: true,
+                    count,
+                }
             }
-            fn foreground_process_name(&self) -> Option<String> {
-                Some(self.0.lock().unwrap().to_string())
+            fn tool_types_into_games(&self, tool: &str) -> bool {
+                tool == "os-probe.type_cursor"
             }
-            fn foreground_info(&self) -> Option<ForegroundInfo> {
-                Some(ForegroundInfo {
-                    window: TargetWindow(1),
-                    process: self.foreground_process_name(),
-                    own_process: false,
+            fn input_send_chat(
+                &self,
+                _plugin: &str,
+                params: SendChatSequenceParams,
+                _cancel: CancellationToken,
+            ) -> BoxFuture<Result<SendChatSequenceResult, String>> {
+                let lines = params.lines.len();
+                let window = params.restore_window.or(Some(555));
+                self.sent.lock().unwrap().push(params);
+                Box::pin(async move {
+                    Ok(SendChatSequenceResult {
+                        ok: true,
+                        sent_lines: lines,
+                        window,
+                        reason: None,
+                    })
                 })
             }
         }
 
+        let server = || {
+            PluginServer::from_toml(OS_TEST_MANIFEST)
+                .unwrap()
+                .tool("os-probe.read_and_push", |ctx, _args: Value| async move {
+                    let fg = ctx.bridge().window_foreground().await.unwrap();
+                    let hw = ctx
+                        .bridge()
+                        .hearing_set_hotwords(vec!["大龙".into(), "大龙".into(), " ".into()])
+                        .await
+                        .unwrap();
+                    let denied = ctx
+                        .bridge()
+                        .input_send_chat(SendChatSequenceParams {
+                            lines: vec!["不许发".into()],
+                            ..SendChatSequenceParams::default()
+                        })
+                        .await
+                        .is_err();
+                    Ok(ToolOutput::json(json!({
+                        "fg": fg,
+                        "hw": hw,
+                        "inputDenied": denied,
+                    })))
+                })
+                .tool("os-probe.type_cursor", |ctx, _args: Value| async move {
+                    let sent = ctx
+                        .bridge()
+                        .input_send_chat(SendChatSequenceParams {
+                            lines: vec!["直接打到光标".into()],
+                            open_key: String::new(),
+                            send_key: String::new(),
+                            ..SendChatSequenceParams::default()
+                        })
+                        .await
+                        .unwrap();
+                    Ok(ToolOutput::json(serde_json::to_value(sent).unwrap()))
+                })
+        };
+
         let home = tempfile::tempdir().unwrap();
+        let services = Arc::new(ProbeServices::default());
         let host = PluginHost::with_runtime(
             HostConfig::new(home.path(), "0.2.0-test"),
-            Arc::new(NoServices),
+            services.clone(),
             Arc::new(kotone_core::bus::Bus::default()),
             tauri::async_runtime::handle().inner().clone(),
         );
         host.add(
-            Manifest::from_toml(EXT).unwrap(),
+            Manifest::from_toml(OS_TEST_MANIFEST).unwrap(),
             Launch::in_process(server),
         )
         .unwrap();
-        // 和入口同一把输入锁（宿主回调 `game_chat.send` 的方法时整段拿着它）；发键是假的，插件经客户端发，一下都不该按
-        #[derive(Default)]
-        struct NoKeys(Mutex<usize>);
-        impl kotone_core::computer::input::Inject for NoKeys {
-            fn send(
-                &self,
-                _input: &kotone_core::computer::input::Input,
-            ) -> Result<(), kotone_core::inject::InjectError> {
-                *self.0.lock().unwrap() += 1;
-                Ok(())
-            }
-            fn key_known(&self, _keys: &str) -> bool {
-                true
-            }
-        }
-        let lock = InputLock::new();
-        let keys = Arc::new(NoKeys::default());
-        host.set_input(InputPorts {
-            lock: lock.clone(),
-            inject: keys.clone(),
-            foreground: Arc::new(|| None),
-            send_window: Arc::new(|| Box::new(()) as Box<dyn std::any::Any + Send>),
-        });
-        let game = kotone_core::output::game_chat::ChatTarget::plain(
-            "farmsim",
-            "Farm Sim",
-            &["FarmSim.exe"],
-        );
-        let front = Arc::new(Front(Mutex::new("FarmClient.exe")));
-        let live = host.clone();
-        let chat = GameChat::new(
-            Arc::new(kotone_core::inject::StubInjector),
-            front.clone(),
-            lock,
-            Arc::new(std::sync::RwLock::new(
-                kotone_core::settings::Settings::default(),
-            )),
-        )
-        .with_targets(move || vec![game.clone()])
-        .with_note(|_, _| {})
-        .with_live_methods(move || live_only(live.methods()))
-        .with_method_callback(Arc::new(EntryCallback::for_host(host.clone())));
 
-        let out = chat
-            .send(ChatRequest::new("gg\nwp", Caller::companion()))
+        let out =
+            tauri::async_runtime::block_on(host.call_tool("os-probe.read_and_push", json!({})))
+                .unwrap();
+        let s = out.structured.unwrap();
+        assert_eq!(s["fg"]["handle"], 555);
+        assert_eq!(s["fg"]["process"], "notepad.exe");
+        assert_eq!(s["fg"]["title"], "笔记");
+        assert_eq!(s["hw"]["supported"], true);
+        assert_eq!(s["hw"]["count"], 1);
+        assert_eq!(
+            s["inputDenied"], true,
+            "非 input 工具不能调 input.send_chat"
+        );
+
+        let out = tauri::async_runtime::block_on(host.call_tool("os-probe.type_cursor", json!({})))
             .unwrap();
-        assert_eq!(out.route, SendRoute::Client);
-        assert_eq!(out.plugin.as_deref(), Some("ext"));
-        assert_eq!(out.game, "farmsim");
-        assert_eq!(out.channel_name, "选人的聊天");
-        assert!(out.sent && out.sent_lines == 2, "{out:?}");
-        assert_eq!(*SENT.lock().unwrap(), [json!(["gg", "wp"])]);
-        assert_eq!(*keys.0.lock().unwrap(), 0, "一个键都没按");
-        // 对局里：不经它（照这个游戏的按键数据发，发键是假的），插件没被调
-        *front.0.lock().unwrap() = "FarmSim.exe";
-        let out = chat
-            .send(ChatRequest::new("gl", Caller::companion()))
-            .unwrap();
-        assert_eq!(out.route, SendRoute::Keys);
-        assert_eq!(SENT.lock().unwrap().len(), 1);
-        // 第 4 步 8c 评审：插件拿到离截止还有多少毫秒（宿主按持锁上限 3 秒收过）；没发成的回执和以前客户端发法一样
-        let left = DEADLINES.lock().unwrap()[0]
-            .as_u64()
-            .expect("带着 deadlineMs");
-        assert!(left > 0 && left <= 3000, "{left}");
-        *front.0.lock().unwrap() = "FarmClient.exe";
-        let err = chat
-            .send(ChatRequest::new("拒", Caller::companion()))
-            .unwrap_err();
-        assert_eq!(err.code(), "noChatHere");
-        assert_eq!(err.to_string(), "不在选人里，这次没发");
-        assert_eq!(*keys.0.lock().unwrap(), 0, "没发成也不按键");
+        let s = out.structured.unwrap();
+        assert_eq!(s["ok"], true);
+        assert_eq!(s["sentLines"], 1);
+        assert_eq!(s["window"], 555);
+        let calls = services.sent.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].open_key, "");
+        assert_eq!(calls[0].send_key, "");
+        assert_eq!(calls[0].lines, vec!["直接打到光标"]);
+
         tauri::async_runtime::block_on(host.shutdown());
     }
 

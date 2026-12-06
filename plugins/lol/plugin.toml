@@ -7,8 +7,8 @@
 # （腾讯 101、aramhex-data、OP.GG）按需查。插件只说事实（数字、出处），谁是突破口这类评价归她（ADR 043 D2）。不读游戏内存、不注入。
 #
 # 第 4 步 8d-2a：这份是 0.2 的清单，插件桥入口在 src/plugin.rs；8d-2b 外壳切过来，旧清单（src/legacy/plugin-0.1.toml）删了。
-# 旧清单里没有对应的几段：[agent] → skills/lol/SKILL.md；[[references]] → 插件导出 REFERENCES（外壳列进插件信息）；
-# [[send_to_game]] → 下面的 [[methods]]（选人阶段经客户端发）。工具“结果有别人写的字”（untrusted）、“要哪些数据开关”（needs）、
+# 旧清单里没有对应的几段：[agent] → skills/lol/SKILL.md；[[references]] → 插件导出 REFERENCES（外壳列进插件信息）。
+# 工具“结果有别人写的字”（untrusted）、“要哪些数据开关”（needs）、
 # 副作用标记、“只给后台”这几样清单里没有，插件导出（src/lib.rs 的 UNTRUSTED_TOOLS、TOOL_NEEDS、SIDE_EFFECTS、BACKGROUND_ONLY），外壳
 # 的内置插件表照它们标。给玩家看的字的英文在 messages/en.json（清单、自动化里写的中文就是键）。
 manifest_version = 2
@@ -115,7 +115,7 @@ input_schema = { type = "object", additionalProperties = false, required = ["act
 [[tools]]
 name = "lol.shout"
 title = "一键喊话"
-description = "一键喊话（马上返回）：按这局已有的数据现生成几行，经 Kotone 发到英雄联盟的聊天。what = flash：对面谁的闪现没好、几点好（只有玩家报过、lol.spell 记下的，接口里没有冷却）和谁没带闪；records：一边的战绩（段位、近 20 局胜负、KDA、连胜连败，一人一行）；premade：谁和谁开黑。side 说的是谁的情况（不是频道）：enemy 对面（默认）、ally 我方、all 两边（开黑默认 all）。只写英雄、不发玩家名。玩家说了“把对面闪现 / 战绩 / 开黑发出去”才用（一次调用，不用先查再发）；只看会发什么用 preview: true。没东西可喊（没记过谁交闪、战绩还没查完）时不发，返回原因。选英雄、房间里经客户端的聊天接口发（只有队伍频道），对局里按键发、前台要是游戏（和 game_chat.send 同一个入口）。"
+description = "一键喊话（马上返回）：按这局已有的数据现生成几行，经 Kotone 发到英雄联盟的聊天。what = flash：对面谁的闪现没好、几点好（只有玩家报过、lol.spell 记下的，接口里没有冷却）和谁没带闪；records：一边的战绩（段位、近 20 局胜负、KDA、连胜连败，一人一行）；premade：谁和谁开黑。side 说的是谁的情况（不是频道）：enemy 对面（默认）、ally 我方、all 两边（开黑默认 all）。只写英雄、不发玩家名。玩家说了“把对面闪现 / 战绩 / 开黑发出去”才用（一次调用，不用先查再发）；只看会发什么用 preview: true。没东西可喊（没记过谁交闪、战绩还没查完）时不发，返回原因。对局里按键发、前台要是游戏（和 game_chat.send 同一个入口）。"
 effect = "external"
 visible_to = ["companion", "external"]
 input_schema = { type = "object", additionalProperties = false, required = ["what"], properties = { what = { enum = ["flash", "records", "premade"], description = "flash 对面闪现、records 战绩、premade 开黑" }, side = { enum = ["enemy", "ally", "all"], description = "说谁的情况：enemy 对面（默认）、ally 我方、all 两边（开黑默认 all）" }, channel = { enum = ["team", "all"], description = "发到哪个频道，默认队伍" }, preview = { type = "boolean", description = "true：只返回会发的几行，不发" } } }
@@ -170,20 +170,6 @@ description = "四张大卡片的页面按 key 取自己的数据（只读，只
 effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, required = ["kind"], properties = { kind = { enum = ["opening", "summary", "today", "champ_select"] }, key = { type = ["string", "integer"], maxLength = 40, description = "哪一张：对局编号、日期或选英雄的 key" } } }
-
-# 选人阶段经客户端发聊天（下面 [[methods]] 的 lol.chat_client 回调它；8c 的“窗口方法”）：谁都看不到，只由 Kotone 唯一的发话入口
-# game_chat.send 在英雄联盟客户端在前台时调。参数照入口：text（几行用换行连好的）、lines、channel（team / all）、send、
-# deadlineMs（离这一次的截止还有多少毫秒，不够 300 毫秒就不开始）。回 sentLines、channel、channelName；没发成回
-# {sentLines: 0, stopped: {code, message}}（code 和以前的客户端发法一样：noChatHere、noSuchChannel、clientUnavailable、
-# clientRejected、clientNoReply、timeUp、cancelled）。发到游戏聊天按锚点算对外（和 game_chat.send 一样；副作用标记照游戏语音
-# game-voice.say 的先例写 speaks-to-teammates：说给队友听，不按键）
-[[tools]]
-name = "lol.chat_send"
-title = "经客户端发聊天"
-description = "选英雄、房间里经英雄联盟客户端自己的聊天接口发（不按键）：几行连成一条发一次，不重试。只由 Kotone 的发话入口在客户端在前台时调；回 sentLines、channel、channelName，没发成回 sentLines = 0 和 stopped {code, message}。"
-effect = "external"
-visible_to = []
-input_schema = { type = "object", required = ["text"], properties = { text = { type = "string", description = "要发的话（几行用换行连好）" }, lines = { type = "array", items = { type = "string" }, description = "一行一行的" }, channel = { type = "string", description = "频道：team（自己这边，默认）/ all（两边）" }, send = { type = "boolean", description = "发出去（Kotone 的入口总是 true）" }, deadlineMs = { type = "integer", minimum = 0, description = "离这一次的截止还有多少毫秒" } } }
 
 # “操作客户端”的偏好（自动接受、自动选 / 禁的顺序；以前在外壳画的设置页里，嵌套的字段放不进 [settings]）：存插件数据目录的
 # control.json。只给页面（8d-3 起插件自己的页面 ui://lol/control 用；以前存在插件设置里，8d-2b 升级时搬过来）。改的那个副作用标记
@@ -381,19 +367,6 @@ name = "lol.augment_offer"
 label = "海克斯三选一"
 needs = ["client", "stats"]
 schema = { type = "object", properties = { key = { type = "string", description = "这一次三选一的 key（同一次刷新、选好都一样）；ocr_missing、ocr_failed 没有" }, gameId = { type = "integer", description = "这局的编号" }, state = { type = "string", description = "offered / changed / done / ocr_missing / ocr_failed" }, championId = { type = ["integer", "null"], description = "我的英雄 id" }, champion = { type = ["string", "null"], description = "我的英雄（短名字，如“艾瑞莉娅”）" }, count = { type = "integer", description = "几张（3 或 4）" }, slots = { type = "array", description = "从左到右每张：{id, name, rarity, icon, grade, verdict（best 首选 / ok 可选 / reroll 可刷新 / noData 没数据）, few（样本偏少）}，没认出的是 {unread: true}", items = { type = "object" } }, best = { type = ["integer", "null"], description = "首选是第几张（从 0 数；没有时是空的）" }, weak = { type = "boolean", description = "是不是都不好（可以刷新）" }, source = { type = "string", description = "评分数据的来源（aramhex：aramhex-data）" }, patch = { type = "string", description = "数据的版本" }, previousBest = { type = ["integer", "null"], description = "changed：上一张的首选是第几张（从 0 数；没有时是空的）" }, previousWeak = { type = ["boolean", "null"], description = "changed：上一张是不是都不好" }, seq = { type = "integer", description = "offered / changed：这局第几件（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑" }, model = { type = "string", description = "ocr_missing：推荐下载的本地模型" }, sizeMb = { type = "integer", description = "ocr_missing：约多少 MB" }, reason = { type = "string", description = "ocr_failed：no_model（没装、玩家说了不用下载）/ download_failed（没下成）/ fullscreen（游戏是独占全屏）/ failed（识别出错）" } }, required = ["state"] }
-
-# ---------------------------------------------------------------- 方法
-# 选人阶段发聊天（ADR 041 D3、第 4 步 8c；替旧清单的 [[send_to_game]]）：英雄联盟客户端在前台时（选英雄、房间里），Kotone 唯一的
-# 发话入口经这个方法回调 lol.chat_send，插件经客户端的聊天接口发，不按键。对局里（League of Legends.exe 在前台）照旧是 Kotone 的
-# 通用发法（游戏库里英雄联盟的聊天键、频道）。插件或“读客户端数据”“在客户端里发聊天”关着时，前台是客户端就不替玩家发
-[[methods]]
-name = "lol.chat_client"
-entry = "game_chat.send"
-games = ["lol"]
-scene = "champSelect"
-tool = "lol.chat_send"
-windows = ["LeagueClientUx.exe"]
-needs = ["client", "chat"]
 
 # ---------------------------------------------------------------- 共享资源
 # 一键喊话（ADR 041 第 3 期；第 4 步 8b-3 起是自带的四条自动化 automations/shout-*.luau，热键触发）：玩家在热键页给它们绑键
@@ -625,13 +598,6 @@ name = "操作客户端"
 description = "照 LeagueAkari 操作英雄联盟客户端：自动接受对局、按你排好的顺序自动选 / 禁英雄；你说了才让她替你接受对局、选或禁某个英雄；选英雄卡片上点“一键导入”才写符文页、出装方案和召唤师技能。读和写都只走客户端自己的本机接口，不读游戏内存、不注入。要“读客户端数据”也开着。"
 enabled_by_default = false
 risk = "外服有人用了自动接受、自动选英雄后被永久封号（LeagueAkari 的 github.com/LeagueAkari/LeagueAkari/issues/523），国服也可能违反腾讯的用户协议。默认关，打开就是你自己决定承担这个风险。"
-
-[[sources]]
-id = "chat"
-name = "在客户端里发聊天"
-description = "选英雄、房间里，你用语音输入说的话、她替你发的话，经客户端自己的本机聊天接口发出去，不按键（照 LeagueAkari）。几行连成一条消息发。只在你说话、让她发、或者你设的热键和自动化要发的时候发。要“读客户端数据”也开着。"
-enabled_by_default = true
-risk = "国服用第三方工具可能违反腾讯的用户协议；经接口发的话照样过腾讯的屏蔽词和禁言规则（LeagueAkari 用户报告过模板里的词被屏蔽：github.com/LeagueAkari/LeagueAkari/issues/480；WeGame 去掉了能改内容的一键喊话：github.com/LeagueAkari/LeagueAkari/issues/524）。Riot 说客户端接口不正式支持第三方使用（developer.riotgames.com/docs/lol）。关掉以后，选英雄时她不替你发；你自己的语音输入照旧按键打进前台窗口。"
 
 # 许可和出处（ADR 043 D8）：和上面数据开关的 risk 一起放进插件的“风险和许可”弹窗（风险在前，这些在后），设置页上不再一条条摆。
 # 英文在 messages/en.json（清单里的中文就是键）。

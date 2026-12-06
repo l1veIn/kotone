@@ -2,7 +2,7 @@
 //! 素材、方法回调、设置迁移、事件的样子和顺序、下载识别模型都照插件桥的规矩走。
 //!
 //! 不连真的客户端、局内接口、网上的统计：找进程用假的（[`FakeProcesses`]，进程号 4242、读不到命令行），要连客户端的测试当作已经
-//! 连上了本机的假客户端（[`serve`]，走真 HTTP）；数据开关只开“读客户端数据”和“在客户端里发聊天”，统计、OP.GG 关着。日志不接到桥上
+//! 连上了本机的假客户端（[`serve`]，走真 HTTP）；数据开关只开“读客户端数据”和“操作客户端”，统计、OP.GG 关着。日志不接到桥上
 //! （全局只有一份，和别的测试抢）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,7 @@ use std::time::Duration;
 use kotone_plugin::bridge::Dirs;
 use kotone_plugin::manifest::{ActivationMode, Audience, Effect};
 use kotone_plugin::testing::{Fake, FakeHost};
-use kotone_plugin::{Activation, Entry};
+use kotone_plugin::Activation;
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -22,7 +22,6 @@ use crate::tools::*;
 
 const PID: u32 = 4242;
 const TOKEN: &str = "tok";
-const LOBBY_ID: &str = "4a2b9d7e@lol-lobby.tj100.pvp.net";
 /// 1×1 的 PNG。
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -44,13 +43,9 @@ impl Processes for FakeProcesses {
     }
 }
 
-/// 数据开关：只开读客户端数据、操作客户端、在客户端里发聊天（`chat` 测试里能关）。
-fn switch(chat: Arc<AtomicBool>) -> Switch {
-    Arc::new(move |source: &str| match source {
-        crate::SOURCE_CHAT => chat.load(Ordering::SeqCst),
-        crate::SOURCE_CLIENT | crate::SOURCE_CONTROL => true,
-        _ => false,
-    })
+/// 数据开关：只开读客户端数据、操作客户端。
+fn switch() -> Switch {
+    Arc::new(|source: &str| matches!(source, crate::SOURCE_CLIENT | crate::SOURCE_CONTROL))
 }
 
 fn temp_dirs(name: &str) -> Dirs {
@@ -70,7 +65,6 @@ struct Running {
     fake: FakeHost,
     plugin: Arc<LolPlugin>,
     bridged: Arc<Bridged>,
-    chat: Arc<AtomicBool>,
     /// 英雄联盟客户端开没开（假的这台电脑）。
     client_running: Arc<AtomicBool>,
     /// 状态表手动走拍时的那一头（[`Setup::manual_ticks`]）。
@@ -116,12 +110,11 @@ impl Running {
             crate::watcher::connect_for_test(&plugin, PID, lcu);
         }
         let ticks = setup.manual_ticks.then(|| plugin.manual_state_ticks());
-        let chat = Arc::new(AtomicBool::new(true));
         let client_running = Arc::new(AtomicBool::new(setup.running));
         let (server, bridged) = wired_parts(
             plugin.clone(),
             Wiring {
-                switch: setup.switch.unwrap_or_else(|| switch(chat.clone())),
+                switch: setup.switch.unwrap_or_else(switch),
                 processes: Arc::new(FakeProcesses {
                     running: client_running.clone(),
                 }),
@@ -134,7 +127,6 @@ impl Running {
             fake,
             plugin,
             bridged,
-            chat,
             client_running,
             ticks,
         }
@@ -160,18 +152,14 @@ fn builtin(name: &str) -> Fake {
     }
 }
 
-// ---------------------------------------------------------------- 假的本机客户端（照 chat/tests.rs）
+// ---------------------------------------------------------------- 假的本机客户端
 
 /// (方法, 路径, 请求体)
 type Seen = Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
 
-/// 本机的假客户端：在房间里（Lobby），聊天发得出去（`hang` 时 3 秒以后才回）；`.png` 的路径回一张图。
-async fn serve(hang: bool) -> (Lcu, Seen) {
-    serve_with(FakeClient {
-        hang,
-        ..FakeClient::default()
-    })
-    .await
+/// 本机的假客户端：在房间里（Lobby），`.png` 的路径回一张图。
+async fn serve() -> (Lcu, Seen) {
+    serve_with(FakeClient::default()).await
 }
 
 /// 假客户端的样子。
@@ -179,28 +167,21 @@ async fn serve(hang: bool) -> (Lcu, Seen) {
 struct FakeClient {
     /// 现在的阶段（`Lobby`、`ReadyCheck` 在等确认对局）。
     phase: &'static str,
-    /// 发聊天 3 秒以后才回。
-    hang: bool,
     /// 图片过这么久才回。
     png_delay: Duration,
-    /// 每个请求都过这么久才回（慢的客户端；第 4 步 8d-2b 量选人阶段聊天在 3 秒里发不发得完）。
-    delay: Duration,
 }
 
 impl Default for FakeClient {
     fn default() -> Self {
         Self {
             phase: "Lobby",
-            hang: false,
             png_delay: Duration::ZERO,
-            delay: Duration::ZERO,
         }
     }
 }
 
 async fn serve_with(client: FakeClient) -> (Lcu, Seen) {
     use base64::Engine;
-    let hang = client.hang;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Seen::default();
@@ -242,7 +223,6 @@ async fn serve_with(client: FakeClient) -> (Lcu, Seen) {
                 let method = words.next().unwrap_or("").to_string();
                 let path = words.next().unwrap_or("").to_string();
                 let body = String::from_utf8_lossy(&buf[head_end..]).to_string();
-                tokio::time::sleep(client.delay).await;
                 log.lock()
                     .unwrap()
                     .push((method.clone(), path.clone(), body));
@@ -262,26 +242,6 @@ async fn serve_with(client: FakeClient) -> (Lcu, Seen) {
                         ),
                         ("POST", "/lol-matchmaking/v1/ready-check/accept") => {
                             (204, "application/json", Vec::new())
-                        }
-                        ("GET", "/lol-lobby/v2/lobby") => (
-                            200,
-                            "application/json",
-                            json!({"gameConfig": {"isCustom": false}})
-                                .to_string()
-                                .into_bytes(),
-                        ),
-                        ("GET", "/lol-chat/v1/conversations") => (
-                            200,
-                            "application/json",
-                            json!([{"id": LOBBY_ID, "type": "customGame"}])
-                                .to_string()
-                                .into_bytes(),
-                        ),
-                        ("POST", p) if p.ends_with("/messages") => {
-                            if hang {
-                                tokio::time::sleep(Duration::from_secs(3)).await;
-                            }
-                            (200, "application/json", b"{\"id\":\"1\"}".to_vec())
                         }
                         ("GET", p) if p.ends_with(".png") => {
                             tokio::time::sleep(client.png_delay).await;
@@ -335,10 +295,10 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(m.id, crate::ID);
     assert_eq!(m.activation, Some(Activation::Mode(ActivationMode::Always)));
-    // 工具：以前的 16 个（同样的顺序）加上新的三个
+    // 工具：以前的 16 个（同样的顺序）加上操作客户端偏好的两个
     let names: Vec<&str> = m.tools.iter().map(|t| t.name.as_str()).collect();
     let mut expected: Vec<&str> = OLD_TOOLS.to_vec();
-    expected.extend([TOOL_CHAT_SEND, TOOL_CONTROL_GET, TOOL_CONTROL_SET]);
+    expected.extend([TOOL_CONTROL_GET, TOOL_CONTROL_SET]);
     assert_eq!(names, expected);
     let everyone = [
         Audience::Companion,
@@ -349,7 +309,6 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     for tool in &m.tools {
         let name = tool.name.as_str();
         let visible = match name {
-            TOOL_CHAT_SEND => &[][..],
             TOOL_SHOUT => &[Audience::Companion, Audience::External][..],
             TOOL_SHOUT_TEXT => &[
                 Audience::Companion,
@@ -362,7 +321,7 @@ fn the_manifest_is_valid_and_matches_the_tables() {
         assert_eq!(tool.visible_to, visible, "{name} 给谁");
         let effect = match name {
             TOOL_CLIENT | TOOL_IMPORT => Effect::Game,
-            TOOL_SHOUT | TOOL_CHAT_SEND => Effect::External,
+            TOOL_SHOUT => Effect::External,
             TOOL_AUGMENT_OCR | TOOL_CONTROL_SET => Effect::Local,
             _ => Effect::Read,
         };
@@ -426,17 +385,9 @@ fn the_manifest_is_valid_and_matches_the_tables() {
         .map(|e| e.name.as_str())
         .collect();
     assert_eq!(starts, ["lol.loading"]);
-    // 选人阶段经客户端发聊天（8c 的窗口方法）
-    assert_eq!(m.methods.len(), 1);
-    let method = &m.methods[0];
-    assert_eq!(method.name, "lol.chat_client");
-    assert_eq!(method.entry, Entry::GameChatSend);
-    assert_eq!(method.games, ["lol"]);
-    assert_eq!(method.tool.as_deref(), Some(TOOL_CHAT_SEND));
-    assert_eq!(method.windows, [crate::client::CLIENT_PROCESS]);
-    assert_eq!(method.needs, [crate::SOURCE_CLIENT, crate::SOURCE_CHAT]);
-    // 数据开关、许可和出处和旧清单一样（8d-2b 旧清单删了：顺序、默认开关照旧清单抄在这里；字一个不差由
-    // `tests::messages_match_the_manifest` 对着没改过的 app/messages/zh-CN.json 锁着）
+    // 不再向地基声明聊天方法（五件套）
+    assert!(m.methods.is_empty(), "{:?}", m.methods);
+    // 数据开关、许可和出处（删掉选人阶段客户端发聊天的 chat 开关）
     let sources: Vec<(&str, bool)> = m
         .sources
         .iter()
@@ -449,7 +400,6 @@ fn the_manifest_is_valid_and_matches_the_tables() {
             ("stats", true),
             ("opgg", true),
             ("control", false),
-            ("chat", true),
         ]
     );
     let notices: Vec<&str> = m.notices.iter().map(|n| n.id.as_str()).collect();
@@ -549,7 +499,7 @@ fn the_skill_keeps_the_old_rule() {
     const RULE: &[&str] = &[
         "- 英雄联盟（读本机的客户端和局内接口，马上返回）：这局的样子、“谁没闪”“对面谁没带闪”用 lol.match；玩家说“对面阿狸闪了”就用 lol.spell 记下（不用问），简短应一声几点好；“查战绩”“对面谁是突破口”用 lol.scout，它只给事实（最近的胜负、连胜连败、这个英雄几局、谁开黑），谁是突破口由你按这些数据判断；挑一两个最值得说的用信息的口吻说（“对面辅助最近五连败、劫最近没玩过”），不下命令，隐藏战绩的提一句，隐藏了身份的人查不到、不用猜是谁；“我最近怎么样”“查一下对面亚索 / 某某#1234 的战绩”用 lol.player；“亚索克制谁”“刀妹出什么”“海斗里这个英雄拿什么海克斯”用 lol.champion，“现在什么英雄强”用 lol.tier，说的时候带一句出处（“掌盟的数据”“OP.GG 的全球数据”）。玩家说“帮我接受对局”“帮我选 / 禁 亚索”“先亮一下亚索”才用 lol.client（操作客户端，玩家没说就不用）。",
         "聊天框在左下角。[队伍] / [Team] / 韩服 [팀] 前缀是队友，[全部] / [All] / 韩服 [전체] 是所有人（包括敌方）；名字后的英雄名在括号里。系统消息（击杀、龙、男爵）没有玩家名前缀。帮忙打字时默认发到队伍频道。",
-        "玩家说了“发出去 / 发聊天框”才用 game_chat.send 发（选英雄、房间里也是它：客户端在前台时经客户端的聊天接口发，只有队伍频道）：技能发 lol.spell 返回的 chat 那句，战绩一条一行；“把对面闪现 / 战绩 / 开黑发出去”用 lol.shout（一次调用、措辞固定、不发玩家名）。",
+        "玩家说了“发出去 / 发聊天框”才用 game_chat.send 发：技能发 lol.spell 返回的 chat 那句，战绩一条一行；“把对面闪现 / 战绩 / 开黑发出去”用 lol.shout（一次调用、措辞固定、不发玩家名）。",
     ];
     let (name, text) = crate::SKILLS[0];
     assert_eq!(name, "lol");
@@ -727,190 +677,12 @@ async fn tools_pages_and_cards_over_the_bridge() {
     assert!(fake.refused().is_empty(), "{:?}", fake.refused());
 }
 
-/// 选人阶段、房间里经客户端发聊天（方法 `lol.chat_client` → `lol.chat_send`）：发出去的回 sentLines、频道；期限不够回 timeUp；
-/// 数据开关关着回 noChatHere，都没发。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_chat_method_sends_through_the_client() {
-    let running = Running::start(builtin("chat")).await;
-    let (lcu, seen) = serve(false).await;
-    crate::watcher::connect_for_test(&running.plugin, PID, lcu);
-    let sent = running
-        .fake
-        .call_method(
-            "lol.chat_client",
-            json!({"text": "亚索 5/0/2\n劫 0/4/1", "channel": "team", "send": true, "deadlineMs": 2500}),
-        )
-        .await
-        .unwrap();
-    assert!(!sent.is_error, "{}", sent.text);
-    let structured = sent.structured.unwrap();
-    assert_eq!(structured["sentLines"], 2, "{structured}");
-    assert_eq!(structured["channel"], "team");
-    assert!(structured["channelName"]
-        .as_str()
-        .is_some_and(|n| !n.is_empty()));
-    assert!(structured.get("stopped").is_none());
-    let posts = posts(&seen);
-    assert_eq!(posts.len(), 1, "{posts:?}");
-    assert_eq!(
-        posts[0].0,
-        format!("/lol-chat/v1/conversations/{LOBBY_ID}/messages")
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&posts[0].1).unwrap(),
-        json!({"body": "亚索 5/0/2\n劫 0/4/1", "type": "chat"})
-    );
-    // 期限不够：没开始发
-    let late = running
-        .fake
-        .call_method("lol.chat_client", json!({"text": "gg", "deadlineMs": 50}))
-        .await
-        .unwrap();
-    let late = late.structured.unwrap();
-    assert_eq!(late["sentLines"], 0);
-    assert_eq!(late["stopped"]["code"], "timeUp");
-    // “在客户端里发聊天”关着
-    running.chat.store(false, Ordering::SeqCst);
-    let off = running
-        .fake
-        .call_method("lol.chat_client", json!({"text": "gg"}))
-        .await
-        .unwrap();
-    let off = off.structured.unwrap();
-    assert_eq!(off["sentLines"], 0);
-    assert_eq!(off["stopped"]["code"], "noChatHere");
-    assert!(off["stopped"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("在客户端里发聊天"));
-    assert_eq!(posts_len(&seen), 1, "后两次都没发");
-}
-
-fn posts_len(seen: &Seen) -> usize {
-    posts(seen).len()
-}
-
-/// 第 4 步 8d-2b：选人阶段“喊战绩”（一边五个人、一人一行）经方法 `lol.chat_client` 发。入口给的期限是 3 秒（8c 的 `deadlineMs`），
-/// 而且 `game_chat.send` 这个入口整段拿着输入锁，宿主到 3 秒就收回（ADR 065 的硬上限，回“插件方法超时”）——以前旧插件表的发法
-/// 给 8 秒，现在写多大的 `deadlineMs` 都只有 3 秒。五行一次发（一个请求），整个过程是三次读（阶段、房间、会话）和一次发：
-/// 本机客户端（这里假的不等）几十毫秒发完；每个请求要 0.5 秒的慢客户端（一共约 2 秒）3 秒里也发得完；每个请求要 0.9 秒的
-/// （一共约 3.6 秒，以前 8 秒里发得完）现在发不完：插件到期限停下回 timeUp、没发，或者宿主先到 3 秒收回（不重发）；每个请求要
-/// 2 秒的第一次读就到了读的上限，回 clientUnavailable、没发（8d-2b 审查加的点）。量出来的时间写进报告（`--nocapture` 看得到）。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn champ_select_records_fit_in_three_seconds() {
-    let records = [
-        "亚索 黄金 II 近 20 局 12 胜 8 负 KDA 3.1",
-        "劫 白银 I 近 20 局 9 胜 11 负 KDA 2.4",
-        "阿狸 铂金 IV 近 20 局 11 胜 9 负 KDA 3.6",
-        "盲僧 黄金 I 近 20 局 10 胜 10 负 KDA 2.9 三连胜",
-        "锤石 白银 II 近 20 局 8 胜 12 负 KDA 2.2 两连败",
-    ];
-    let mut measured = Vec::new();
-    // （每个请求等多久，deadlineMs，发得完没有，没发完时插件说的原因）
-    for (delay_ms, deadline_ms, sent, stopped) in [
-        (0, 3000, true, ""),
-        (500, 3000, true, ""),
-        (900, 3000, false, "timeUp"),
-        (900, 8000, false, "timeUp"),
-        // 8d-2b 审查加的一个点：每个请求 2 秒的（很慢的客户端）：第一次读就到了读的上限（2 秒），说客户端没回话、没发
-        (2000, 3000, false, "clientUnavailable"),
-    ] {
-        let running = Running::start(builtin(&format!("chat-time-{delay_ms}-{deadline_ms}"))).await;
-        let (lcu, seen) = serve_with(FakeClient {
-            delay: Duration::from_millis(delay_ms),
-            ..FakeClient::default()
-        })
-        .await;
-        crate::watcher::connect_for_test(&running.plugin, PID, lcu);
-        let started = std::time::Instant::now();
-        let result = running
-            .fake
-            .call_method(
-                "lol.chat_client",
-                json!({"lines": records, "text": records.join("
-"), "channel": "team", "send": true, "deadlineMs": deadline_ms}),
-            )
-            .await;
-        let took = started.elapsed();
-        let outcome = match &result {
-            Ok(r) => format!("sentLines {}", r.structured.as_ref().unwrap()["sentLines"]),
-            Err(e) => e.clone(),
-        };
-        measured.push(format!(
-            "每个请求 {delay_ms} 毫秒、deadlineMs {deadline_ms}：{} 毫秒，{outcome}",
-            took.as_millis()
-        ));
-        if sent {
-            let result = result.unwrap().structured.unwrap();
-            assert_eq!(result["sentLines"], 5, "{delay_ms}/{deadline_ms}：{result}");
-            assert!(took < Duration::from_millis(3000), "{took:?}");
-            let posts = posts(&seen);
-            assert_eq!(posts.len(), 1, "五行一次发：{posts:?}");
-            assert_eq!(
-                serde_json::from_str::<Value>(&posts[0].1).unwrap()["body"],
-                records.join(
-                    "
-"
-                )
-            );
-        } else {
-            match result {
-                Ok(r) => {
-                    let r = r.structured.unwrap();
-                    assert_eq!(r["sentLines"], 0, "{r}");
-                    assert_eq!(r["stopped"]["code"], stopped, "{r}");
-                }
-                Err(e) => assert_eq!(e, kotone_plugin::testing::TIMED_OUT),
-            }
-            assert!(
-                took < Duration::from_millis(3600),
-                "到 3 秒就停（写了 8 秒也一样）：{took:?}"
-            );
-        }
-    }
-    eprintln!(
-        "选人阶段喊战绩（五行）：
-{}",
-        measured.join(
-            "
-"
-        )
-    );
-}
-
-/// 客户端迟迟不回：到期限就停（可能已经发出去了，不重发），回 sentLines 0 和停在哪。
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_chat_method_stops_at_the_deadline() {
-    let running = Running::start(builtin("chat-hang")).await;
-    let (lcu, seen) = serve(true).await;
-    crate::watcher::connect_for_test(&running.plugin, PID, lcu);
-    let started = std::time::Instant::now();
-    let result = running
-        .fake
-        .call_method(
-            "lol.chat_client",
-            json!({"text": "gg", "lines": ["gg"], "deadlineMs": 1200}),
-        )
-        .await
-        .unwrap();
-    assert!(!result.is_error, "{}", result.text);
-    let result = result.structured.unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(2500),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(result["sentLines"], 0, "{result}");
-    assert!(result["stopped"]["code"].is_string(), "{result}");
-    assert_eq!(posts_len(&seen), 1);
-}
-
 /// 页面素材经桥给：本机客户端有的图（素材层先问客户端），类型照扩展名、内容查过。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn assets_come_through_the_bridge() {
     use base64::Engine;
     let running = Running::start(builtin("assets")).await;
-    let (lcu, _seen) = serve(false).await;
+    let (lcu, _seen) = serve().await;
     crate::watcher::connect_for_test(&running.plugin, PID, lcu);
     let asset = running
         .fake
@@ -1275,7 +1047,7 @@ async fn preference_files_keep_every_change_and_never_overwrite_a_broken_one() {
 async fn the_client_control_is_off_by_default() {
     let defaults = default_switch();
     assert!(!defaults(crate::SOURCE_CONTROL), "操作客户端默认关");
-    assert!(defaults(crate::SOURCE_CLIENT) && defaults(crate::SOURCE_CHAT));
+    assert!(defaults(crate::SOURCE_CLIENT));
     for control_on in [false, true] {
         let (lcu, seen) = serve_with(FakeClient {
             phase: "ReadyCheck",
@@ -1365,7 +1137,7 @@ async fn the_client_source_says_why_it_is_unavailable() {
         "{:?}",
         status(&closed)
     );
-    let (lcu, _seen) = serve(false).await;
+    let (lcu, _seen) = serve().await;
     crate::watcher::connect_for_test(&closed.plugin, PID, lcu);
     closed.client_running.store(true, Ordering::SeqCst);
     assert!(

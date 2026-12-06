@@ -298,6 +298,26 @@ async fn changing_the_model_while_loaded_needs_a_reload() {
 }
 
 #[tokio::test]
+async fn changing_hotwords_while_loaded_does_not_require_reload() {
+    kotone_core::hotwords::set(vec!["大龙".into()]);
+    let f = fixture(true);
+    f.hearing.load(&no_stage).await.unwrap();
+    let settings = f.hearing.settings().read().unwrap().clone();
+    assert!(!f.hearing.reload_needed(&settings));
+
+    // 动态推送新热词列表：不触发需要重载本地模型
+    kotone_core::hotwords::set(vec!["大龙".into(), "闪现".into(), "肉山".into()]);
+    assert!(!f.hearing.reload_needed(&settings));
+    assert!(!f.hearing.status(&settings, None).restart_needed);
+
+    // 但改语言等会话配置依然需要重载
+    let mut lang_changed = settings.clone();
+    lang_changed.language = "en".into();
+    assert!(f.hearing.reload_needed(&lang_changed));
+    kotone_core::hotwords::clear_pushed();
+}
+
+#[tokio::test]
 async fn failed_load_rolls_back_and_keeps_the_reason_until_next_attempt() {
     let f = fixture(true);
     f.local.ready.store(false, Ordering::SeqCst);

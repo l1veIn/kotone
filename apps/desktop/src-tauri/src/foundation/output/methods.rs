@@ -42,7 +42,7 @@ pub fn live() -> Vec<Method> {
 mod tests {
     use super::*;
     use kotone_core::output::method::{
-        MethodChoices, Scene, Source, GAME_CHAT_READ, GAME_CHAT_SEND, GAME_VOICE_SAY, SCREEN,
+        MethodChoices, Scene, GAME_CHAT_READ, GAME_CHAT_SEND, GAME_VOICE_SAY, SCREEN,
     };
 
     /// ADR 065 第 3 期：新宿主里还没有登记方法的插件（内置插件第 4 步才迁；ADR 069 第 1 期迁过来的游戏库没有方法），现在的方法
@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(ids(GAME_CHAT_READ), [SCREEN]);
         assert!(ids(GAME_VOICE_SAY).is_empty(), "游戏语音的方法经插件桥登记");
 
-        // 英雄联盟插件在宿主里（没起，宿主照清单登记方法）：选人阶段经客户端发的那一个
+        // 英雄联盟插件在宿主里：选人阶段客户端发聊天已移除，不再声明任何 [[methods]]
         use kotone_plugin::host::{HostConfig, NoServices, PluginHost};
         let home = tempfile::tempdir().unwrap();
         let host = PluginHost::with_runtime(
@@ -86,22 +86,9 @@ mod tests {
             .unwrap();
         host.add(manifest, launch).unwrap();
         let live = crate::plugins::host::methods_in(&host);
-        let client = live
-            .iter()
-            .find(|m| m.entry == GAME_CHAT_SEND && m.id == "lol/chat_client")
-            .unwrap_or_else(|| panic!("{live:?}"));
-        assert_eq!(client.source, Source::Plugin("lol".into()));
-        assert_eq!(
-            (client.games.as_slice(), client.scene),
-            (&["lol".to_string()][..], Some(Scene::ChampSelect))
-        );
-        assert_eq!(client.windows, ["LeagueClientUx.exe"]);
-        assert_eq!(
-            client.tool.as_deref(),
-            Some(kotone_plugin_lol::tools::TOOL_CHAT_SEND)
-        );
+        assert!(live.is_empty(), "{live:?}");
 
-        // 缺省（玩家没改）：选人阶段的英雄联盟走客户端接口，对局里没有本体的方法（按键数据在游戏库，插件桥登记）；游戏语音的
+        // 缺省（玩家没改）：英雄联盟在选人阶段与对局里都没有本体方法（对局按键数据在游戏库，插件桥登记）；游戏语音的
         // 也在插件桥（插件关着时没有方法，入口回执“游戏语音没开”）
         let t = t.clone().with(live);
         let none = MethodChoices::new();
@@ -110,8 +97,8 @@ mod tests {
                 .map(|m| m.id.clone())
         };
         assert_eq!(
-            pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect)).as_deref(),
-            Some("lol/chat_client")
+            pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::ChampSelect)),
+            None
         );
         assert_eq!(pick(GAME_CHAT_SEND, Some("lol"), Some(Scene::InGame)), None);
         assert_eq!(pick(GAME_VOICE_SAY, None, None), None);

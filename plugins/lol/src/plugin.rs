@@ -3,8 +3,7 @@
 //! 现在的数据开关），旧插件表那一层删了；插件自己的测试用假宿主跑（`plugin/tests.rs`，`kotone_plugin::testing`）。
 //!
 //! - **工具**：清单里的每个工具交给现有的分发（[`LolPlugin::tool`]），结果换成插件桥的（给她的字：`content` 是字就是它，别的是
-//!   JSON；`structuredContent` 原样）。新的三个在这里：`lol.chat_send`（选人阶段经客户端发，[`crate::chat::chat_send_tool`]）、
-//!   `lol.control_get` / `lol.control_set`（操作客户端的偏好，插件数据目录的 `control.json`）。
+//!   JSON；`structuredContent` 原样）。`lol.control_get` / `lol.control_set`（操作客户端的偏好，插件数据目录的 `control.json`）也在这里。
 //! - **页面、卡片**：同一个打包按地址插标记（[`crate::app::bridge_page`]），`_meta.ui` 带 CommunityDragon 的 CSP。
 //! - **素材**：`ui://lol/assets/<路径>` → 素材层（缓存 → 本机客户端 → CommunityDragon，自己的 `sniff` / `safe_svg` 照旧查），
 //!   宿主读素材时限 10 秒：取图放进自己的任务，[`ASSET_WAIT`] 内取不到先回没有，任务接着取完、写进缓存（下次再要时有）。
@@ -35,10 +34,9 @@ use kotone_plugin::Manifest;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, OnceCell};
 
-use crate::chat::{chat_send_tool, CancelToken};
 use crate::control::ControlSettings;
 use crate::host::{BoxFuture, Host, LocalOcr, ScreenText, ToolResult};
-use crate::tools::{TOOL_AUGMENT_OCR, TOOL_CHAT_SEND, TOOL_CONTROL_GET, TOOL_CONTROL_SET};
+use crate::tools::{TOOL_AUGMENT_OCR, TOOL_CONTROL_GET, TOOL_CONTROL_SET};
 use crate::upgrade::{self, CONTROL_FILE, CONTROL_KEYS, OCR_DECLINED, PREFS_FILE, SOURCE_FOR};
 use crate::{log, LolPlugin, MANIFEST};
 
@@ -150,14 +148,6 @@ impl Bridged {
     async fn call(&self, ctx: Context, name: &str, args: Value) -> Result<ToolOutput, ToolError> {
         let host = self.host(ctx.bridge()).await;
         match name {
-            TOOL_CHAT_SEND => {
-                let cancel = {
-                    let ctx = ctx.clone();
-                    CancelToken::follow(move || ctx.is_cancelled())
-                };
-                let value = chat_send_tool(&self.plugin, host.as_ref(), &args, cancel).await;
-                Ok(ToolOutput::json(value))
-            }
             TOOL_CONTROL_GET => {
                 // 页面照两个数据开关显示（“操作客户端”关着时只写关着、给“去设置”，照 8d-2b 的规矩）
                 let mut prefs = host.control_prefs();
@@ -282,8 +272,7 @@ pub(crate) fn wired_parts(plugin: Arc<LolPlugin>, wiring: Wiring) -> (PluginServ
                 b.plugin.clone().watch(host);
             }
         })
-        // 玩家按了“停下”（ADR 062）：插件没有替玩家做着的长事——经客户端发聊天跟着那一次调用的取消走，后台的盯客户端不是替玩家
-        // 做的事，不停
+        // 玩家按了“停下”（ADR 062）：插件没有替玩家做着的长事——后台的盯客户端不是替玩家做的事，不停
         .on_stop(|_bridge, reason| async move {
             log::log(&format!("lol: 玩家按了停下（{reason}），没有要停的"));
         })

@@ -18,11 +18,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use kotone_core::inject::{CancelToken, InjectError};
-use kotone_core::input_lock::InputLock;
-use kotone_core::output::game_chat::{
-    ChatFailure, ChatOutcome, ChatRequest, GameChat, SendRoute, SendToGame, DEFAULT_DEADLINE,
+use kotone_core::computer::input::Inject;
+use kotone_core::inject::{CancelToken, FocusBackend, InjectError, Injector, TargetWindow};
+use kotone_core::input_lock::{
+    InputBusy, InputHolder, InputLock, InputUse, LockError, INPUT_LOCK_WAIT,
 };
+use kotone_core::output::game_chat::{
+    estimate_line, strict_front, wait_modifiers_with, ChatFailure, ChatOutcome, ChatRequest,
+    ChatTarget, Clock, GameChat, KeyPorts, KeysMethod, RealClock, SendRoute, SendToGame,
+    DEFAULT_DEADLINE, LINE_INTERVAL,
+};
+use kotone_core::process_log::EventData;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
@@ -159,6 +165,249 @@ pub fn plugin_request(
     Ok((request, window))
 }
 
+/// 纯净 OS 原语 `kotone/input.send_chat` 的同步内核（不含任何游戏名、方法表、频道表，可单测）：
+/// 校验参数 → 拿同一把输入锁 → 等修饰键 → 按需切回目标窗口并做 `strict_front` 校验 → 逐行在 `SendWindow` 挡键下走
+/// `inject::send_sequence`（空 `open_key` / `send_key` 直接打到当前光标）。
+#[allow(clippy::too_many_arguments)]
+pub fn send_chat_sequence_with(
+    plugin: &str,
+    params: kotone_plugin::bridge::SendChatSequenceParams,
+    lock: &Arc<InputLock>,
+    focus: &dyn FocusBackend,
+    inject: Arc<dyn Inject>,
+    ports: Arc<dyn KeyPorts>,
+    clock: &dyn Clock,
+    cancel: CancelToken,
+    note: &dyn Fn(&str, EventData),
+) -> kotone_plugin::bridge::SendChatSequenceResult {
+    use kotone_plugin::bridge::{send_chat_sequence_problem, SendChatSequenceResult};
+
+    if let Some(problem) = send_chat_sequence_problem(&params) {
+        return SendChatSequenceResult {
+            ok: false,
+            sent_lines: 0,
+            window: params.restore_window,
+            reason: Some(problem),
+        };
+    }
+
+    let started = clock.now();
+    let deadline = started
+        + params
+            .deadline_ms
+            .map(Duration::from_millis)
+            .unwrap_or(DEFAULT_DEADLINE);
+
+    let wire = ChatTarget {
+        open_chat_key: params.open_key.trim().to_string(),
+        send_key: params.send_key.trim().to_string(),
+        pre_open_delay_ms: params.pre_open_ms,
+        pre_paste_delay_ms: params.pre_paste_ms,
+        pre_send_delay_ms: params.pre_send_ms,
+        prefer_clipboard_paste: params.prefer_clipboard_paste,
+        ..ChatTarget::default()
+    };
+
+    let lock_wait = deadline
+        .saturating_duration_since(clock.now())
+        .min(INPUT_LOCK_WAIT);
+    let queued = Instant::now();
+    let guard = match lock.acquire(
+        InputHolder::new(
+            kotone_core::catalog::Caller::plugin(plugin),
+            InputUse::Chat {
+                lines: params.lines.len(),
+            },
+        ),
+        queued + lock_wait,
+        &|| cancel.is_cancelled(),
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            let failure = match err {
+                LockError::Busy(busy) => ChatFailure::Busy(busy),
+                LockError::Cancelled => ChatFailure::Cancelled,
+                LockError::Revoked(reason) => ChatFailure::Revoked(reason),
+                LockError::ProgramRunning => ChatFailure::Busy(InputBusy {
+                    holder: None,
+                    waited_ms: 0,
+                }),
+            };
+            return SendChatSequenceResult {
+                ok: false,
+                sent_lines: 0,
+                window: params.restore_window,
+                reason: Some(failure.to_string()),
+            };
+        }
+    };
+
+    if let Err(failure) = wait_modifiers_with(focus, clock, &cancel, deadline, Duration::ZERO, note)
+    {
+        return SendChatSequenceResult {
+            ok: false,
+            sent_lines: 0,
+            window: params.restore_window,
+            reason: Some(failure.to_string()),
+        };
+    }
+
+    let mut restored = None;
+    if let Some(hwnd) = params.restore_window {
+        let target = TargetWindow(hwnd as usize);
+        let back = focus.restore(target);
+        if back {
+            clock.sleep(Duration::from_millis(120));
+        }
+        restored = Some((target, back));
+    }
+
+    let fg = focus.foreground_info();
+    let window = fg
+        .as_ref()
+        .map(|f| f.window.0 as u64)
+        .or(params.restore_window);
+    if params.strict_target {
+        if let Err(failure) = strict_front(fg.as_ref(), restored) {
+            return SendChatSequenceResult {
+                ok: false,
+                sent_lines: 0,
+                window,
+                reason: Some(failure.to_string()),
+            };
+        }
+    }
+
+    let fg_window = fg.map(|f| f.window);
+    let method = KeysMethod::new(inject, ports);
+    let mut sent_lines = 0usize;
+    let mut stopped: Option<ChatFailure> = None;
+
+    for (i, line) in params.lines.iter().enumerate() {
+        let estimate = estimate_line(&wire, line);
+        let result = (|| {
+            if cancel.is_cancelled() {
+                return Err(ChatFailure::Cancelled);
+            }
+            if let Some(reason) = guard.revoked() {
+                return Err(ChatFailure::Revoked(reason));
+            }
+            if i > 0 {
+                wait_modifiers_with(focus, clock, &cancel, deadline, estimate, note)?;
+                if fg_window.is_some() && focus.foreground_window() != fg_window {
+                    return Err(ChatFailure::ForegroundChanged);
+                }
+            }
+            if clock.now() + estimate > deadline {
+                return Err(ChatFailure::TimeUp);
+            }
+            guard
+                .lease()
+                .run(|| method.send_line(line, &wire, cancel.clone()))
+                .map_err(ChatFailure::Revoked)?
+                .map_err(ChatFailure::Inject)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => sent_lines += 1,
+            Err(failure) => {
+                stopped = Some(failure);
+                break;
+            }
+        }
+        if i + 1 < params.lines.len() {
+            clock.sleep(LINE_INTERVAL);
+        }
+    }
+
+    let ok = stopped.is_none() && sent_lines == params.lines.len();
+    let reason = stopped.map(|failure| {
+        if sent_lines > 0 {
+            format!(
+                "发了 {sent_lines} 行，后面 {} 行没发：{failure}",
+                params.lines.len() - sent_lines
+            )
+        } else {
+            failure.to_string()
+        }
+    });
+    SendChatSequenceResult {
+        ok,
+        sent_lines,
+        window,
+        reason,
+    }
+}
+
+/// 插件经桥调纯净 OS 原语 `kotone/input.send_chat`（只给内置插件、只在副作用有 `input` 的工具调用里）：
+/// 在阻塞线程执行 [`send_chat_sequence_with`]，挂接 [`Sending`] 取消与看门狗，不查游戏名、方法表、频道表。
+pub async fn plugin_send_sequence(
+    app: &AppHandle,
+    plugin: &str,
+    params: kotone_plugin::bridge::SendChatSequenceParams,
+    cancel: kotone_plugin::host::CancellationToken,
+) -> kotone_plugin::bridge::SendChatSequenceResult {
+    use kotone_plugin::bridge::SendChatSequenceResult;
+
+    let stop = CancelToken::default();
+    let stop_relay = stop.clone();
+    let watcher = tokio::spawn(async move {
+        cancel.cancelled().await;
+        stop_relay.cancel();
+    });
+    let _sending = Sending::start(&stop);
+    let lock = input_lock(app);
+    let deadline_duration = params
+        .deadline_ms
+        .map(Duration::from_millis)
+        .unwrap_or(DEFAULT_DEADLINE);
+    let window_hint = params.restore_window;
+    let plugin_name = plugin.to_string();
+    let stop_for_task = stop.clone();
+
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        send_chat_sequence_with(
+            &plugin_name,
+            params,
+            &lock,
+            &kotone_platform_windows::inject::WinFocusBackend,
+            Arc::new(crate::foundation::computer::session::WindowsInject),
+            Arc::new(kotone_platform_windows::inject::WindowsKeyPorts::new()),
+            &RealClock,
+            stop_for_task,
+            &|activity, data| kotone_core::process_log::record_activity(activity, data),
+        )
+    });
+    let wait = deadline_duration + WATCHDOG_GRACE;
+    let result = match tokio::time::timeout(wait, task).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => SendChatSequenceResult {
+            ok: false,
+            sent_lines: 0,
+            window: window_hint,
+            reason: Some("打字线程异常".into()),
+        },
+        Err(_) => {
+            stop.cancel();
+            SendChatSequenceResult {
+                ok: false,
+                sent_lines: 0,
+                window: window_hint,
+                reason: Some(
+                    "打字没有按时结束：模拟输入可能被安全软件或游戏拦住了，聊天框里可能已经有一部分字，请先看一眼"
+                        .into(),
+                ),
+            }
+        }
+    };
+    watcher.abort();
+    kotone_core::log::log(&format!(
+        "input.send_chat: plugin:{plugin} ok={} sent_lines={} reason={:?}",
+        result.ok, result.sent_lines, result.reason
+    ));
+    result
+}
+
 /// 宿主那一把输入锁（`game.act`、按键程序用）。
 pub fn input_lock(app: &AppHandle) -> Arc<InputLock> {
     entry(app).lock().clone()
@@ -193,15 +442,10 @@ pub async fn send(app: &AppHandle, request: ChatRequest) -> Result<ChatOutcome, 
     }
 }
 
-/// 回执：按键的只证明本机按键已执行；经客户端接口的只证明客户端收下了（ADR 041 D6）。
+/// 回执：按键的只证明本机按键已执行（ADR 041 D6）。
 fn receipt(outcome: &ChatOutcome, send: bool) -> String {
     let (n, total) = (outcome.sent_lines, outcome.lines.len());
     match (outcome.route, send) {
-        (SendRoute::Client, _) => format!(
-            "已经经客户端的聊天接口发到{}（{n}/{total} 行{}）；只证明客户端收下了，不证明队友已经看到",
-            outcome.channel_name,
-            if total > 1 { "，连成一条" } else { "" }
-        ),
         (SendRoute::Method, _) => format!(
             "已经交给{}插件的方法发到{}（{n}/{total} 行）；只证明插件说做完了，不证明服务器已收到",
             outcome.plugin.as_deref().unwrap_or(""),
@@ -392,7 +636,11 @@ mod tests {
         assert_eq!(v["typed"], "我去下路");
         assert_eq!(v["sent"], true);
         assert_eq!(v["profile"], "lol");
-        assert!(v["receipt"].as_str().unwrap().contains("发到队伍"));
+        assert_eq!(
+            v["receipt"],
+            "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到"
+        );
+        assert!(v.get("plugin").is_none());
         assert_eq!(
             (v["route"].as_str(), v["channel"].as_str()),
             (Some("keys"), Some("team"))
@@ -412,34 +660,7 @@ mod tests {
         assert_eq!(v["stopped"]["code"], "foregroundChanged");
     }
 
-    /// 走插件的发法（英雄联盟客户端的聊天接口，ADR 041 第 2 期）：回执说清楚只证明客户端收下了，带上 plugin。
-    #[test]
-    fn the_client_route_says_what_its_receipt_proves() {
-        let mut out = outcome(&["亚索 5/0/2", "劫 0/4/1"], 2);
-        out.route = SendRoute::Client;
-        out.plugin = Some("lol".into());
-        out.channel_name = "选英雄的聊天".into();
-        let v = result_json(&out, true);
-        assert_eq!(v["route"], "client");
-        assert_eq!(v["plugin"], "lol");
-        assert_eq!(v["sent"], true);
-        assert_eq!(
-            v["receipt"],
-            "已经经客户端的聊天接口发到选英雄的聊天（2/2 行，连成一条）；只证明客户端收下了，不证明队友已经看到"
-        );
-        // 按键的回执一字不变
-        let v = result_json(&outcome(&["gg"], 1), true);
-        assert_eq!(
-            v["receipt"],
-            "已按发送键发到队伍（1/1 行）；只证明本机按键已执行，不证明服务器已收到"
-        );
-        assert!(v.get("plugin").is_none());
-    }
-
-    /// 内置插件登记的发法（ADR 041 D3）：窗口不重复（入口不用排先后）；不能是游戏自己的进程（对局里归游戏库的按键数据）；英雄
-    /// 联盟登记了客户端。游戏的进程以前看内置的游戏配置，ADR 069 第 4 期起看游戏库自带的游戏（同一份数据，第 2 期搬过去的）。
-    /// 第 4 步 8d-2b：以前看老插件表清单的 `[[send_to_game]]`，英雄联盟搬上插件桥以后是清单 `[[methods]]` 里带 `windows` 的窗口
-    /// 方法（8c），同样几条改看它。
+    /// 内置插件登记的发法：窗口不重复、不能是游戏自己的进程。选人阶段客户端发聊天已移除，当前没有内置插件声明客户端窗口方法。
     #[test]
     fn plugins_register_their_own_windows_and_never_a_game_window() {
         let games: Vec<String> = kotone_plugin_game_library::library::builtin_games()
@@ -450,7 +671,6 @@ mod tests {
         for builtin in crate::plugins::host::builtin::BUILTINS {
             let m = kotone_plugin::Manifest::from_toml(builtin.manifest).unwrap();
             for method in m.methods.iter().filter(|m| !m.windows.is_empty()) {
-                // 方法挂的游戏是插件关联的游戏（第 4 步 9e-1 起照清单的 `games` / `on_game`，以前照外壳内置表的 `games`）
                 for game in &method.games {
                     assert!(m.all_games().contains(game), "{} {game}", m.id);
                 }
@@ -466,7 +686,7 @@ mod tests {
                 }
             }
         }
-        assert!(seen.contains(&"leagueclientux.exe".to_string()), "{seen:?}");
+        assert!(seen.is_empty(), "{seen:?}");
     }
 
     #[test]
@@ -475,5 +695,310 @@ mod tests {
         let later = now + Duration::from_secs(5);
         assert_eq!(service_deadline(later), later - SERVICE_MARGIN);
         assert!(service_deadline(now) >= now);
+    }
+
+    // ------------------------------------------------------------ 纯净 OS 原语 `input.send_chat` 单测
+
+    #[derive(Default)]
+    struct MockInject(Mutex<Vec<kotone_core::computer::input::Input>>);
+    impl Inject for MockInject {
+        fn send(&self, input: &kotone_core::computer::input::Input) -> Result<(), InjectError> {
+            self.0.lock().unwrap().push(input.clone());
+            Ok(())
+        }
+        fn key_known(&self, _keys: &str) -> bool {
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct MockPorts {
+        send_windows: Mutex<usize>,
+        sleeps: Mutex<Vec<u64>>,
+        clip_writes: Mutex<Vec<String>>,
+    }
+    struct MockClip;
+    impl kotone_core::inject::ClipboardTransaction for MockClip {
+        fn restore(&mut self) -> Result<(), InjectError> {
+            Ok(())
+        }
+    }
+    impl KeyPorts for MockPorts {
+        fn clipboard(
+            &self,
+            text: &str,
+        ) -> Result<Box<dyn kotone_core::inject::ClipboardTransaction + '_>, InjectError> {
+            self.clip_writes.lock().unwrap().push(text.to_string());
+            Ok(Box::new(MockClip))
+        }
+        fn send_window(&self) -> Box<dyn std::any::Any> {
+            *self.send_windows.lock().unwrap() += 1;
+            Box::new(())
+        }
+        fn console_route(
+            &self,
+            _profile: &ChatTarget,
+        ) -> Result<Box<dyn kotone_core::output::game_chat::ConsoleLine + '_>, &'static str>
+        {
+            Err("no console")
+        }
+        fn sleep_ms(&self, ms: u64) {
+            self.sleeps.lock().unwrap().push(ms);
+        }
+    }
+
+    struct MockFocus {
+        fg: Mutex<Option<kotone_core::inject::ForegroundInfo>>,
+        restore_ok: bool,
+        restored: Mutex<Vec<TargetWindow>>,
+    }
+    impl MockFocus {
+        fn with(window: usize, process: &str, own: bool) -> Self {
+            Self {
+                fg: Mutex::new(Some(kotone_core::inject::ForegroundInfo {
+                    window: TargetWindow(window),
+                    process: Some(process.into()),
+                    own_process: own,
+                })),
+                restore_ok: true,
+                restored: Mutex::new(Vec::new()),
+            }
+        }
+    }
+    impl FocusBackend for MockFocus {
+        fn foreground_window(&self) -> Option<TargetWindow> {
+            self.fg.lock().unwrap().as_ref().map(|f| f.window)
+        }
+        fn restore(&self, target: TargetWindow) -> bool {
+            self.restored.lock().unwrap().push(target);
+            self.restore_ok
+        }
+        fn foreground_info(&self) -> Option<kotone_core::inject::ForegroundInfo> {
+            self.fg.lock().unwrap().clone()
+        }
+    }
+
+    struct InstantClock(Mutex<Instant>);
+    impl InstantClock {
+        fn new() -> Self {
+            Self(Mutex::new(Instant::now()))
+        }
+    }
+    impl Clock for InstantClock {
+        fn now(&self) -> Instant {
+            *self.0.lock().unwrap()
+        }
+        fn sleep(&self, duration: Duration) {
+            *self.0.lock().unwrap() += duration;
+        }
+    }
+
+    #[test]
+    fn send_chat_sequence_types_cursor_only_when_open_and_send_keys_are_empty() {
+        use kotone_core::computer::input::Input;
+        use kotone_plugin::bridge::SendChatSequenceParams;
+
+        let lock = InputLock::new();
+        let focus = MockFocus::with(77, "notepad.exe", false);
+        let inject = Arc::new(MockInject::default());
+        let ports = Arc::new(MockPorts::default());
+        let clock = InstantClock::new();
+
+        // Unicode 纯光标输入：不按任何键，只打字
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["直接上屏".into()],
+                open_key: String::new(),
+                send_key: String::new(),
+                pre_open_ms: 20,
+                pre_paste_ms: 0,
+                pre_send_ms: 50,
+                prefer_clipboard_paste: false,
+                restore_window: None,
+                strict_target: false,
+                deadline_ms: Some(5000),
+            },
+            &lock,
+            &focus,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            CancelToken::default(),
+            &|_, _| {},
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.sent_lines, 1);
+        assert_eq!(res.window, Some(77));
+        assert_eq!(res.reason, None);
+        assert_eq!(
+            *inject.0.lock().unwrap(),
+            vec![Input::Type {
+                text: "直接上屏".into()
+            }],
+            "open_key 和 send_key 为空时不按任何键"
+        );
+        assert_eq!(*ports.send_windows.lock().unwrap(), 1, "每行开一次挡键窗口");
+        assert!(
+            ports.sleeps.lock().unwrap().is_empty(),
+            "不按开/发键不额外等待"
+        );
+
+        // 剪贴板粘贴纯光标输入：只写剪贴板 + Ctrl+V，不按开框/发送键
+        inject.0.lock().unwrap().clear();
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["剪贴板文字".into()],
+                open_key: String::new(),
+                send_key: String::new(),
+                pre_open_ms: 0,
+                pre_paste_ms: 15,
+                pre_send_ms: 0,
+                prefer_clipboard_paste: true,
+                restore_window: None,
+                strict_target: false,
+                deadline_ms: Some(5000),
+            },
+            &lock,
+            &focus,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            CancelToken::default(),
+            &|_, _| {},
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(*ports.clip_writes.lock().unwrap(), vec!["剪贴板文字"]);
+        assert_eq!(
+            *inject.0.lock().unwrap(),
+            vec![Input::KeyPress {
+                keys: "Ctrl+V".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn send_chat_sequence_handles_keys_strict_target_and_cancel() {
+        use kotone_core::computer::input::Input;
+        use kotone_plugin::bridge::SendChatSequenceParams;
+
+        let lock = InputLock::new();
+        let inject = Arc::new(MockInject::default());
+        let ports = Arc::new(MockPorts::default());
+        let clock = InstantClock::new();
+
+        // 正常多行按键 + restore_window + strict_target
+        let focus = MockFocus::with(42, "app.exe", false);
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["第一行".into(), "第二行".into()],
+                open_key: "Enter".into(),
+                send_key: "Enter".into(),
+                pre_open_ms: 10,
+                pre_paste_ms: 0,
+                pre_send_ms: 10,
+                prefer_clipboard_paste: false,
+                restore_window: Some(42),
+                strict_target: true,
+                deadline_ms: Some(5000),
+            },
+            &lock,
+            &focus,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            CancelToken::default(),
+            &|_, _| {},
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.sent_lines, 2);
+        assert_eq!(res.window, Some(42));
+        assert_eq!(*focus.restored.lock().unwrap(), vec![TargetWindow(42)]);
+        assert_eq!(*ports.send_windows.lock().unwrap(), 2);
+        let enter = || Input::KeyPress {
+            keys: "Enter".into(),
+        };
+        assert_eq!(
+            *inject.0.lock().unwrap(),
+            vec![
+                enter(),
+                Input::Type {
+                    text: "第一行".into()
+                },
+                enter(),
+                enter(),
+                Input::Type {
+                    text: "第二行".into()
+                },
+                enter(),
+            ]
+        );
+
+        // strict_target 拒绝 Kotone 自己的窗口
+        inject.0.lock().unwrap().clear();
+        let own = MockFocus::with(99, "kotone.exe", true);
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["不许打自己".into()],
+                strict_target: true,
+                ..SendChatSequenceParams::default()
+            },
+            &lock,
+            &own,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            CancelToken::default(),
+            &|_, _| {},
+        );
+        assert!(!res.ok);
+        assert_eq!(res.sent_lines, 0);
+        assert!(res.reason.as_deref().unwrap().contains("Kotone"));
+        assert!(inject.0.lock().unwrap().is_empty());
+
+        // strict_target 拒绝桌面
+        let desktop = MockFocus::with(10, "explorer.exe", false);
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["不许打桌面".into()],
+                strict_target: true,
+                ..SendChatSequenceParams::default()
+            },
+            &lock,
+            &desktop,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            CancelToken::default(),
+            &|_, _| {},
+        );
+        assert!(!res.ok);
+        assert!(res.reason.as_deref().unwrap().contains("桌面"));
+
+        // 取消令牌提前置位：零按键
+        let cancelled = CancelToken::default();
+        cancelled.cancel();
+        let res = send_chat_sequence_with(
+            "voice-input",
+            SendChatSequenceParams {
+                lines: vec!["取消".into()],
+                ..SendChatSequenceParams::default()
+            },
+            &lock,
+            &focus,
+            inject.clone(),
+            ports.clone(),
+            &clock,
+            cancelled,
+            &|_, _| {},
+        );
+        assert!(!res.ok);
+        assert_eq!(res.sent_lines, 0);
+        assert!(res.reason.as_deref().unwrap().contains("取消"));
+        assert!(inject.0.lock().unwrap().is_empty());
     }
 }

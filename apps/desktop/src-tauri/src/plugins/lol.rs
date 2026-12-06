@@ -3,7 +3,7 @@
 //! 这些升级步骤只属于英雄联盟，但要在宿主启动、插件桥起来以前改玩家的设置和热键表，插件自己做不了：是 ADR 072 一次性升级的
 //! **长期例外**（`crates/kotone-core/tests/no_game_ids.rs` 文件头写着），0.3 不再认 rc.17 时删。第 4 步 9e-1 起插件特有的数据
 //! （“变了什么”的原文、旧推送 / 旧命令 / 旧方法的 id、`SHOUTS_CHECKED`）由插件的 `kotone_plugin_lol::upgrade` 导出，这里只引用；
-//! 步骤本身（[`move_shout_hotkeys_in`]、`moved_but_stopped`、`rename_chat_method`、`carry_data_once`……）这一期不挪。
+//! 步骤本身（[`move_shout_hotkeys_in`]、`moved_but_stopped`、`drop_retired_chat_method`、`carry_data_once`……）这一期不挪。
 //!
 //! - 第 4 步 8b-1：对局中的六个推送开关 `plugins.lol.pushes.*`（关键等级、出成装了、技能转好了、资源快刷了、对面阵亡、你阵亡时）
 //!   推送删了，成了自带的自动化（默认开）。玩家关过的在“变了什么”里记一笔（插件的 `upgrade::PUSH_OFF_NOTES`），开关本身不搬（和 CS2、原神
@@ -72,9 +72,9 @@ pub(crate) fn upgrade_to_bridge(
     home: &Path,
 ) -> (bool, Vec<kotone_core::upgrade::notes::Said>) {
     carry_data_once(home);
-    let renamed = rename_chat_method(&mut settings.game_methods);
+    let dropped = drop_retired_chat_method(&mut settings.game_methods);
     let Some(entry) = settings.plugins.get_mut(ID) else {
-        return (renamed, Vec::new());
+        return (dropped, Vec::new());
     };
     match upgrade::upgrade(
         &data_dir(home),
@@ -82,35 +82,37 @@ pub(crate) fn upgrade_to_bridge(
         &mut entry.settings,
     ) {
         Ok(plan) => (
-            plan.changed || renamed,
+            plan.changed || dropped,
             crate::startup::upgrade::from_plugin_all(plan.notes),
         ),
         Err(error) => {
             kotone_core::log::log(&format!(
                 "升级（ADR 072）：英雄联盟的设置这次没迁成，下次启动再迁：{error}"
             ));
-            (renamed, Vec::new())
+            (dropped, Vec::new())
         }
     }
 }
 
-/// 选人阶段经客户端发聊天的方法 id：旧插件表时是清单 `[[send_to_game]]` 的 `lol/client`，8d-2b 搬上插件桥以后是清单
-/// `[[methods]] lol.chat_client` 的 `lol/chat_client`（同一件事）。玩家在 `gameMethods` 里给哪个游戏的发聊天选过旧的，换成新的
-/// （8d-2b 审查；选方法的界面还没有，玩家看不到，不记“变了什么”）。返回改了没有；只认发聊天这个入口，再跑一次什么都不改。
-fn rename_chat_method(choices: &mut kotone_core::output::method::MethodChoices) -> bool {
-    let (old, new) = (
+/// 清理已退役的选人阶段客户端发聊天方法 id（`lol/client` 与 `lol/chat_client`）：
+/// 玩家以前在 `gameMethods` 里给某个游戏的 `game_chat.send` 选过这两项的，直接移除（空表一并清掉）。
+/// 只认发聊天这个入口，再跑一次什么都不改。
+fn drop_retired_chat_method(choices: &mut kotone_core::output::method::MethodChoices) -> bool {
+    let retired = [
         format!("{ID}/{}", upgrade::OLD_CHAT_METHOD),
         format!("{ID}/{}", upgrade::CHAT_METHOD),
-    );
+    ];
     let mut changed = false;
-    for entries in choices.values_mut() {
-        if let Some(id) = entries.get_mut(kotone_core::output::method::GAME_CHAT_SEND) {
-            if *id == old {
-                id.clone_from(&new);
-                changed = true;
-            }
+    choices.retain(|_, entries| {
+        if entries
+            .get(kotone_core::output::method::GAME_CHAT_SEND)
+            .is_some_and(|id| retired.iter().any(|r| r == id))
+        {
+            entries.remove(kotone_core::output::method::GAME_CHAT_SEND);
+            changed = true;
         }
-    }
+        !entries.is_empty()
+    });
     changed
 }
 
@@ -548,16 +550,16 @@ mod tests {
         );
     }
 
-    /// 8d-2b 审查：玩家在 `gameMethods` 里给游戏选过的选人阶段发法旧 id `lol/client`（旧插件表的客户端发法）换成插件桥上的
-    /// `lol/chat_client`；只认发聊天这个入口，别的游戏、别的入口、别的方法不动；没有英雄联盟设置那一项也换；再跑一次什么都不改。
+    /// 阶段 3A：已退役的选人阶段客户端发聊天方法 id（`lol/client` 与 `lol/chat_client`）在 `gameMethods` 里一律清理；
+    /// 只认发聊天这个入口，别的游戏、别的入口、别的方法不动；清完后变空的游戏条目一并移除；再跑一次什么都不改。
     #[test]
-    fn the_old_champ_select_method_id_moves_to_the_bridge() {
+    fn retired_champ_select_method_ids_are_dropped() {
         use kotone_core::output::method::{GAME_CHAT_READ, GAME_CHAT_SEND};
         let home = tempfile::tempdir().unwrap();
         let mut settings = Settings {
             game_methods: serde_json::from_value(json!({
                 "lol": {GAME_CHAT_SEND: "lol/client", GAME_CHAT_READ: "screen"},
-                "lol-tw": {GAME_CHAT_SEND: "lol/client"},
+                "lol-tw": {GAME_CHAT_SEND: "lol/chat_client"},
                 "cs2": {GAME_CHAT_SEND: "game-library/keys"},
                 "other": {GAME_CHAT_READ: "lol/client"}
             }))
@@ -571,8 +573,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&settings.game_methods).unwrap(),
             json!({
-                "lol": {GAME_CHAT_SEND: "lol/chat_client", GAME_CHAT_READ: "screen"},
-                "lol-tw": {GAME_CHAT_SEND: "lol/chat_client"},
+                "lol": {GAME_CHAT_READ: "screen"},
                 "cs2": {GAME_CHAT_SEND: "game-library/keys"},
                 "other": {GAME_CHAT_READ: "lol/client"}
             })

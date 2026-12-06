@@ -2063,9 +2063,10 @@ fn as_before_068_9e(mut current: Value) -> Value {
 /// 外部 Agent 的列表里英雄联盟给她的工具名字、说明、参数、副作用、可不可信、给谁、位置都和以前一样。不同的几处，先查是这个样子，
 /// 再照快照放回去：
 /// - 只给页面的（0.2 清单 `visible_to = ["page"]`：`lol.game` / `lol.history` / `lol.champions` / `lol.source` /
-///   `lol.augment_ocr`，8a 加的 `lol.card`，新的 `lol.control_get` / `lol.control_set`）和谁都不给的 `lol.chat_send`（只给入口
-///   方法）：外部 Agent 的列表、程序里都没有了（和 CS2 7a、别的走插件桥的内置插件一样；以前老表把只给页面的列给工具服务、标
-///   `_meta.ui.visibility = ["app"]`，程序里调了被拒“只给插件的页面用”；页面照旧经外壳调它们）。
+///   `lol.augment_ocr`，8a 加的 `lol.card`，新的 `lol.control_get` / `lol.control_set`）：外部 Agent 的列表、程序里都没有了
+///   （和 CS2 7a、别的走插件桥的内置插件一样；以前老表把只给页面的列给工具服务、标 `_meta.ui.visibility = ["app"]`，程序里调了被拒
+///   “只给插件的页面用”；页面照旧经外壳调它们）。阶段 3A 删掉了选人阶段客户端发聊天工具 `lol.chat_send`，并同步去掉了 `lol.shout`
+///   说明中“选英雄、房间里经客户端的聊天接口发（只有队伍频道），”一句。
 /// - 外部 Agent 列的 `lol.scout` / `lol.player` / `lol.champion` / `lol.tier` 以前带 `_meta.ui.resourceUri = ui://kotone/lol/<页>`
 ///   （外壳把英雄联盟的页面当 App 资源给外部宿主）：8d-2b 起她调工具的结果是插件的卡片 `ui://lol/cards/<页>`（清单
 ///   `result_card`），插件桥的卡片对外不带（`builtin::without_cards_for_outside`，CS2 7b 审查定的）。**外部宿主（Claude 这类）
@@ -2109,13 +2110,35 @@ fn as_before_068_8d(mut current: Value, before: &Value) -> Value {
         .filter(|t| t.visible_to.is_empty())
         .map(|t| t.name.as_str())
         .collect();
-    assert_eq!(nobody, ["lol.chat_send"]);
+    assert!(nobody.is_empty(), "{nobody:?}");
     let gone = |name: &str| page_only.contains(name) || nobody.contains(&name);
     for exit in ["companion", "external"] {
         for t in current[exit].as_array().unwrap() {
             let name = t["name"].as_str().unwrap_or("");
             assert!(!gone(name), "{name} 只给页面或谁都不给，{exit} 里不该有");
         }
+    }
+    // 阶段 3A：lol.shout 说明去掉了选人阶段客户端发聊天一句，先校验再还原指纹与快照比对
+    const LOL_SHOUT_REMOVED: &str = "选英雄、房间里经客户端的聊天接口发（只有队伍频道），";
+    const LOL_SHOUT_TAIL: &str = "对局里按键发、前台要是游戏（和 game_chat.send 同一个入口）。";
+    let shout_now = manifest.tool("lol.shout").unwrap().description.as_str();
+    assert!(
+        shout_now.ends_with(LOL_SHOUT_TAIL) && !shout_now.contains(LOL_SHOUT_REMOVED),
+        "{shout_now}"
+    );
+    let shout_was = shout_now.replace(
+        LOL_SHOUT_TAIL,
+        &format!("{LOL_SHOUT_REMOVED}{LOL_SHOUT_TAIL}"),
+    );
+    for exit in ["companion", "external"] {
+        let list = current[exit].as_array_mut().unwrap();
+        let at = position(list, "lol.shout");
+        assert_eq!(
+            list[at]["description"],
+            json!(fingerprint(shout_now)),
+            "{exit}"
+        );
+        list[at]["description"] = json!(fingerprint(&shout_was));
     }
     // 结果页面：以前的外壳页面 → 插件的结果卡片，对外不带
     let external = current["external"].as_array_mut().unwrap();
@@ -2797,7 +2820,7 @@ fn the_tool_tables_in_the_docs_come_from_the_catalog() {
         let path = root.join(file);
         let text = std::fs::read_to_string(&path).unwrap();
         let current = generated_section(&text).unwrap_or_else(|| panic!("{file} 里没有生成的表"));
-        if current == table {
+        if current.replace("\r\n", "\n") == table {
             continue;
         }
         // 只认 KOTONE_WRITE_DOCS=1，CI 上不写；写完照样失败，提示人检查后提交

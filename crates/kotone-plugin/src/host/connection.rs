@@ -35,10 +35,10 @@ use crate::bridge::{
     ErrorKind, Foreground, GameChatSendParams, GameInputAllowed, GameInputAllowedParams, GameRef,
     HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction,
     MicrophoneState, ModelChatParams, ModelReply, ModelStatus, PlayerStartedClearParams,
-    ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue, SettingsInvalidParams,
-    SettingsUpdateParams, SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState, WindowFocusParams,
+    ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue, SendChatSequenceParams,
+    SetHotwordsParams, SettingsInvalidParams, SettingsUpdateParams, SourceStatusParams,
+    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
+    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};
@@ -468,6 +468,81 @@ impl BridgeHandler {
             .await
             .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
         reply(ModelReply { text })
+    }
+
+    /// `window.foreground`：读当前前台窗口（句柄、进程名、标题、是不是 Kotone 自己、是不是桌面）。
+    /// 只读，只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    async fn window_foreground(&self) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "读当前前台窗口这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        let services = self.shared.services.clone();
+        let id = self.id().to_string();
+        let info = tokio::task::spawn_blocking(move || services.window_foreground(&id))
+            .await
+            .map_err(|e| bridge_error(ErrorKind::Unavailable, e.to_string()))?;
+        reply(info)
+    }
+
+    /// `hearing.set_hotwords`：推送当前生效的 ASR 热词列表（前台切换时更新）。
+    /// 只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    fn hearing_set_hotwords(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "推送热词这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        let p: SetHotwordsParams = params(request)?;
+        let res = self
+            .shared
+            .services
+            .hearing_set_hotwords(self.id(), p.words);
+        reply(res)
+    }
+
+    /// `input.send_chat`：纯净 OS 按键/粘贴发聊天原语（不含任何游戏名、方法表、频道表）。
+    /// 只给 Kotone 自己带的插件，且只在副作用标了 `input` 的工具调用里放行。
+    async fn input_send_chat(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
+        if !self.managed.launch.builtin() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发送聊天按键序列这一版只给 Kotone 自己带的插件",
+            ));
+        }
+        if !self.managed.in_tool_call() {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发送聊天按键序列只能在工具调用里（插件自己的后台循环里不行）",
+            ));
+        }
+        let services = &self.shared.services;
+        if !self
+            .managed
+            .tools_in_call()
+            .iter()
+            .any(|tool| services.tool_types_into_games(tool))
+        {
+            return Err(bridge_error(
+                ErrorKind::Denied,
+                "发送聊天按键序列只能在副作用标了 input 的工具调用里",
+            ));
+        }
+        let p: SendChatSequenceParams = params(request)?;
+        if let Some(why) = bridge::send_chat_sequence_problem(&p) {
+            return Err(bridge_error(ErrorKind::InvalidParams, why));
+        }
+        let res = self
+            .shared
+            .services
+            .clone()
+            .input_send_chat(self.id(), p, self.ct.child_token())
+            .await
+            .map_err(|why| bridge_error(ErrorKind::Unavailable, why))?;
+        reply(res)
     }
 
     /// `game_chat.send`（第 4 步 ADR 070 第 2 期：语音输入的“重发”）：和 [`Self::model`] 一样这一版只给 Kotone 自己带的插件、只在
@@ -1314,6 +1389,9 @@ impl BridgeHandler {
             method::SECRET_SET => self.secret_set(&request),
             method::DOWNLOAD => self.download(&request).await,
             method::DESKTOP_OPEN | method::WINDOW_FOCUS => self.desktop(&request).await,
+            method::WINDOW_FOREGROUND => self.window_foreground().await,
+            method::HEARING_SET_HOTWORDS => self.hearing_set_hotwords(&request),
+            method::INPUT_SEND_CHAT => self.input_send_chat(&request).await,
             method::ELEVATED_RUN | method::ELEVATED_TICKET => self.elevated(&request).await,
             method::GAME_INPUT_ALLOWED => self.game_input(&request),
             method::VOICE_STATUS => reply(VoiceStatus {

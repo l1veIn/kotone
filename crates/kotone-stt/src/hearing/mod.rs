@@ -247,6 +247,14 @@ impl Hearing {
         &self.settings
     }
 
+    /// 当前生效的识别引擎是否支持热词。
+    pub fn supports_hotwords(&self) -> bool {
+        let engine_id = self.settings.read().unwrap().stt_engine.clone();
+        self.engines
+            .get(&engine_id)
+            .is_some_and(|e| e.capabilities().hotwords)
+    }
+
     /// 现在能听吗：在线识别有 Key 就一直就绪（不用启动）；本地模型加载以后就绪。读的是缓存的那一份
     /// （[`Self::refresh_ready`]），不读盘、不拿设置锁。
     pub fn ready(&self) -> bool {
@@ -306,8 +314,9 @@ impl Hearing {
         Ok(())
     }
 
-    /// 本地模型加载以后换了模型 / 引擎或会话设置（热词、语言……）：要重新加载才生效。在线识别恒 false
-    /// （它的会话现场读设置，下一句就用新设置）。
+    /// 本地模型加载以后换了模型 / 引擎或会话设置（语言、热词加分……）：要重新加载才生效。在线识别恒 false
+    /// （它的会话现场读设置，下一句就用新设置）。热词列表变化不触发重载：`online_transducer` 按流动态注入热词，
+    /// 其他引擎静默忽略热词。
     pub fn reload_needed(&self, settings: &Settings) -> bool {
         if asr_is_remote(settings) {
             return false;
@@ -323,17 +332,15 @@ impl Hearing {
                 .map(|l| (l.engine_id.as_str(), l.model_id.as_str())),
             (engine_id, &model_id),
         );
-        // 热词不等插件（状态要马上回）：记着的比，没记着的当没变（下次再看）
+        // 热词列表变化不触发重载（online_transducer 每条流动态注入热词，其它引擎忽略热词）
         let session_config_changed = phase == LocalModelPhase::Loaded
             && loaded.as_ref().is_some_and(|loaded| {
-                let mut now = SessionConfig {
+                let now = SessionConfig {
                     language: settings.language.clone(),
-                    hotwords: Vec::new(),
+                    hotwords: loaded.session_config.hotwords.clone(),
                     hotwords_score: settings.hotwords_score,
                     options: settings.session_options(engine_id),
                 };
-                now.hotwords = kotone_core::hotwords::current_cached()
-                    .unwrap_or_else(|| loaded.session_config.hotwords.clone());
                 loaded.session_config != now
             });
         engine_or_model_changed || session_config_changed

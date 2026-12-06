@@ -541,6 +541,34 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, window);
         Err("这里不能切前台窗口".into())
     }
+    /// 读当前前台窗口（`kotone/window.foreground`；只给内置插件，随时可调，桥那边先拦了）。
+    fn window_foreground(&self, plugin: &str) -> crate::bridge::ForegroundWindowResult {
+        let _ = plugin;
+        crate::bridge::ForegroundWindowResult::default()
+    }
+    /// 推送当前生效的 ASR 热词列表（`kotone/hearing.set_hotwords`；只给内置插件，随时可调，桥那边先拦了）。
+    fn hearing_set_hotwords(
+        &self,
+        plugin: &str,
+        words: Vec<String>,
+    ) -> crate::bridge::SetHotwordsResult {
+        let _ = plugin;
+        let count = kotone_core::hotwords::set(words);
+        crate::bridge::SetHotwordsResult {
+            supported: false,
+            count,
+        }
+    }
+    /// 纯净 OS 按键/粘贴发聊天原语（`kotone/input.send_chat`；只给内置插件且只在副作用标了 `input` 的工具调用里，桥那边先拦了）。
+    fn input_send_chat(
+        &self,
+        plugin: &str,
+        params: crate::bridge::SendChatSequenceParams,
+        cancel: CancellationToken,
+    ) -> BoxFuture<Result<crate::bridge::SendChatSequenceResult, String>> {
+        let _ = (plugin, params, cancel);
+        Box::pin(async { Err("这里没有聊天按键注入".to_string()) })
+    }
     /// 用玩家给伙伴选的那条 API 连接问一次大模型（`kotone/model.chat`；只给内置插件，桥那边先拦了）。回模型说的字；没选连接、
     /// 没 Key、请求失败回给玩家看的原因（不带服务商的响应、不带 Key）。`cancel` 取消了（插件停了、崩了）就不等了。
     fn model_chat(

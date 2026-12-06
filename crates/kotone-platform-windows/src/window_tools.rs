@@ -155,8 +155,13 @@ pub struct GdiForegroundCapturer;
 #[cfg(windows)]
 pub use imp::{
     current_process_gdi_objects, current_thread_per_monitor_aware, process_started_at,
-    with_verified_dpi_scope,
+    window_title, with_verified_dpi_scope,
 };
+
+#[cfg(not(windows))]
+pub fn window_title(_handle: u64) -> Option<String> {
+    None
+}
 
 #[cfg(windows)]
 mod imp {
@@ -302,6 +307,18 @@ mod imp {
             let root = GetAncestor(fg, GA_ROOT);
             Some(if root.0.is_null() { fg } else { root })
         }
+    }
+
+    /// 按窗口句柄读取窗口标题；窗口已失效或标题为空时返回 None。
+    pub fn window_title(handle: u64) -> Option<String> {
+        let hwnd = HWND(handle as usize as *mut c_void);
+        unsafe {
+            if !IsWindow(Some(hwnd)).as_bool() {
+                return None;
+            }
+        }
+        let title = window_text(hwnd);
+        (!title.is_empty()).then_some(title)
     }
 
     fn window_text(hwnd: HWND) -> String {

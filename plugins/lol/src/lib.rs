@@ -13,8 +13,6 @@
 //! - [`pushes`]：选英雄、海克斯三选一、对局中的提醒报的事（ADR 043 D7，原来的两个覆盖层；第 4 步 8b 起推送都删了，卡片、说的话在
 //!   自带的自动化 `automations/*.luau` 里；开局战绩、这局总结、今天的状态的事实在 `watcher/auto_cards.rs`）；
 //! - [`app`]：做成 MCP App 的页面（`app/` 里独立的 HTML，ADR 039 D5），Kotone 和外部宿主显示同一份；
-//! - [`chat`]：发到游戏（ADR 041 D3，数据开关“在客户端里发聊天” `chat`）：客户端在前台时（选英雄、房间里）经客户端的
-//!   聊天接口发，不按键；
 //! - 一键喊话（ADR 041 第 3 期，`watcher/shout.rs`）：`lol.shout` 现生成几行（对面闪现、战绩、开黑），经宿主交给本体唯一的
 //!   发话入口（`Host::send_to_game`），她用它；第 4 步 8b-3 起四条热键预设是自带的自动化（`automations/shout-*.luau`，热键触发），
 //!   用只读的 `lol.shout_text` 拿几行、程序自己 `chat()` 发（同一个入口）。清单里没有 `[[commands]]` 了。
@@ -29,7 +27,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod app;
 pub mod card_summary;
-pub mod chat;
 pub mod client;
 pub mod control;
 #[cfg(test)]
@@ -67,7 +64,6 @@ pub mod tools;
 pub mod upgrade;
 mod watcher;
 
-pub use chat::SOURCE_CHAT;
 pub use control::SOURCE_CONTROL;
 pub use plugin::{server, server_switched, server_with, Processes, Switch};
 pub use stats_tools::{SOURCE_OPGG, SOURCE_STATS};
@@ -308,10 +304,8 @@ mod tests {
 
     use super::*;
 
-    /// 0.2 清单（第 4 步 8d-2b 起唯一的一份；以前这里查旧清单 `src/legacy/plugin-0.1.toml`，随旧插件表那一层删了，同样几样改查
-    /// 0.2 清单）：id、“读客户端数据”默认开带风险、“在客户端里发聊天”默认开带风险（选人阶段经客户端发的方法在
-    /// `plugin/tests.rs` 查）；四条一键喊话是自带的自动化（ADR 068 第 8b-3 期，以前清单 `[[commands]]` 的热键预设，0.2 清单没有
-    /// 这一节）。
+    /// 0.2 清单（第 4 步 8d-2b 起唯一的一份）：id、“读客户端数据”默认开带风险，不再声明选人阶段客户端发聊天方法和 `chat` 数据源；
+    /// 四条一键喊话是自带的自动化（ADR 068 第 8b-3 期）。
     #[test]
     fn manifest_and_tools_agree() {
         let m = plugin::manifest();
@@ -322,8 +316,8 @@ mod tests {
         assert_eq!(m.all_games(), GAMES);
         let source = |id: &str| m.sources.iter().find(|s| s.id == id);
         assert!(source(SOURCE_CLIENT).is_some_and(|s| s.enabled_by_default && !s.risk.is_empty()));
-        assert!(source(SOURCE_CHAT)
-            .is_some_and(|s| s.enabled_by_default && s.risk.contains("issues/480")));
+        assert!(source("chat").is_none());
+        assert!(m.methods.is_empty());
         // 一键喊话（ADR 041 第 3 期的四条预设；ADR 068 第 8b-3 期起是自带的自动化）：文件名就是以前命令的 id，名字照旧；按一下
         // （热键触发、不听），用只读的 lol.shout_text 拿以前同样参数的几行、chat() 发队伍频道
         let presets: Vec<(&str, String, String, String)> = AUTOMATIONS

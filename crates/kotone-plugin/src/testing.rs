@@ -76,12 +76,13 @@ use tokio_util::sync::CancellationToken;
 use crate::bridge::{
     self, method, CompanionAudible, DesktopOpenParams, Dirs, DownloadParams, DownloadResult,
     ElevatedRunParams, ElevatedRunResult, ElevatedTicket, EmitParams, EmitResult, EntryMeta,
-    ErrorKind, Foreground, GameChatSendParams, GameInputAllowed, GameInputAllowedParams, GameRef,
-    HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams, KeyAction, LocalOcr,
-    MicrophoneState, ModelChatParams, ModelReply, ModelStatus, ScreenOcrParams, SecretName,
-    SecretSetParams, SecretValue, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookiesParams, WebWindowOpenParams,
-    WebWindowState, WindowFocusParams,
+    ErrorKind, Foreground, ForegroundWindowResult, GameChatSendParams, GameInputAllowed,
+    GameInputAllowedParams, GameRef, HostInfo, InputKeyParams, InputToken, InputTypeParams,
+    InputWaitParams, KeyAction, LocalOcr, MicrophoneState, ModelChatParams, ModelReply,
+    ModelStatus, ScreenOcrParams, SecretName, SecretSetParams, SecretValue, SendChatSequenceParams,
+    SendChatSequenceResult, SetHotwordsParams, SetHotwordsResult, SourceStatusParams,
+    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus,
+    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::sdk::PluginServer;
 use crate::state_writes::{Due, Offer, Write};
@@ -96,6 +97,12 @@ pub struct Fake {
     pub dirs: Option<Dirs>,
     /// 入口回调里 `input.foreground` 回的前台程序名。
     pub foreground: Option<String>,
+    /// `kotone/window.foreground` 回的前台窗口信息（只给内置插件，不要求工具调用）。为 None 时若 `foreground` 有值则从中推导。
+    pub foreground_window: Option<ForegroundWindowResult>,
+    /// `kotone/hearing.set_hotwords` 回的 `supported`（当前 ASR 引擎是否支持热词）。默认 true。
+    pub hotwords_supported: bool,
+    /// `kotone/input.send_chat` 回的失败原因：None = 全部行发送成功；Some(原因) = 发送失败（`ok = false`）。
+    pub send_chat_fails: Option<String>,
     /// 伙伴在不在出声（`companion.audible`）。
     pub companion_audible: bool,
     /// Kotone 在不在用麦克风（`microphone.state`）。
@@ -180,6 +187,9 @@ impl Default for Fake {
             kotone_version: "0.2.0".into(),
             dirs: None,
             foreground: None,
+            foreground_window: None,
+            hotwords_supported: true,
+            send_chat_fails: None,
             companion_audible: false,
             microphone_in_use: false,
             sources_off: Vec::new(),
@@ -324,6 +334,12 @@ struct Recorded {
     model_calls: Vec<ModelChatParams>,
     /// 插件经桥发到游戏聊天的请求（`game_chat.send`）。
     game_chat_calls: Vec<GameChatSendParams>,
+    /// 测试中途改的当前前台窗口（`kotone/window.foreground`）。
+    foreground_window: Option<ForegroundWindowResult>,
+    /// 插件经 `kotone/hearing.set_hotwords` 推送的热词列表（清洗后，按先后）。
+    hotwords: Vec<Vec<String>>,
+    /// 插件经 `kotone/input.send_chat` 发送的聊天按键序列请求（按先后）。
+    send_chat_calls: Vec<SendChatSequenceParams>,
     /// 插件要以管理员身份运行的程序（`elevated.run`：程序、参数）。
     elevated: Vec<(String, String)>,
     /// 工具调用里插件报的进度（`notifications/progress` 的 message，先后顺序）。
@@ -1068,6 +1084,108 @@ impl FakeClient {
                         text: answer.replace("{input}", &input),
                     }),
                 }
+            }
+            // 读当前前台窗口（只给内置插件，随时可调）
+            method::WINDOW_FOREGROUND => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "读当前前台窗口这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                let result = self
+                    .shared
+                    .lock()
+                    .foreground_window
+                    .clone()
+                    .or_else(|| fake.foreground_window.clone())
+                    .unwrap_or_else(|| {
+                        let process = fake.foreground.clone();
+                        let is_desktop = process.as_deref().is_some_and(|p| {
+                            p.is_empty() || p.eq_ignore_ascii_case("explorer.exe")
+                        });
+                        ForegroundWindowResult {
+                            handle: process.as_ref().map(|_| 1),
+                            process,
+                            title: None,
+                            is_kotone: false,
+                            is_desktop,
+                        }
+                    });
+                reply(result)
+            }
+            // 推送热词（只给内置插件，随时可调）
+            method::HEARING_SET_HOTWORDS => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "推送热词这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                let p: SetHotwordsParams = params(&request)?;
+                let cleaned = bridge::clean_hotwords(p.words);
+                let count = cleaned.len();
+                self.shared.lock().hotwords.push(cleaned);
+                reply(SetHotwordsResult {
+                    supported: fake.hotwords_supported,
+                    count,
+                })
+            }
+            // 纯净 OS 按键/粘贴发聊天原语（只给内置插件且只在副作用标了 `input` 的工具调用里）
+            method::INPUT_SEND_CHAT => {
+                if !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发送聊天按键序列这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                if self.shared.tool_calls.load(Ordering::SeqCst) == 0 {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发送聊天按键序列只能在工具调用里（插件自己的后台循环里不行）",
+                    ));
+                }
+                let typing = self
+                    .shared
+                    .tools_in_call
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .any(|tool| fake.input_tools.contains(tool));
+                if !typing {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "发送聊天按键序列只能在副作用标了 input 的工具调用里",
+                    ));
+                }
+                let p: SendChatSequenceParams = params(&request)?;
+                if let Some(why) = bridge::send_chat_sequence_problem(&p) {
+                    return Err(refuse(ErrorKind::InvalidParams, why));
+                }
+                let total = p.lines.len();
+                let window = p.restore_window.or_else(|| {
+                    self.shared
+                        .lock()
+                        .foreground_window
+                        .as_ref()
+                        .and_then(|f| f.handle)
+                        .or_else(|| fake.foreground_window.as_ref().and_then(|f| f.handle))
+                });
+                self.shared.lock().send_chat_calls.push(p);
+                reply(match &fake.send_chat_fails {
+                    Some(reason) => SendChatSequenceResult {
+                        ok: false,
+                        sent_lines: 0,
+                        window,
+                        reason: Some(reason.clone()),
+                    },
+                    None => SendChatSequenceResult {
+                        ok: true,
+                        sent_lines: total,
+                        window,
+                        reason: None,
+                    },
+                })
             }
             // 发到游戏聊天（第 4 步 ADR 070 第 2 期）：和 Kotone 一样只给内置插件、只在工具调用里；不真的按键
             method::GAME_CHAT_SEND => {
@@ -2195,6 +2313,21 @@ impl FakeHost {
         self.shared.lock().game_chat_calls.clone()
     }
 
+    /// 中途改当前前台窗口（`kotone/window.foreground`）。
+    pub fn set_foreground_window(&self, fg: ForegroundWindowResult) {
+        self.shared.lock().foreground_window = Some(fg);
+    }
+
+    /// 插件经 `kotone/hearing.set_hotwords` 推送的热词列表（清洗后，先后顺序）。
+    pub fn hotwords(&self) -> Vec<Vec<String>> {
+        self.shared.lock().hotwords.clone()
+    }
+
+    /// 插件经 `kotone/input.send_chat` 发送的聊天按键序列请求（先后顺序；被拒或参数不对的不在里面）。
+    pub fn send_chat_calls(&self) -> Vec<SendChatSequenceParams> {
+        self.shared.lock().send_chat_calls.clone()
+    }
+
     /// 插件要以管理员身份运行的程序（`kotone/elevated.run`：自己目录里的相对路径、参数），先后顺序。
     pub fn elevated(&self) -> Vec<(String, String)> {
         self.shared.lock().elevated.clone()
@@ -2330,5 +2463,242 @@ impl Drop for CancelOnDrop {
         runtime.spawn(async move {
             let _ = peer.send_notification(note.into()).await;
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::{ToolError, ToolOutput};
+
+    const OS_PRIMITIVES_MANIFEST: &str = r#"
+manifest_version = 2
+kotone = ">=0.2"
+bridge_api = 1
+id = "osprim"
+name = "OS 原语测试"
+version = "0.1.0"
+activation = "always"
+
+[[tools]]
+name = "osprim.read"
+description = "只读工具（无 input 副作用）"
+effect = "read"
+visible_to = ["companion"]
+
+[[tools]]
+name = "osprim.send"
+description = "带 input 副作用的发聊天工具"
+effect = "external"
+visible_to = ["companion"]
+"#;
+
+    fn plugin_server(bg_results: Arc<Mutex<Vec<String>>>) -> PluginServer {
+        PluginServer::from_toml(OS_PRIMITIVES_MANIFEST)
+            .unwrap()
+            .on_start(move |bridge| {
+                let bg = bg_results.clone();
+                async move {
+                    let fg = bridge.window_foreground().await;
+                    let hw = bridge
+                        .hearing_set_hotwords(vec![
+                            "  大龙 ".into(),
+                            "".into(),
+                            "大龙".into(),
+                            "闪现".into(),
+                        ])
+                        .await;
+                    let bg_send = bridge
+                        .input_send_chat(SendChatSequenceParams {
+                            lines: vec!["后台尝试发".into()],
+                            ..Default::default()
+                        })
+                        .await;
+                    let mut out = bg.lock().unwrap();
+                    out.push(format!(
+                        "fg={}",
+                        fg.map(|f| format!("{:?}:{}", f.process, f.is_desktop))
+                            .unwrap_or_else(|e| format!("err:{:?}", e.kind))
+                    ));
+                    out.push(format!(
+                        "hw={}",
+                        hw.map(|r| format!("{}:{}", r.supported, r.count))
+                            .unwrap_or_else(|e| format!("err:{:?}", e.kind))
+                    ));
+                    out.push(format!(
+                        "send={}",
+                        bg_send
+                            .map(|r| format!("ok:{}", r.ok))
+                            .unwrap_or_else(|e| format!("err:{:?}", e.kind))
+                    ));
+                }
+            })
+            .tool("osprim.read", |ctx, _args| async move {
+                let fg = ctx.bridge().window_foreground().await;
+                let hw = ctx.bridge().hearing_set_hotwords(vec!["肉山".into()]).await;
+                let send = ctx
+                    .bridge()
+                    .input_send_chat(SendChatSequenceParams {
+                        lines: vec!["无权限尝试".into()],
+                        ..Default::default()
+                    })
+                    .await;
+                Ok(ToolOutput::json(json!({
+                    "fg": fg.ok(),
+                    "hw": hw.ok(),
+                    "sendErr": send.err().and_then(|e| e.kind).map(ErrorKind::name),
+                })))
+            })
+            .tool("osprim.send", |ctx, args| async move {
+                let params: SendChatSequenceParams =
+                    serde_json::from_value(args).map_err(ToolError::from)?;
+                match ctx.bridge().input_send_chat(params).await {
+                    Ok(res) => Ok(ToolOutput::json(serde_json::to_value(res).unwrap())),
+                    Err(e) => Ok(ToolOutput::json(json!({
+                        "err": e.kind.map(ErrorKind::name),
+                        "message": e.message,
+                    }))),
+                }
+            })
+    }
+
+    #[tokio::test]
+    async fn builtin_os_primitives_and_gates_work_in_fake_host() {
+        let bg = Arc::new(Mutex::new(Vec::new()));
+        let host = FakeHost::start_with(
+            plugin_server(bg.clone()),
+            Fake {
+                builtin: true,
+                foreground_window: Some(ForegroundWindowResult {
+                    handle: Some(42),
+                    process: Some("notepad.exe".into()),
+                    title: Some("无标题 - 记事本".into()),
+                    is_kotone: false,
+                    is_desktop: false,
+                }),
+                hotwords_supported: true,
+                input_tools: vec!["osprim.send".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        // 等 on_start 跑完：window.foreground / hearing.set_hotwords 允许后台调用，input.send_chat 后台被拒
+        let started = std::time::Instant::now();
+        while bg.lock().unwrap().len() < 3 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *bg.lock().unwrap(),
+            vec![
+                "fg=Some(\"notepad.exe\"):false",
+                "hw=true:2",
+                "send=err:Some(Denied)"
+            ]
+        );
+        assert_eq!(host.hotwords(), vec![vec!["大龙", "闪现"]]);
+
+        // 无 input 副作用的工具：允许读前台和推热词，拒绝 input.send_chat
+        host.set_foreground_window(ForegroundWindowResult {
+            handle: Some(99),
+            process: Some("explorer.exe".into()),
+            title: None,
+            is_kotone: false,
+            is_desktop: true,
+        });
+        let read_out = host
+            .call_tool("osprim.read", json!({}))
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(read_out["fg"]["handle"], 99);
+        assert_eq!(read_out["fg"]["isDesktop"], true);
+        assert_eq!(read_out["hw"], json!({"supported": true, "count": 1}));
+        assert_eq!(read_out["sendErr"], "denied");
+
+        // 带 input 副作用的工具：纯光标输入（openKey=""、sendKey=""）放行
+        let send_out = host
+            .call_tool(
+                "osprim.send",
+                json!({
+                    "lines": ["你好世界"],
+                    "openKey": "",
+                    "sendKey": "",
+                    "preOpenMs": 0,
+                    "prePasteMs": 20,
+                    "preSendMs": 0,
+                    "preferClipboardPaste": false,
+                    "strictTarget": false
+                }),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(send_out, json!({"ok": true, "sentLines": 1, "window": 99}));
+        assert_eq!(host.send_chat_calls().len(), 1);
+        assert_eq!(host.send_chat_calls()[0].open_key, "");
+        assert_eq!(host.send_chat_calls()[0].send_key, "");
+
+        // 不认识的键名回 invalid_params
+        let bad_out = host
+            .call_tool(
+                "osprim.send",
+                json!({
+                    "lines": ["hi"],
+                    "openKey": "NotAKey"
+                }),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(bad_out["err"], "invalid_params");
+        host.close().await;
+    }
+
+    #[tokio::test]
+    async fn third_party_plugins_are_denied_all_three_os_primitives() {
+        let bg = Arc::new(Mutex::new(Vec::new()));
+        let host = FakeHost::start_with(
+            plugin_server(bg.clone()),
+            Fake {
+                builtin: false,
+                input_tools: vec!["osprim.send".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        while bg.lock().unwrap().len() < 3 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            *bg.lock().unwrap(),
+            vec![
+                "fg=err:Some(Denied)",
+                "hw=err:Some(Denied)",
+                "send=err:Some(Denied)"
+            ]
+        );
+        let send_out = host
+            .call_tool(
+                "osprim.send",
+                json!({"lines": ["hi"], "openKey": "", "sendKey": ""}),
+            )
+            .await
+            .unwrap()
+            .structured
+            .unwrap();
+        assert_eq!(send_out["err"], "denied");
+        assert!(host.hotwords().is_empty());
+        assert!(host.send_chat_calls().is_empty());
+        host.close().await;
     }
 }

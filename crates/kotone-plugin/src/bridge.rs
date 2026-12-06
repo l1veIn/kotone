@@ -109,6 +109,16 @@ pub mod method {
     pub const DESKTOP_OPEN: &str = "kotone/desktop.open";
     /// 把一个顶层窗口切到前台（最小化的先还原）：[`super::WindowFocusParams`] → `{}`。同上，这一版只给 Kotone 自己带的插件。
     pub const WINDOW_FOCUS: &str = "kotone/window.focus";
+    /// 读当前前台窗口（句柄、进程名、标题、是不是 Kotone 自己、是不是桌面）：`{}` → [`super::ForegroundWindowResult`]。
+    /// 只读，只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    pub const WINDOW_FOREGROUND: &str = "kotone/window.foreground";
+    /// 推送当前生效的 ASR 热词列表（前台切换时更新）：[`super::SetHotwordsParams`] → [`super::SetHotwordsResult`]。
+    /// 只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    pub const HEARING_SET_HOTWORDS: &str = "kotone/hearing.set_hotwords";
+    /// 纯净 OS 按键/粘贴发聊天原语（带输入锁、等修饰键、可选切窗与挡键保护；不含任何游戏名、方法表或频道表）：
+    /// [`super::SendChatSequenceParams`] → [`super::SendChatSequenceResult`]。
+    /// 只给 Kotone 自己带的插件，且只在副作用标了 `input` 的工具调用里放行。
+    pub const INPUT_SEND_CHAT: &str = "kotone/input.send_chat";
     /// 用玩家给伙伴选的那条 API 连接（她用的模型和 Key）问一次大模型，不带工具、不进她的对话：[`super::ModelChatParams`] →
     /// [`super::ModelReply`]。第 4 步（ADR 070 第 1 期，语音输入的润色、翻译）加的，和 [`DESKTOP_OPEN`] 一样这一版只给 Kotone
     /// 自己带的插件、只在工具调用里。没选连接、没存 Key 回 `unavailable`（原因写给玩家看）。
@@ -200,7 +210,7 @@ pub mod method {
     pub const LISTEN_STATUS: &str = "kotone/listen.status";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 25] = [
+    pub const ALL: [&str; 28] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
@@ -212,6 +222,9 @@ pub mod method {
         WEB_WINDOW_STATE,
         WEB_WINDOW_COOKIES,
         WEB_WINDOW_CLOSE,
+        WINDOW_FOREGROUND,
+        HEARING_SET_HOTWORDS,
+        INPUT_SEND_CHAT,
         VOICE_SYNTHESIZE,
         COMPANION_AUDIBLE,
         SCREEN_OCR,
@@ -986,6 +999,170 @@ pub const MAX_GAME_CHAT_CHARS: usize = 1000;
 pub struct WindowFocusParams {
     /// 窗口句柄（`EnumWindows` 拿到的 HWND 的数值）。不能是 Kotone 自己的窗口。
     pub window: u64,
+}
+
+/// `kotone/window.foreground` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundWindowResult {
+    /// 前台窗口句柄（HWND 数值）；没有前台窗口时为 null。
+    #[serde(default)]
+    pub handle: Option<u64>,
+    /// 前台窗口进程名（如 `notepad.exe`）；拿不到时为 null。
+    #[serde(default)]
+    pub process: Option<String>,
+    /// 前台窗口标题；空或拿不到时为 null。
+    #[serde(default)]
+    pub title: Option<String>,
+    /// 前台是否是 Kotone 自己的窗口。
+    #[serde(default)]
+    pub is_kotone: bool,
+    /// 前台是否是桌面 / 资源管理器（或无进程名）。
+    #[serde(default)]
+    pub is_desktop: bool,
+}
+
+/// `kotone/hearing.set_hotwords` 一次最多保留的热词条数（与 `kotone_core::hotwords::MAX_PUSHED_WORDS` 一致）。
+pub const MAX_HOTWORDS_PUSHED: usize = 500;
+/// 单条热词的最大字符数（与 `kotone_core::hotwords::MAX_WORD_CHARS` 一致）。
+pub const MAX_HOTWORD_LEN: usize = 128;
+
+/// `kotone/hearing.set_hotwords` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetHotwordsParams {
+    pub words: Vec<String>,
+}
+
+/// `kotone/hearing.set_hotwords` 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetHotwordsResult {
+    /// 当前生效的 ASR 引擎是否支持热词。
+    pub supported: bool,
+    /// 清洗去重后实际生效的热词条数。
+    pub count: usize,
+}
+
+/// 清洗热词列表（与 `kotone_core::hotwords::set` 同一份规矩，供假宿主使用）。
+pub fn clean_hotwords(words: Vec<String>) -> Vec<String> {
+    let mut cleaned = Vec::with_capacity(words.len().min(MAX_HOTWORDS_PUSHED));
+    let mut seen = std::collections::HashSet::with_capacity(words.len().min(MAX_HOTWORDS_PUSHED));
+    for word in words {
+        let word = word.trim();
+        if word.is_empty()
+            || word.chars().count() > MAX_HOTWORD_LEN
+            || word.chars().any(char::is_control)
+        {
+            continue;
+        }
+        if seen.insert(word.to_string()) {
+            cleaned.push(word.to_string());
+            if cleaned.len() >= MAX_HOTWORDS_PUSHED {
+                break;
+            }
+        }
+    }
+    cleaned
+}
+
+/// `kotone/input.send_chat` 一次最多几行。
+pub const MAX_CHAT_SEQUENCE_LINES: usize = 10;
+/// `kotone/input.send_chat` 每行最多几个字。
+pub const MAX_CHAT_SEQUENCE_LINE_CHARS: usize = 200;
+/// `kotone/input.send_chat` 单阶段延时上限（毫秒）。
+pub const MAX_CHAT_SEQUENCE_DELAY_MS: u32 = 3000;
+/// `kotone/input.send_chat` 总期限上限（毫秒）。
+pub const MAX_CHAT_SEQUENCE_DEADLINE_MS: u64 = 30_000;
+
+/// `kotone/input.send_chat` 的参数（纯净 OS 原语：不含游戏名、方法表、频道表）。
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SendChatSequenceParams {
+    /// 要发送的文本行（1 到 [`MAX_CHAT_SEQUENCE_LINES`] 行，每行最多 [`MAX_CHAT_SEQUENCE_LINE_CHARS`] 字）。
+    pub lines: Vec<String>,
+    /// 开聊天框按键；空字符串 = 不按开框键，直接打到当前光标。
+    #[serde(default)]
+    pub open_key: String,
+    /// 发送按键；空字符串 = 不按发送键。
+    #[serde(default)]
+    pub send_key: String,
+    /// 按完开框键后等待毫秒数。
+    #[serde(default)]
+    pub pre_open_ms: u32,
+    /// 写入剪贴板后、按 Ctrl+V 前等待毫秒数。
+    #[serde(default)]
+    pub pre_paste_ms: u32,
+    /// 输入文字后、按发送键前等待毫秒数。
+    #[serde(default)]
+    pub pre_send_ms: u32,
+    /// true = 剪贴板粘贴（自动备份与恢复），false = Unicode 逐字输入。
+    #[serde(default)]
+    pub prefer_clipboard_paste: bool,
+    /// 发送前切回目标窗口（HWND 数值）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_window: Option<u64>,
+    /// true = 严格校验目标窗口切回成功且前台非 Kotone / 桌面。
+    #[serde(default)]
+    pub strict_target: bool,
+    /// 总截止时长（毫秒）；None 使用默认上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+}
+
+/// `kotone/input.send_chat` 的结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendChatSequenceResult {
+    pub ok: bool,
+    pub sent_lines: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// 校验 `kotone/input.send_chat` 参数（真宿主和假宿主共用）：没毛病回 None，有毛病回原因。
+pub fn send_chat_sequence_problem(p: &SendChatSequenceParams) -> Option<String> {
+    if p.lines.is_empty() || p.lines.len() > MAX_CHAT_SEQUENCE_LINES {
+        return Some(format!("lines 要有 1 到 {MAX_CHAT_SEQUENCE_LINES} 行"));
+    }
+    for (i, line) in p.lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Some(format!("第 {} 行为空", i + 1));
+        }
+        if line.chars().count() > MAX_CHAT_SEQUENCE_LINE_CHARS {
+            return Some(format!(
+                "第 {} 行超过 {MAX_CHAT_SEQUENCE_LINE_CHARS} 字",
+                i + 1
+            ));
+        }
+    }
+    let open = p.open_key.trim();
+    if !open.is_empty() && !key_known(open) {
+        return Some(format!("不认识的 openKey “{}”", p.open_key));
+    }
+    let send = p.send_key.trim();
+    if !send.is_empty() && !key_known(send) {
+        return Some(format!("不认识的 sendKey “{}”", p.send_key));
+    }
+    if p.pre_open_ms > MAX_CHAT_SEQUENCE_DELAY_MS
+        || p.pre_paste_ms > MAX_CHAT_SEQUENCE_DELAY_MS
+        || p.pre_send_ms > MAX_CHAT_SEQUENCE_DELAY_MS
+    {
+        return Some(format!(
+            "preOpenMs / prePasteMs / preSendMs 不能超过 {MAX_CHAT_SEQUENCE_DELAY_MS} 毫秒"
+        ));
+    }
+    if p.deadline_ms
+        .is_some_and(|ms| ms == 0 || ms > MAX_CHAT_SEQUENCE_DEADLINE_MS)
+    {
+        return Some(format!(
+            "deadlineMs 要在 1 到 {MAX_CHAT_SEQUENCE_DEADLINE_MS} 毫秒之间"
+        ));
+    }
+    None
 }
 
 /// `kotone/web_window.open` 的参数。

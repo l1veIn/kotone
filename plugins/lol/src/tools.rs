@@ -33,13 +33,11 @@ pub const TOOL_AUGMENT_OCR: &str = "lol.augment_ocr";
 pub const TOOL_IMPORT: &str = "lol.import";
 /// 四张大卡片的数据（只读，只给自动化和页面，ADR 068 第 8a 期）。
 pub const TOOL_CARD: &str = "lol.card";
-/// 选人阶段经客户端发聊天（插件桥的方法工具，清单 `[[methods]] lol.chat_client`；谁都看不到，第 4 步 8d-2a）。
-pub const TOOL_CHAT_SEND: &str = "lol.chat_send";
 /// 只给页面：“操作客户端”的偏好（存插件数据目录的 `control.json`，第 4 步 8d-2a）。
 pub const TOOL_CONTROL_GET: &str = "lol.control_get";
 pub const TOOL_CONTROL_SET: &str = "lol.control_set";
 
-/// 第 4 步 8d-2a 以前就有的工具（照这个顺序，清单里也是这个顺序，后面接新加的三个）。
+/// 第 4 步 8d-2a 以前就有的工具（照这个顺序，清单里也是这个顺序，后面接新加的两个）。
 pub const OLD_TOOLS: &[&str] = &[
     TOOL_MATCH,
     TOOL_SPELL,
@@ -99,8 +97,6 @@ pub const SIDE_EFFECTS: &[(&str, &[&str])] = &[
     // 第 4 步 8d-2a 审查后：0.2 清单的 effect 要等于照这些标记算出来的档位（外壳内置插件表查）。
     // 下载本地文字识别模型（动本机；旧插件表里没标，算只读）
     (TOOL_AUGMENT_OCR, &["downloads-model"]),
-    // 选人阶段经客户端发聊天：说给队友听（对外），照游戏语音 game-voice.say 的先例
-    (TOOL_CHAT_SEND, &["speaks-to-teammates"]),
     // 改操作客户端的偏好（动本机：玩家的偏好）
     (TOOL_CONTROL_SET, &["writes-settings"]),
 ];
@@ -114,7 +110,6 @@ pub const BACKGROUND_ONLY: &[&str] = &[
     TOOL_AUGMENT_OCR,
     TOOL_IMPORT,
     TOOL_CARD,
-    TOOL_CHAT_SEND,
     TOOL_CONTROL_GET,
     TOOL_CONTROL_SET,
 ];

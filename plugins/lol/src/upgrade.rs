@@ -126,8 +126,8 @@ pub const OLD_SHOUT_COMMANDS: [&str; 4] = [
     "shout-premade",
 ];
 
-/// 选人阶段经客户端发聊天的方法 id 的后半段（完整的是 `<插件 id>/<这个>`）：旧插件表时是清单 `[[send_to_game]]` 的 `client`，8d-2b
-/// 搬上插件桥以后是清单 `[[methods]] lol.chat_client` 的 `chat_client`（同一件事）。玩家在 `gameMethods` 里选过旧的，外壳换成新的。
+/// 已退役的选人阶段经客户端发聊天方法 id 后半段（完整为 `<插件 id>/<这个>`）：旧插件表的 `client` 和 8d-2b 时的 `chat_client`。
+/// 选人阶段客户端发聊天已移除，升级时从 `gameMethods` 中清理这两项。
 pub const OLD_CHAT_METHOD: &str = "client";
 /// 见 [`OLD_CHAT_METHOD`]。
 pub const CHAT_METHOD: &str = "chat_client";

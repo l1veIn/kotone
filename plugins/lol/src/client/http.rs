@@ -24,7 +24,7 @@ pub fn loopback_base(value: &str) -> Option<String> {
 pub enum LolError {
     /// 连不上：客户端 / 游戏没开，或者游戏还在加载。
     Unavailable,
-    /// 这一次的期限到了还没回话（[`Lcu::get_until`] / [`Lcu::post_until`]）。
+    /// 这一次的期限到了还没回话。
     Timeout,
     /// 有回应但不是 200（游戏加载时局内接口返回 404）。
     Status(u16, String),
@@ -152,49 +152,6 @@ impl Lcu {
             request = request.json(body);
         }
         get_json(request).await
-    }
-
-    /// 读，带这一次的期限（不用建连接时定的 15 秒）：发聊天时截止时间前一定返回。
-    pub async fn get_until(&self, path: &str, timeout: Duration) -> Result<Value, LolError> {
-        get_json(
-            self.http
-                .get(format!("{}{path}", self.base))
-                .header("Authorization", &self.authorization)
-                .header("Accept", "application/json")
-                .timeout(timeout),
-        )
-        .await
-    }
-
-    /// 写，带这一次的期限，只看回的状态（发聊天，[`crate::chat`]）：2xx 就是收下了，回的内容不管。
-    /// 期限到了是 [`LolError::Timeout`]：这时请求可能已经到了客户端。
-    pub async fn post_until(
-        &self,
-        path: &str,
-        body: &Value,
-        timeout: Duration,
-    ) -> Result<(), LolError> {
-        let response = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .header("Authorization", &self.authorization)
-            .header("Accept", "application/json")
-            .json(body)
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(send_error)?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(());
-        }
-        let message = response
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("message").and_then(Value::as_str).map(str::to_string))
-            .unwrap_or_default();
-        Err(LolError::Status(status.as_u16(), message))
     }
 
     /// 测试用：连本机的假客户端（http，不是 https）。

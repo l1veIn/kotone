@@ -61,13 +61,15 @@ use crate::assets::{self, Asset};
 use crate::bridge::{
     self, method, notification, BridgeError, CompanionAudible, DesktopOpenParams, Dirs,
     DownloadParams, DownloadResult, ElevatedRunParams, ElevatedRunResult, ElevatedTicket,
-    EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, GameChatSendParams, GameInputAllowed,
-    GameInputAllowedParams, HostInfo, InputKeyParams, InputToken, InputTypeParams, InputWaitParams,
-    KeyAction, MicrophoneState, MigrateParams, MigrateResult, ModelChatParams, ModelReply,
-    ModelStatus, SecretName, SecretSetParams, SecretValue, SettingsChanged, SettingsInvalidParams,
-    SettingsTestMeta, SettingsValues, SourceStatusParams, StatePatchParams, StatePutParams,
-    SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams,
-    WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    EmitParams, EmitResult, EntryMeta, ErrorKind, Foreground, ForegroundWindowResult,
+    GameChatSendParams, GameInputAllowed, GameInputAllowedParams, HostInfo, InputKeyParams,
+    InputToken, InputTypeParams, InputWaitParams, KeyAction, MicrophoneState, MigrateParams,
+    MigrateResult, ModelChatParams, ModelReply, ModelStatus, SecretName, SecretSetParams,
+    SecretValue, SendChatSequenceParams, SendChatSequenceResult, SetHotwordsParams,
+    SetHotwordsResult, SettingsChanged, SettingsInvalidParams, SettingsTestMeta, SettingsValues,
+    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
+    VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 
@@ -1550,6 +1552,31 @@ impl Bridge {
         self.call::<_, Value>(method::WINDOW_FOCUS, WindowFocusParams { window })
             .await
             .map(drop)
+    }
+
+    /// 读当前前台窗口（`kotone/window.foreground`）：句柄、进程名、标题、是不是 Kotone 自己、是不是桌面。
+    /// 只读，这一版只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    pub async fn window_foreground(&self) -> Result<ForegroundWindowResult, BridgeError> {
+        self.call(method::WINDOW_FOREGROUND, json!({})).await
+    }
+
+    /// 推送当前生效的 ASR 热词列表（`kotone/hearing.set_hotwords`）。
+    /// 这一版只给 Kotone 自己带的插件，随时可调（不要求在工具调用里）。
+    pub async fn hearing_set_hotwords(
+        &self,
+        words: Vec<String>,
+    ) -> Result<SetHotwordsResult, BridgeError> {
+        self.call(method::HEARING_SET_HOTWORDS, SetHotwordsParams { words })
+            .await
+    }
+
+    /// 纯净 OS 按键/粘贴发聊天原语（`kotone/input.send_chat`）：支持空开框键/空发送键直接打到当前光标。
+    /// 这一版只给 Kotone 自己带的插件，且只在副作用标了 `input` 的工具调用里放行。
+    pub async fn input_send_chat(
+        &self,
+        params: SendChatSequenceParams,
+    ) -> Result<SendChatSequenceResult, BridgeError> {
+        self.call(method::INPUT_SEND_CHAT, params).await
     }
 
     /// 用玩家给伙伴选的那条 API 连接问一次大模型（`kotone/model.chat`，不带工具、不进她的对话）。这一版只给 Kotone 自己带的
