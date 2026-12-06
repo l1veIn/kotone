@@ -8,7 +8,7 @@
 //!   并在 `on_start` 启动轻量后台任务监听前台窗口、随前台方案变化向地基 ASR 推送热词；
 //! - 频道与发送：`voice-input.channel.next` / `voice-input.channel.current` 维护各方案切到的频道并同步进 `[state]`，
 //!   `voice-input.send` 与 `voice-input.resend` 经地基纯净 OS 原语 `kotone/input.send_chat` 执行物理按键与粘贴；
-//! - 三页 MCP App：「识别记录」「文字处理」「游戏方案」，加「没发出去」卡片；
+//! - 四页 MCP App：「概览」「识别记录」「文字处理」「游戏方案」，加「没发出去」卡片；
 //! - 升级（ADR 072）：[`upgrade`] 与 [`profiles::import_old_profiles`]，外壳启动时调。
 
 use std::collections::HashMap;
@@ -50,12 +50,16 @@ pub const SKILLS: &[(&str, &str)] = &[(
 )];
 /// 给玩家看的字的翻译（`messages/<语言>.json`，（语言，文字））：清单里写的中文就是键（ADR 066“国际化”）。
 pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
-/// 「识别记录」页的地址（清单 `[[pages]]` 第一页）。
+/// 「概览」页的地址（清单 `[[pages]]` 第一页）。
+pub const HOME_PAGE: &str = "ui://voice-input/home";
+/// 「识别记录」页的地址。
 pub const RECORDS_PAGE: &str = "ui://voice-input/records";
 /// 「文字处理」页的地址。
 pub const PROCESSING_PAGE: &str = "ui://voice-input/processing";
 /// 「游戏方案」页的地址。
 pub const PROFILES_PAGE: &str = "ui://voice-input/profiles";
+/// 「概览」页（MCP App）的 HTML，文字还没嵌进去（[`app_html`]）。
+pub const HOME_APP: &str = include_str!("../app/home.html");
 /// 「识别记录」页（MCP App）的 HTML，文字还没嵌进去（[`app_html`]）。
 pub const RECORDS_APP: &str = include_str!("../app/records.html");
 /// 「文字处理」页的 HTML。
@@ -191,6 +195,7 @@ pub fn server() -> PluginServer {
             let stop_rx = stop_rx.clone();
             async move { foreground_watcher(bridge, rt, stop_rx).await }
         })
+        .app(HOME_PAGE, app_html(HOME_APP))
         .app(RECORDS_PAGE, app_html(RECORDS_APP))
         .app(PROCESSING_PAGE, app_html(PROCESSING_APP))
         .app(PROFILES_PAGE, app_html(PROFILES_APP))

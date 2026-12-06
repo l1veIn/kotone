@@ -825,6 +825,7 @@ fn every_player_facing_text_has_an_english_translation() {
     let en: Map<String, Value> = serde_json::from_str(include_str!("../messages/en.json")).unwrap();
     let mut wanted: Vec<String> = Vec::new();
     for app in [
+        vi::HOME_APP,
         vi::RECORDS_APP,
         vi::PROCESSING_APP,
         vi::PROFILES_APP,
@@ -893,6 +894,7 @@ fn every_player_facing_text_has_an_english_translation() {
 #[test]
 fn the_pages_carry_their_translations() {
     for app in [
+        vi::HOME_APP,
         vi::RECORDS_APP,
         vi::PROCESSING_APP,
         vi::PROFILES_APP,
@@ -917,7 +919,12 @@ fn the_pages_carry_their_translations() {
     let pages: Vec<&str> = manifest.pages.iter().map(|p| p.uri.as_str()).collect();
     assert_eq!(
         pages,
-        [vi::RECORDS_PAGE, vi::PROCESSING_PAGE, vi::PROFILES_PAGE]
+        [
+            vi::HOME_PAGE,
+            vi::RECORDS_PAGE,
+            vi::PROCESSING_PAGE,
+            vi::PROFILES_PAGE
+        ]
     );
     let cards: Vec<&str> = manifest.cards.iter().map(|c| c.uri.as_str()).collect();
     assert_eq!(cards, [vi::FAILED_CARD]);

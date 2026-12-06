@@ -14,10 +14,12 @@ import type { PluginManifest, PluginToolResult, PluginVisibility } from "$lib/pl
 // i18n-ignore-start：下面的中文是插件 crate 自己的字（清单里的中文就是键，英文在 messages/en.json；工具的错误照 Rust 原样回），
 // 不是宿主界面的字；一直到文件末尾
 export const VOICE_INPUT_ID = "voice-input";
+export const HOME_PAGE = "ui://voice-input/home";
 export const RECORDS_PAGE = "ui://voice-input/records";
 export const PROCESSING_PAGE = "ui://voice-input/processing";
 export const PROFILES_PAGE = "ui://voice-input/profiles";
 export const VOICE_INPUT_PAGES: Record<string, string> = {
+  [HOME_PAGE]: "home",
   [RECORDS_PAGE]: "records",
   [PROCESSING_PAGE]: "processing",
   [PROFILES_PAGE]: "profiles",
@@ -38,6 +40,7 @@ export const voiceInputManifest: PluginManifest = {
 export const voiceInputBridge = {
   i18n: { default: "zh-CN", messages: { en } },
   pages: [
+    { uri: HOME_PAGE, title: "概览" },
     { uri: RECORDS_PAGE, title: "识别记录" },
     { uri: PROCESSING_PAGE, title: "文字处理" },
     { uri: PROFILES_PAGE, title: "游戏方案" },
@@ -165,7 +168,7 @@ function defaultMockProfiles(): MockInputProfile[] {
   }));
 }
 
-type Seed = { keyReady?: boolean; prefs?: Record<string, unknown>; records?: MockRecord[] };
+type Seed = { keyReady?: boolean; prefs?: Record<string, unknown>; records?: MockRecord[]; activeProfile?: string };
 interface State {
   keyReady: boolean;
   prefs: Record<string, unknown>;
@@ -185,7 +188,7 @@ function current(): State {
       prefs: { ...DEFAULT_PREFS, ...structuredClone(seed.prefs ?? {}) },
       records: structuredClone(seed.records ?? SAMPLE_RECORDS),
       profiles: defaultMockProfiles(),
-      activeProfile: "*",
+      activeProfile: seed.activeProfile ?? "*",
       channel: {},
       next: 1,
     };
@@ -424,6 +427,23 @@ export function voiceInputCall(tool: string, args: Record<string, unknown>): Plu
       const p = s.profiles.find((x) => x.id === pid) ?? s.profiles[0];
       const ch = p?.channels.find((c) => c.id === s.channel[p.id]) ?? p?.channels.find((c) => c.default) ?? p?.channels[0];
       return ok({ profile: p?.id ?? "*", channel: ch?.id ?? "default", label: ch?.label ?? "默认" });
+    }
+    case "voice-input.resend": {
+      const wanted = typeof args.record === "string" && args.record ? args.record : null;
+      const found = wanted
+        ? s.records.find((r) => r.sessionId === wanted)
+        : s.records.find((r) => r.finalText.trim().length > 0);
+      if (!found) throw new Error("找不到这条识别记录（可能删了或者清空了）");
+      if (!found.finalText.trim()) throw new Error("这条识别记录没有字，没什么可发");
+      found.outcome = "sent";
+      found.error = null;
+      return ok({
+        record: found.sessionId,
+        text: found.finalText,
+        ok: true,
+        game: found.game ?? { id: s.activeProfile, name: s.activeProfile === "*" ? "通用" : s.activeProfile },
+        channel: found.channel ?? { id: "default", name: "默认" },
+      });
     }
     case "voice-input.send":
       return ok({

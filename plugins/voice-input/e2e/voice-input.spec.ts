@@ -8,12 +8,13 @@ import { screenshot } from "../../../apps/desktop/e2e/screenshot.cjs";
 
 test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] } });
 
+const HOME = "ui://voice-input/home";
 const RECORDS = "ui://voice-input/records";
 const PROCESSING = "ui://voice-input/processing";
 const PROFILES = "ui://voice-input/profiles";
 
 /** 一页的那一层 iframe（沙盒代理页里面，地址是 /<密钥>/app/voice-input/<页面>）。 */
-async function appFrame(page: Page, name: "records" | "processing" | "profiles"): Promise<Frame> {
+async function appFrame(page: Page, name: "home" | "records" | "processing" | "profiles"): Promise<Frame> {
   const pattern = new RegExp(`/app/voice-input/${name}$`);
   await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
   return page.frames().find((f) => pattern.test(f.url()))!;
@@ -31,10 +32,104 @@ async function openVoiceInput(page: Page, seed?: unknown) {
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
 
+test("the overview dashboard shows metrics, 3-step guide, channel switching, card navigation and recent records", async ({ page }, testInfo) => {
+  await openVoiceInput(page, {
+    activeProfile: "lol",
+    prefs: { polish: true },
+    records: [
+      {
+        sessionId: "rec-fail", ts: "2026-07-25T10:20:00Z", engineId: "mock-stream", profileId: "lol",
+        finalText: "大龙刷新了快集合", sourceText: "那个大龙刷新了快集合", audioMs: 1800,
+        firstPartialMs: 220, finalizeLatencyMs: 50, outcome: "error", error: "游戏不在前台",
+        audioFile: null, game: { id: "lol", name: "英雄联盟" }, channel: { id: "team", name: "队伍" },
+      },
+      {
+        sessionId: "rec-ok-1", ts: "2026-07-25T10:15:00Z", engineId: "mock-stream", profileId: "lol",
+        finalText: "对面打野在下路", audioMs: 2465, firstPartialMs: 312, finalizeLatencyMs: 60,
+        outcome: "sent", error: null, audioFile: null, game: { id: "lol", name: "英雄联盟" }, channel: { id: "team", name: "队伍" },
+      },
+      {
+        sessionId: "rec-ok-2", ts: "2026-07-25T10:10:00Z", engineId: "mock-stream", profileId: "lol",
+        finalText: "中路没闪", audioMs: 1100, firstPartialMs: 200, finalizeLatencyMs: 45,
+        outcome: "sent", error: null, audioFile: null, game: { id: "lol", name: "英雄联盟" }, channel: { id: "team", name: "队伍" },
+      },
+      {
+        sessionId: "rec-older", ts: "2026-07-25T10:01:00Z", engineId: "mock-stream", profileId: "lol",
+        finalText: "第四条不该在预览里显示", audioMs: 900, firstPartialMs: 180, finalizeLatencyMs: 40,
+        outcome: "sent", error: null, audioFile: null, game: { id: "lol", name: "英雄联盟" }, channel: { id: "team", name: "队伍" },
+      },
+    ],
+  });
+
+  // 四页，默认落到「概览」
+  await expect(page.getByTestId("bridge-plugin-tab")).toHaveText(["概览", "识别记录", "文字处理", "游戏方案"]);
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
+  const home = await appFrame(page, "home");
+
+  // 顶部 3 张核心状态卡
+  await expect(home.getByTestId("home-profile-name")).toHaveText("League of Legends");
+  await expect(home.getByTestId("home-channel-label")).toHaveText("队伍");
+  await expect(home.getByTestId("home-profile-count")).toHaveText("已配置 6 个方案");
+  await expect(home.getByTestId("home-pipeline-steps")).toContainText("屏蔽词");
+  await expect(home.getByTestId("home-pipeline-steps")).toContainText("没有 Key，跳过");
+  await expect(home.getByTestId("home-blocklist-count")).toHaveText("屏蔽词表 26 条");
+  await expect(home.getByTestId("home-records-total")).toHaveText("4 条");
+  await expect(home.getByTestId("home-records-sent")).toHaveText("已发送 3");
+  await expect(home.getByTestId("home-records-failed")).toHaveText("未发送 1");
+
+  // 3 步能力引导区
+  await expect(home.getByTestId("home-guide-step")).toHaveCount(3);
+  await expect(home.getByTestId("home-guide")).toContainText("按键说话");
+  await expect(home.getByTestId("home-guide")).toContainText("文字处理");
+  await expect(home.getByTestId("home-guide")).toContainText("安全输入");
+
+  // 最近记录预览仅展示最新 3 条，且失败记录可直接一键重发
+  await expect(home.getByTestId("home-recent-item")).toHaveCount(3);
+  await expect(home.getByTestId("home-recent-item").first()).toContainText("大龙刷新了快集合");
+  await expect(home.getByTestId("home-recent-item").first()).toContainText("游戏不在前台");
+  await expect(home.getByTestId("home-recent")).not.toContainText("第四条不该在预览里显示");
+  await screenshot(page, { path: testInfo.outputPath("voice-input-home.png"), animations: "disabled" });
+
+  // 快捷切换频道
+  await home.getByTestId("home-channel-next").click();
+  await expect(home.getByTestId("home-channel-label")).toHaveText("所有人");
+  await expect(home.getByTestId("home-toast")).toHaveText("已切换到「所有人」频道");
+
+  // 一键重发失败记录
+  await home.getByTestId("home-recent-resend").click();
+  await expect(home.getByTestId("home-toast")).toHaveText("发出去了");
+  await expect(home.getByTestId("home-records-sent")).toHaveText("已发送 4");
+  await expect(home.getByTestId("home-records-failed")).toHaveText("未发送 0");
+
+  // 点击快捷入口卡片直接切换同插件子页
+  await home.getByTestId("home-nav-processing").click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", PROCESSING);
+
+  await page.getByTestId("bridge-plugin-tab").filter({ hasText: "概览" }).click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
+  const home2 = await appFrame(page, "home");
+  await home2.getByTestId("home-nav-profiles").click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", PROFILES);
+
+  await page.getByTestId("bridge-plugin-tab").filter({ hasText: "概览" }).click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
+  const home3 = await appFrame(page, "home");
+  await home3.getByTestId("home-nav-records").click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", RECORDS);
+
+  await page.getByTestId("bridge-plugin-tab").filter({ hasText: "概览" }).click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
+  const home4 = await appFrame(page, "home");
+  await home4.getByTestId("home-view-all-records").click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", RECORDS);
+});
+
 test("the records page lists, deletes and clears recognition records; 改 opens the plugin's settings", async ({ page }, testInfo) => {
   await openVoiceInput(page);
-  // 三页，打开是「识别记录」
-  await expect(page.getByTestId("bridge-plugin-tab")).toHaveText(["识别记录", "文字处理", "游戏方案"]);
+  // 四页，打开默认在「概览」，切换到「识别记录」
+  await expect(page.getByTestId("bridge-plugin-tab")).toHaveText(["概览", "识别记录", "文字处理", "游戏方案"]);
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
+  await page.getByTestId("bridge-plugin-tab").filter({ hasText: "识别记录" }).click();
   await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", RECORDS);
   const app = await appFrame(page, "records");
   await expect(app.locator("#title")).toHaveText("识别记录");

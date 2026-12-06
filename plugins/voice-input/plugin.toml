@@ -177,7 +177,11 @@ effect = "external"
 visible_to = ["companion", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 2000, description = "要发送的话（多行时逐行发送）" }, channel = { type = "string", maxLength = 64, description = "频道 id（team / all 或自定义频道）；不给用该方案默认频道" }, send = { type = "boolean", description = "是否按发送键（默认 true；false 仅输入不发送且限一行）" }, window = { type = "integer", minimum = 1, description = "发送前切回的目标窗口句柄（HWND）" }, asPlayer = { type = "boolean", description = "是否由玩家语音输入发起（默认 false）" }, deadlineMs = { type = "integer", minimum = 1, maximum = 30000, description = "发送总截止毫秒数" } }, required = ["text"] }
 
-# 「识别记录」「文字处理」「游戏方案」三页：在「插件」里点开「语音输入」看到，上面一排切换
+# 「概览」「识别记录」「文字处理」「游戏方案」四页：在「插件」里点开「语音输入」看到，上面一排切换
+[[pages]]
+uri = "ui://voice-input/home"
+title = "概览"
+
 [[pages]]
 uri = "ui://voice-input/records"
 title = "识别记录"

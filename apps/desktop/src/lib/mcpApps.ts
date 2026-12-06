@@ -137,7 +137,7 @@ export function isKotoneOwnPlugin(plugin: PluginInfo | null | undefined): boolea
   return !!plugin && !(plugin as { remote?: unknown }).remote;
 }
 
-/** App 让宿主打开一个链接：外链交给系统浏览器；本插件的 `ui://kotone/<插件>/<页面>?参数` 在 Kotone 里打开；白名单里的 Kotone
+/** App 让宿主打开一个链接：外链交给系统浏览器；本插件的 `ui://kotone/<插件>/<页面>?参数` 或 `ui://<插件>/<页面>?参数` 在 Kotone 里打开；白名单里的 Kotone
  * 设置页在 Kotone 里切过去（[`APP_SETTINGS_LINKS`] 谁都行，[`OWN_APP_SETTINGS_LINKS`] 只有 `own`——Kotone 自己带的插件）。 */
 export function parseAppLink(url: string, plugin: string, own: boolean): { kind: "external"; url: string } | { kind: "page"; uri: string; params: Record<string, string> }
   | { kind: "settings"; tab: AppSettingsLink } | null {
@@ -146,7 +146,8 @@ export function parseAppLink(url: string, plugin: string, own: boolean): { kind:
     const allowed: readonly string[] = own ? [...APP_SETTINGS_LINKS, ...OWN_APP_SETTINGS_LINKS] : APP_SETTINGS_LINKS;
     return allowed.includes(settings) ? { kind: "settings", tab: settings as AppSettingsLink } : null;
   }
-  const page = new RegExp(`^(ui://kotone/${plugin}/[a-z0-9-]+)(?:\\?(.*))?$`).exec(url);
+  const escaped = plugin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const page = new RegExp(`^(ui://(?:kotone/)?${escaped}/[a-z0-9-]+)(?:\\?(.*))?$`).exec(url);
   if (page) return { kind: "page", uri: page[1], params: Object.fromEntries(new URLSearchParams(page[2] ?? "")) };
   try {
     const parsed = new URL(url);

@@ -1735,12 +1735,13 @@ mod tests {
             json!([{"uri": "ui://game-library/main", "title": "游戏库"}])
         );
         assert_eq!(library["library"], true);
-        // 语音输入的三页（识别记录、文字处理、游戏方案）；不是游戏库
+        // 语音输入的四页（概览、识别记录、文字处理、游戏方案）；不是游戏库
         let voice = describe(find("voice-input").unwrap());
         assert_eq!(voice["i18n"]["messages"]["en"]["语音输入"], "Voice input");
         assert_eq!(
             voice["pages"],
             json!([
+                {"uri": "ui://voice-input/home", "title": "概览"},
                 {"uri": "ui://voice-input/records", "title": "识别记录"},
                 {"uri": "ui://voice-input/processing", "title": "文字处理"},
                 {"uri": "ui://voice-input/profiles", "title": "游戏方案"}
