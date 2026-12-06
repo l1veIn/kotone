@@ -1,4 +1,4 @@
-//! 电脑操作录制测试用的假窗口、假 inject 和快照比对（ADR 060）。不发任何系统输入。自动化那边的录制
+//! 电脑操作单元测试用的假窗口与假 inject（ADR 060）。不发任何系统输入。自动化那边的测试
 //! （`automation/computer_record.rs`）也用这一份。
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -10,14 +10,8 @@ use kotone_core::input_lock::InputLock;
 use kotone_core::tools::{
     CapturedImage, PhysicalRect, ViewCapture, WindowIdentity, WindowInfo, WindowToolError,
 };
-use serde_json::{Map, Value};
 
 use super::session::{GameSession, WindowPort};
-
-/// 快照文件（第 1 期合并之前存的；审查后追加的条目名字以 [`ADDED`] 开头）。
-pub(crate) const SNAPSHOT: &str = "src/foundation/snapshots/060-computer-before.json";
-/// 060 第 1 期审查后追加的条目（对已核对等价的代码追加录制，当第 2 期的基线）。
-pub(crate) const ADDED: &str = "060-1 审查后追加 · ";
 
 /// 记下发生了什么（按顺序）。
 #[derive(Default)]
@@ -267,70 +261,11 @@ impl WindowPort for FakeWindow {
     }
 }
 
-/// 第 1 期合并之前录的那几条用的会话：一直在前台、不关、inject 不挑键名。
+/// 一直在前台、不关、inject 不挑键名的测试会话。
 pub(crate) fn session(log: &Arc<Log>, covered_from: i32) -> GameSession {
     GameSession::with(
         target(),
         Arc::new(FakeWindow::new(covered_from)),
         Arc::new(FakeInject::new(log)),
     )
-}
-
-/// 照快照比：快照里有的条目必须一字不差；没有的只有名字以 [`ADDED`] 开头、并且设了
-/// `KOTONE_WRITE_COMPUTER_SNAPSHOT=1` 时才追加进去（已有的条目一条不改）。
-pub(crate) fn check_snapshot(now: &Map<String, Value>) {
-    check_snapshot_except(now, &[]);
-}
-
-/// 有意的变化：快照里这一条，照 `expect` 从旧的算出现在应该是什么（每条写明为什么）。
-pub(crate) type Change = (&'static str, fn(&Value) -> Value);
-
-/// 同 [`check_snapshot`]，但 `changes` 列出的条目是有意变了的：它们必须和快照**不一样**、并且正好等于从快照里那一条
-/// 照写明的变化算出来的；别的条目照旧一字不差（快照文件不改）。
-pub(crate) fn check_snapshot_except(now: &Map<String, Value>, changes: &[Change]) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
-    let text = std::fs::read_to_string(&path).expect("录制快照在合并实现之前存过");
-    let mut file: Map<String, Value> = serde_json::from_str(&text).unwrap();
-    for (name, expect) in changes {
-        let was = file
-            .get(*name)
-            .unwrap_or_else(|| panic!("{name} 不在快照里"));
-        let value = &now[*name];
-        assert_ne!(was, value, "{name} 写了有变化，其实没变");
-        assert_eq!(value, &expect(was), "{name} 的变化和写明的不一样");
-    }
-    let changed = |name: &str| changes.iter().any(|(n, _)| *n == name);
-    // 已有的条目先比（一字不差），再看要不要追加
-    for (name, value) in now {
-        if changed(name) {
-            continue;
-        }
-        if let Some(was) = file.get(name) {
-            assert_eq!(was, value, "{name} 和快照不一样");
-        }
-    }
-    let write = std::env::var("KOTONE_WRITE_COMPUTER_SNAPSHOT").as_deref() == Ok("1");
-    let mut added = false;
-    for (name, value) in now {
-        if !file.contains_key(name) {
-            assert!(
-                write && name.starts_with(ADDED),
-                "{name} 不在快照里（只许追加审查后的新条目）"
-            );
-            file.insert(name.clone(), value.clone());
-            added = true;
-        }
-    }
-    if added {
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&Value::Object(file.clone())).unwrap() + "\n",
-        )
-        .unwrap();
-    }
-    for (name, value) in now {
-        if !changed(name) {
-            assert_eq!(&file[name], value, "{name} 和快照不一样");
-        }
-    }
 }

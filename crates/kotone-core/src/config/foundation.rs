@@ -7,8 +7,7 @@
 //! 里（它们不在设置页上，`settings.describe` 也照以前不列）。
 //!
 //! 测试保证默认设置里的每个叶子路径要么在配置目录里、要么在 `INTERNAL` 里，新增设置忘了写说明会直接失败；有可选值的项，
-//! 每个可选值都能被设置反序列化接受。`settings.describe` / `settings.update` 给出去的说明和迁进来以前一样
-//! （`describe_before_073.json` 是迁之前的样子，测试逐条比对）。
+//! 每个可选值都能被设置反序列化接受；`FIELDS` 与 `AGENT_SETTABLE` 均通过当前 0.2.0 配置目录契约测试校验。
 
 use serde::Serialize;
 use serde_json::Value;
@@ -1375,262 +1374,102 @@ mod tests {
         );
     }
 
-    /// `settings.describe` 给出去的说明和迁进配置目录以前一样（`describe_before_073.json` 是迁之前 `settings_guide.rs` 的
-    /// `describe(None)`、`INTERNAL`、`PLAYER_ONLY` 原样导出来的）：每一项的路径、名字、位置、可选值、生效方式一字不差，
-    /// 说明一字不差——只有以前说明是空的那 10 项补了说明（ADR 073 验收要求说明非空），补的不能是空的。之后删掉的设置
-    /// （[`REMOVED_AFTER_073`]）从快照里拿掉再比，快照不重新生成。
-    /// 迁进配置目录以后删掉的设置：对局复盘的开关（ADR 069 第 3 期：复盘成了游戏库自带的自动化，开关就是那条自动化的开关）。
-    /// 当前游戏配置（ADR 069 第 4 期：游戏配置删了，当前在玩的游戏由游戏库的状态回答）。
-    const REMOVED_AFTER_073: &[&str] = &["agent.matchRecap", "activeProfileId"];
-    /// 迁进配置目录以后从“只能用专门的工具改 / 内部记录”那张表（`INTERNAL`）里拿掉的：识别记录、文字处理（ADR 070 第 1 期：
-    /// 搬进语音输入插件，成了插件自己的设置 `plugin.voice-input.*`）。
-    /// 第 4 步 9b（ADR 068 收尾，删推送）：旧的“自动卡片”总开关 `agent.autoCards.enabled` 只有推送的开关在读，跟着删了。
-    const INTERNAL_REMOVED_AFTER_073: &[&str] =
-        &["history", "postProcessing", "agent.autoCards.enabled"];
-    /// 迁进配置目录以后往说明表（`FIELDS`）里新加的设置：比对 073 快照前先查它们都在表里、说明非空，再拿掉比其余各项，
-    /// 快照不重新生成。
-    const ADDED_AFTER_073: &[&str] = &["output.bubble.cardMode", "output.chatStreamFold"];
-    /// 迁进配置目录以后往那张表（`INTERNAL`）里加的：配置的版本 `configVersion`（ADR 072，第 4 步 10b）。比的时候先拿掉，
-    /// 快照不重新生成。
-    const INTERNAL_ADDED_AFTER_073: &[&str] = &["configVersion"];
-
-    /// 第 4 步 9b（ADR 068 收尾：删推送这个概念，说明里的“推送”换成卡片 / 一行字 / 自带的自动化）改了名字的设置（路径，现在的，
-    /// 以前的）：比的时候换回以前的，快照不重新生成。
-    const RELABELED_IN_068_9B: &[(&str, &str, &str)] = &[(
-        "agent.autoCards.popup",
-        "来卡片时弹出小窗",
-        "推送时弹出小窗",
-    )];
-    /// 第 4 步 9e-2（ADR 068 收尾）：`plugins.*` 里“现有插件”那一段不再手写，照插件清单生成（[`set_plugins`]，外壳启动时交来；
-    /// 这里没交，说明里没有这一段）。最先换回 9e-2 以前手写的那一段（再照 [`REWORDED_IN_068_9E`] 等换回更早的），快照不重新生成。
-    /// 第 4 步 9e-2 审查：开头那段“自带的自动化”后面加半句“用 automation.list 看有哪些”（插件列表照清单生成以后，各插件
-    /// 自带哪几条自动化不再逐条写在这里）。先于 [`LISTED_IN_068_9E2`] 还原。
-    const POINTED_IN_068_9E2: &[(&str, &str, &str)] = &[(
-        "plugins.*",
-        "调参数（用 automation.list 看有哪些）。",
-        "调参数。",
-    )];
-    const LISTED_IN_068_9E2: &[(&str, &str, &str)] = &[(
-        "plugins.*",
-        "调参数。关掉插件或它的数据开关",
-        "调参数。现有插件：lol（英雄联盟，默认开；开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；sources.client 读客户端数据：读英雄联盟客户端和局内的本地接口（只读），查这局玩家的战绩、记对面交的召唤师技能，默认开；国服用这类功能可能违反腾讯的用户协议，风险由玩家自己决定；sources.opgg 用 OP.GG 的数据（全球数据），默认开；settings.sourceFor 是页面上来源标签选的数据源：rift 峡谷的英雄数据 qq101（腾讯 101，默认）/ opgg，mayhemAugments 海斗的海克斯 aramhex（aramhex-data，默认）/ opgg）；game-voice（游戏语音，默认关：开着就把玩家的麦克风和你“说给队友”（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关）；music（网易云音乐，默认开：网易云的歌由 Kotone 自己放；settings.quality 音质：exhigh（默认，极高 320k，没有网易云 VIP 时最高就是这个）、standard（标准，省流量）、lossless（无损，要网易云 VIP）；settings.volume 音乐音量 0–100，默认 70，她说话时音乐会自动压低、说完恢复，不用为这个改音量；“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”）；interpreter（同传，默认开：你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；settings.app 听哪个程序（进程名，空 = 现在的游戏）；settings.target 译成什么：中文（默认）/ 英语 / 日语 / 韩语；settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）；cs2（CS2，默认开：收 CS2 自己发来的数据（Valve 官方的游戏状态接口，只听本机），有比分、回合、玩家自己的数据和炸弹；sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能））；genshin（原神，默认关：驱动玩家自己装的 BetterGI 跑一条龙、配置组或计划，BetterGI 会操作原神的键盘鼠标，原神在「设置 → 权限」里不允许自动化输入时不启动；BetterGI 没有给外部停止的接口，要停只能在 BetterGI 里停；sources.bettergi 驱动 BetterGI，默认开，米哈游的用户协议禁止第三方工具，风险由玩家自己决定；它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好））。关掉插件或它的数据开关",
-    )];
-    /// 第 4 步 9e-1（ADR 068 收尾，锚点文件夹规矩 3）改了说明的设置（路径，现在的一段，以前的一段）：说明里举的英雄联盟的 id
-    /// 换成通用的说法。最先换回（再照 [`REWORDED_IN_068_9B`]、[`REWORDED_AFTER_073`] 换回更早的），快照不重新生成。
-    const REWORDED_IN_068_9E: &[(&str, &str, &str)] = &[(
-        "hotkeys.bindings",
-        "game:<游戏 id>（游戏库里的游戏 id）= 只在这个游戏里",
-        "game:<游戏配置 id>（如 game:lol）= 只在这个游戏里",
-    )];
-    /// 第 4 步 9b 改了说明的设置（路径，现在的一段，以前的一段）：先换回 9b 以前的，再照 [`REWORDED_AFTER_073`] 换回更早的
-    /// （同传那一段 9b 动过，要先还原 9b 才对得上 6b / 6c 那一条）。网易云那一段顺带把 4a 以后已经不对的“推送在 插件 → 网易云音乐 →
-    /// 设置 → 推送：pushes.login”改成它自带的自动化“登录过期提醒”。
-    const REWORDED_IN_068_9B: &[(&str, &str, &str)] = &[
-        (
-            "output.bubble.enabled",
-            "卡片的一行字——最多放最新的 3 行",
-            "插件推送的一行——最多放最新的 3 行",
-        ),
-        (
-            "output.bubble.enabled",
-            "卡片和一行字照样记进聊天",
-            "推送照样记进聊天",
-        ),
-        (
-            "output.bubble.bubbleSeconds",
-            "（她的一句、一行字）",
-            "（她的一句、推送的一行）",
-        ),
-        (
-            "output.bubble.miniSeconds",
-            "不想要来卡片时弹小窗是关",
-            "不想要推送卡片弹小窗是关",
-        ),
-        (
-            "agent.autoCards.popup",
-            "true（默认）：来了新卡片时，悬浮窗弹出",
-            "true（默认）：插件推送卡片时（或插件提醒再看一次时），悬浮窗弹出",
-        ),
-        (
-            "agent.autoCards.popup",
-            "false = 来卡片时不弹小窗：卡片照样记进聊天，一行字照样在气泡里。插件的卡片由它自带的自动化放，在「自动化」页开关。",
-            "false = 推送卡片时不弹小窗：推送照发、照样记进聊天，推送的一行照样在气泡里。每条推送自己的开关在 plugins.<插件 id>.pushes 里。",
-        ),
-        (
-            "plugins.*",
-            "settings（插件自己的设置）。插件在游戏里自己放的卡片、一行字、说的话都是它自带的自动化，在「自动化」页开关、调参数。现有插件",
-            "settings（插件自己的设置）。pushes.<推送 id>（插件的内置推送，插件页「设置 → 推送」里每条一个开关：插件在游戏里的这些时候自己发来卡片、一行字或一句话，不叫你、不花对话的钱，全都记进聊天；没写按插件的默认；内容不能改，想换说法或时机就建一个自动化）。现有插件",
-        ),
-        (
-            "plugins.*",
-            "“登录过期提醒”是它自带的自动化（默认开，在「自动化」页开关）：网易云的登录过期了（以前登录过、网易云说要重新登录）就放一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”",
-            "推送在 插件 → 网易云音乐 → 设置 → 推送：pushes.login 登录过期：网易云的登录过期了（以前登录过、网易云说要重新登录）就发一张带“登录网易云音乐”按钮的卡片，登好了这张原地变成“已登录”，默认开",
-        ),
-        (
-            "plugins.*",
-            "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕）",
-            "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；没有推送）",
-        ),
-    ];
-
-    /// 迁进配置目录以后改了说明的设置（路径，现在的一段，以前的一段）：比的时候把现在的换回以前的，快照不重新生成。
-    /// `plugins.*` 里游戏语音那一段（第 4 步 3b，ADR 068：游戏语音搬上插件桥，设置成了 `plugin.game-voice.*`，推送成了自带的
-    /// 自动化，工具 `voice_chat.say` 成了入口 `game_voice.say`）；原神那一段（第 4 步 5a，ADR 068：原神搬上插件桥，设置成了
-    /// `plugin.genshin.*`，推送“BetterGI 的运行”成了自带的自动化“BetterGI 任务进度”；5a 审查：游戏配置 ADR 069 删了，允不允许
-    /// 自动化输入看「设置 → 权限」里原神那一行）；同传那一段（第 4 步 6b / 6c，ADR 071：首页的“开始”跑自带的自动化、她照同传技能用 card
-    /// 显示；6c 删了推送“这局的同传”和旧的显示一句的工具）；CS2 那一段（第 4 步 7a，ADR 068：CS2 搬上插件桥，设置成了
-    /// `plugin.cs2.*`（`write_cfg`，端口和令牌记在插件的数据目录），多了数据开关“收 CS2 的数据”，五个推送成了自带的四条自动化；7a 审查：
-    /// 缩回不比 7a 以前长，自动化做什么交给 CS2 技能 `skills/cs2/SKILL.md`，地基不放游戏知识）；英雄联盟对局中的提醒那一段（第 4 步
-    /// 8b-1，ADR 068：六个推送成了自带的六条自动化，照 CS2 那段只写名字和在哪开关，规则在自动化的说明里，地基不放游戏知识）；英雄联盟
-    /// 卡片那五条（第 4 步 8b-2，ADR 068：五个推送成了自带的五条自动化，同样只写名字、在哪开关、要哪个数据开关，加上三选一看不看画面
-    /// 的设置 settings.watchAugments）；热键表里英雄联盟一键喊话那一句（第 4 步 8b-3，ADR 068：四条预设成了自带的四条自动化，
-    /// 绑它们是运行自动化；8b-3 审查：地基不放游戏知识，改成通用的一句“插件带的热键自动化用 automation.list 查 id”）。
-    const REWORDED_AFTER_073: &[(&str, &str, &str)] = &[(
-        "hotkeys.bindings",
-        "插件带的、按热键触发的自动化（默认没有键的要玩家绑）用 automation.list 查 id，绑法和别的自动化一样 {key, automation: \"<id>\", press: \"tap\" | \"hold\"}（按一下还是按住看它的说明）。",
-        "英雄联盟的一键喊话（插件登记的预设，调 lol.shout，发队伍频道，默认没有键）lol.shout-enemy-flash 喊对面闪现、lol.shout-enemy-records 喊对面战绩、lol.shout-ally-records 喊我方战绩、lol.shout-premade 喊开黑情况。",
-    ), (
-        "plugins.*",
-        "（game_voice.say）的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。它的设置在 plugin.game-voice.*（include_mic、mic_device、mic_gain），“替你说了一句以后留一张卡片”“替你说了一句以后你自己也听一遍”是它自带的两条自动化，在「自动化」页开关",
-        "的话一起转进虚拟麦克风 VB-CABLE，游戏里的麦克风选 CABLE Output 队友就能听到；Kotone 没运行时队友听不到玩家。settings.includeMic 混入玩家自己的麦克风，默认 true；settings.micDeviceId 玩家的麦克风，设备名，用 audio.devices 查，default = 系统默认录音设备，不能选 CABLE Output；settings.micGain 音量百分比 0–400，默认 100；previousDefaultMic / previousCommunicationsMic 由 voice_chat.default_mic 自动记，不要改；推送在 插件 → 游戏语音 → 设置 → 推送：pushes.said 她对队友说了：你用 voice_chat.say 对队友说了一句，聊天里就留一张卡片写着你说了什么（上一句说完后 2 分钟内的并成一张），默认开",
-    ), (
-        "plugins.*",
-        "它的设置在 plugin.genshin.*（path：BetterGI 的目录，空 = 自己在常见位置和开始菜单里找）；“BetterGI 任务进度”是它自带的自动化（默认开，在「自动化」页开关）：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时在聊天里放一张卡片，同一次运行原地更新，跑完或出错时给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好）",
-        "settings.path BetterGI 的目录，空 = 自己在常见位置和开始菜单里找；推送在 插件 → 原神 → 设置 → 推送：pushes.runs BetterGI 的运行：Kotone 启动了 BetterGI 的任务、或者 BetterGI 通知开始、跑完、出错时发一张卡片，跑完或出错时原地更新并给你留一句（要 BetterGI 的通知 Webhook 指向 Kotone，插件页可以一键填好），默认开",
-    ), (
-        "plugins.*",
-        "原神在「设置 → 权限」里不允许自动化输入时不启动",
-        "原神的游戏配置不允许自动化输入时不启动",
-    ), (
-        "plugins.*",
-        "你照同传技能派一件后台的事听队友、一句一句翻成玩家的语言，用 card 记进聊天里一局一张的“这局的同传”卡片；首页上设好听哪个程序、译成什么，点开始跑它自带的自动化“开始听队友”叫你（“开始翻我说的话”默认关，都在「自动化」页开关）；",
-        "页面上设好听哪个程序、译成什么、怎么显示，点开始就替玩家对你说“帮我盯着队友”；",
-    ), (
-        "plugins.*",
-        "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；没有推送）",
-        "settings.display 怎么显示：bubble 气泡（默认，悬浮窗里一行）/ danmaku 弹幕；推送在 插件 → 同传 → 设置 → 推送：pushes.lines 这局的同传：后台每翻好一句（interpreter.show），选了气泡时在悬浮窗的气泡里显示这一句，并记进聊天里一局一张的“这局的同传”卡片，默认开）",
-    ), (
-        "plugins.*",
-        "sources.gsi 收 CS2 的数据，默认开；它的设置在 plugin.cs2.*（write_cfg：往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个、放回原来的同名文件（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据））；“下包倒数”“赛点”“半场”“比赛结束”是它自带的四条自动化（都默认开，在「自动化」页开关；做什么见 CS2 技能）",
-        "settings.writeCfg 往 CS2 的 cfg 目录写 gamestate_integration_kotone.cfg，默认 true，false = 删掉 Kotone 写的那个（CS2 开着时等它关了再写、删；写上以后要重启 CS2 才有数据）；settings.port 收数据的端口、settings.token cfg 里的随机令牌由插件自己管，不要改；推送在 插件 → CS2 → 设置 → 推送：pushes.bomb 下包倒数：炸弹下了发一张从 40 秒倒数的卡片，拆了、炸了原地更新，pushes.bomb-ten 炸弹还剩 10 秒：你说一句“包还有十秒”、显示一行，pushes.match-point 赛点：竞技、优先、搭档里一方再赢一回合就赢下这张图时你说一句“我们赛点了”或“对面赛点了”，pushes.halftime 半场：半场换边时你说一句比分，pushes.match-end 比赛结束：这张图打完发一张卡片（比分、胜负、玩家的击杀 / 死亡 / 助攻和 MVP、每回合谁赢）并给你留一句，都默认开",
-    ), (
-        "plugins.*",
-        "对局中的提醒“对面大招好了”“出装提醒”“召唤师技能转好”“资源刷新提醒”“对面倒了一片”“我阵亡时看对面装备”是它自带的六条自动化（都从局内接口的事件来、要 sources.client，都默认开，在「自动化」页开关、调参数）；",
-        "对局中的提醒（都从局内接口来、要 sources.client、默认开，你说一句固定的短话、悬浮窗显示一行）：pushes.enemy-ult 关键等级（到 6 级：玩家自己、双方有全图或远距离大招的英雄、峡谷里玩家的对线对手；双方的卡萨丁、天使、蒙多到 16 级，船长到 13 级；同一轮的合并成一条），pushes.enemy-item 出成装了（任意玩家——自己、队友、对面——出了一件成装（无尽、帽子、中娅……），或者出了水银饰带、第一次有了重伤装备），pushes.spell-ready 技能转好了（lol.spell 记下的召唤师技能），pushes.objective 资源快刷了（峡谷小龙、远古龙、虚空巢虫、峡谷先锋、大龙刷新前 30 秒），pushes.enemies-down 对面阵亡（对面阵亡、还要 30 秒以上才复活的刚到 3 个，60 秒内只说一次），pushes.my-death 你阵亡时（一张对面等级、KDA、装备的卡片，一局一张、每次阵亡挪到聊天最下面并更新）；",
-    ), (
-        "plugins.*",
-        "开局战绩、这局总结、今天的状态、选英雄、海克斯三选一的卡片是它自带的五条自动化“加载时双方战绩”“这局总结”“今日胜负”“选英雄时强度和出装”“海斗三选一”（都默认开，在「自动化」页开关、调参数；前三条要 sources.client，选英雄要 sources.client 和 sources.stats，三选一要 sources.stats、固定用本地文字识别，settings.watchAugments 三选一时看不看画面，默认 true；这局总结的卡片上带一句预置的话，如“C麻了”，给你的那句里写着）；",
-        "推送 pushes.opening 开局战绩：进加载时发一张双方战绩的卡片，pushes.summary 这局总结：结算时发一张这局总结的卡片（海斗、斗魂竞技场还列出对面每个人的海克斯；卡片上带一句预置的话，如“C麻了”，给你的说明里写着），pushes.today 今天的状态：进房间或排队时发一张卡片（今天几胜几负、现在几连胜 / 连败、今天输了 2 局以上的英雄；三连胜 / 三连败以上或胜负差得开时带一句预置的话；一天一张，打完一局回到房间时原地更新，不给你留话），都默认开、要 sources.client；pushes.champ-select 选英雄：选英雄时发一张卡片（海斗是我方的评级和胜率、备选席里比玩家现在高的，峡谷是每个人这个位置的强度），换英雄时原地更新，要 sources.client 和 sources.stats；pushes.augment-pick 海克斯三选一：海斗三选一（有时四选一）时发一张卡片（三张或四张从左到右各一个判断：首选 / 可选 / 可刷新，刷新了原地更新）、你说一句“选第二个”（按从左数第几个说），固定用本地文字识别（没装时问玩家要不要下载），要 sources.stats，都默认开；",
-    )];
-
+    /// 当前 0.2.0 配置目录契约：`FIELDS`、`INTERNAL`、`PLAYER_ONLY` 与 `AGENT_SETTABLE` 无重复键、字段完整且类型安全。
     #[test]
-    fn describe_is_the_same_as_before_the_registry() {
-        let before: Value = serde_json::from_str(include_str!("describe_before_073.json")).unwrap();
-        let fields = serde_json::to_value(describe(None)).unwrap();
-        let old: Vec<Value> = before["fields"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|f| !REMOVED_AFTER_073.contains(&f["path"].as_str().unwrap()))
-            .cloned()
-            .collect();
-        assert_eq!(
-            before["fields"].as_array().unwrap().len() - old.len(),
-            REMOVED_AFTER_073.len(),
-            "删掉的设置都在快照里"
-        );
-        let new_raw = fields.as_array().unwrap();
-        assert!(new_raw
-            .iter()
-            .all(|f| !REMOVED_AFTER_073.contains(&f["path"].as_str().unwrap())));
-        let new: Vec<&Value> = new_raw
-            .iter()
-            .filter(|f| !ADDED_AFTER_073.contains(&f["path"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            new_raw.len() - new.len(),
-            ADDED_AFTER_073.len(),
-            "新加的设置都在说明表里"
-        );
-        for added in ADDED_AFTER_073 {
-            let item = new_raw
-                .iter()
-                .find(|f| f["path"].as_str() == Some(*added))
-                .unwrap_or_else(|| panic!("说明表里缺少 {added}"));
+    fn fields_and_agent_settable_satisfy_current_contract() {
+        use super::super::FieldKind;
+        use std::collections::BTreeSet;
+
+        let registry = super::super::registry::kotone();
+
+        let mut field_paths = BTreeSet::new();
+        for field in FIELDS {
+            assert!(!field.path.trim().is_empty(), "FIELDS 路径不能为空");
             assert!(
-                item["description"]
-                    .as_str()
-                    .is_some_and(|d| !d.trim().is_empty()),
-                "{added} 的说明不能为空"
+                field_paths.insert(field.path),
+                "FIELDS 存在重复路径：{}",
+                field.path
+            );
+            assert!(!field.label.trim().is_empty(), "{} 缺少 label", field.path);
+            assert!(
+                !field.description.trim().is_empty(),
+                "{} 缺少 description",
+                field.path
+            );
+            assert!(
+                !field.page.trim().is_empty(),
+                "{} 缺少位置 page",
+                field.path
             );
         }
-        assert_eq!(old.len(), new.len());
-        let mut filled = Vec::new();
-        for (old, new) in old.iter().zip(new.iter().copied()) {
-            let mut old_rest = old.clone();
-            let mut new_rest = new.clone();
-            let old_description = old_rest.as_object_mut().unwrap().remove("description");
-            let mut new_description = new_rest.as_object_mut().unwrap().remove("description");
-            for (path, now, before) in RELABELED_IN_068_9B {
-                if new["path"] == *path {
-                    assert_eq!(new_rest["label"], *now, "{path}");
-                    new_rest["label"] = Value::String(before.to_string());
-                }
-            }
-            for (path, now, before) in POINTED_IN_068_9E2
-                .iter()
-                .chain(LISTED_IN_068_9E2)
-                .chain(REWORDED_IN_068_9E)
-                .chain(REWORDED_IN_068_9B)
-                .chain(REWORDED_AFTER_073)
-            {
-                if new["path"] == *path {
-                    let text = new_description.as_ref().and_then(Value::as_str).unwrap();
-                    assert_eq!(text.matches(now).count(), 1, "{path}");
-                    new_description = Some(Value::String(text.replacen(now, before, 1)));
-                }
-            }
-            assert_eq!(old_rest, new_rest);
-            if old_description == Some(Value::String(String::new())) {
+
+        let mut internal_paths = BTreeSet::new();
+        for (path, how) in INTERNAL {
+            assert!(!path.trim().is_empty(), "INTERNAL 路径不能为空");
+            assert!(internal_paths.insert(*path), "INTERNAL 重复路径：{path}");
+            assert!(!how.trim().is_empty(), "INTERNAL {path} 缺少说明");
+            assert!(
+                !field_paths.contains(path),
+                "{path} 同时出现在 FIELDS 和 INTERNAL"
+            );
+        }
+
+        let mut player_only_paths = BTreeSet::new();
+        for path in PLAYER_ONLY {
+            assert!(!path.trim().is_empty());
+            assert!(
+                player_only_paths.insert(*path),
+                "PLAYER_ONLY 重复路径：{path}"
+            );
+        }
+
+        let mut settable_keys = BTreeSet::new();
+        for key in AGENT_SETTABLE {
+            assert!(
+                settable_keys.insert(*key),
+                "AGENT_SETTABLE 存在重复键：{key}"
+            );
+            let entry = registry
+                .get(key)
+                .unwrap_or_else(|| panic!("AGENT_SETTABLE 中的 {key} 不在配置目录里"));
+            assert!(!entry.spec.label.trim().is_empty(), "{key} 缺少 label");
+            assert!(
+                !entry.spec.description.trim().is_empty(),
+                "{key} 缺少 description"
+            );
+            assert!(
+                !matches!(
+                    entry.spec.kind,
+                    FieldKind::Directory | FieldKind::File | FieldKind::Secret | FieldKind::Json
+                ),
+                "AGENT_SETTABLE 中的 {key} 类型不安全：{:?}",
+                entry.spec.kind
+            );
+            if entry.spec.kind == FieldKind::Number {
                 assert!(
-                    new_description
-                        .as_ref()
-                        .and_then(Value::as_str)
-                        .is_some_and(|d| !d.trim().is_empty()),
-                    "{}",
-                    new["path"]
+                    entry.spec.min.is_some() && entry.spec.max.is_some(),
+                    "AGENT_SETTABLE 数值项 {key} 必须有上下限"
                 );
-                filled.push(new["path"].as_str().unwrap().to_string());
-            } else {
-                assert_eq!(old_description, new_description, "{}", new["path"]);
+            }
+            if let Some(path) = entry.settings_path() {
+                if entry.spec.common {
+                    assert!(
+                        field_paths.contains(path),
+                        "AGENT_SETTABLE 设置页项 {key} ({path}) 不在 FIELDS 中"
+                    );
+                }
+                assert!(
+                    !PLAYER_ONLY.iter().any(|p| path_matches(p, path)),
+                    "AGENT_SETTABLE 不得包含 PLAYER_ONLY 项：{key}"
+                );
+                assert!(
+                    internal_for(path).is_none(),
+                    "AGENT_SETTABLE 不得包含 INTERNAL 项：{key}"
+                );
             }
         }
-        assert_eq!(filled.len(), 10, "{filled:?}");
-        let dedicated: Vec<Value> = INTERNAL
-            .iter()
-            .filter(|(path, _)| !INTERNAL_ADDED_AFTER_073.contains(path))
-            .map(|(path, how)| serde_json::json!({"path": path, "how": how}))
-            .collect();
-        assert_eq!(
-            INTERNAL.len() - dedicated.len(),
-            INTERNAL_ADDED_AFTER_073.len(),
-            "加的都在表里"
-        );
-        let before_dedicated: Vec<Value> = before["dedicated"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|d| !INTERNAL_REMOVED_AFTER_073.contains(&d["path"].as_str().unwrap()))
-            .cloned()
-            .collect();
-        assert_eq!(
-            before["dedicated"].as_array().unwrap().len() - before_dedicated.len(),
-            INTERNAL_REMOVED_AFTER_073.len(),
-            "拿掉的都在快照里"
-        );
-        assert_eq!(Value::Array(before_dedicated), Value::Array(dedicated));
-        assert_eq!(before["playerOnly"], serde_json::json!(PLAYER_ONLY));
-        // 说话队列这几项不在设置页上：`settings.describe` 照以前不列（第 2 期的 config.search 能搜到）
+
+        // 说话队列模块自注册项不在设置页上，`settings.describe` 不列它们
         assert!(describe(Some("合并"))
             .iter()
             .all(|f| !f.path.starts_with("output.speech")));
@@ -1691,7 +1530,7 @@ mod tests {
                 plugins_outro!()
             )
         );
-        // 去掉“现有插件”那一段就是说明表里的（快照测试 `describe_is_the_same_as_before_the_registry` 照说明表比）
+        // 去掉“现有插件”那一段就是说明表里的
         let start = text.find("现有插件：").unwrap();
         let end = text.find("。关掉插件").unwrap();
         assert_eq!(

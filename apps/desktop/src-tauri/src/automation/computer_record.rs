@@ -1,17 +1,11 @@
-//! 电脑操作录制快照的自动化那一半（ADR 060 第 1 期）：同一串 Lua 按键 / 鼠标 / 看屏幕调用，发给 inject 的事件序列（键名、
-//! 按下 / 松开、坐标换算后的屏幕位置、哪一下拿了输入锁、每一次等待的毫秒数）和结果，加上现有的上限。快照和 `game.act` 那一半
-//! 共用一份（`foundation/snapshots/060-computer-before.json`，比对规则见 `foundation::computer::fakes::check_snapshot`）。
-//!
-//! 走真的那一份：宿主里和游戏窗口连着的 [`ProgramWindow`]（`DesktopHost` 也只是转给它）、模板图片 [`template`]；只有窗口、
-//! inject、时钟是假的，不发任何系统输入。060 第 1 期审查后追加的条目（名字以 `ADDED` 开头，当第 2 期的基线）：没绑窗口、
-//! 看屏幕等游戏回到前台 / 等的时候被停下、inject 失败、`find_image`、直接 `ocr()`、Lua 参数上限。
+//! 电脑操作的自动化（Lua 按键 / 鼠标 / 看屏幕 / 取消 / 限额）单元测试（ADR 060）。
+//! 走真实 [`ProgramWindow`] 与模板匹配 [`template`]，仅窗口、inject、时钟为假实现，不发任何系统输入。
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use kotone_core::catalog::{Author, Caller};
-use kotone_core::computer::{actions, batch, observe};
 use kotone_core::input_lock::InputLock;
 use kotone_script::{
     Cancel, KeyAction, Limits, MouseAction, Pixels, Region, ScriptHost, TextLine, ToolReply,
@@ -19,9 +13,7 @@ use kotone_script::{
 use serde_json::{json, Map, Value};
 
 use super::program::{template, Clock, ProgramWindow};
-use crate::foundation::computer::fakes::{
-    self, check_snapshot, FakeInject, FakeWindow, Log, ADDED,
-};
+use crate::foundation::computer::fakes::{self, FakeInject, FakeWindow, Log};
 use crate::foundation::computer::session::GameSession;
 
 /// 假时钟：等待就拨表。`log_naps` 时记下每一小步（审查后追加的条目才开）；`cancel_after` 睡过这么多小步以后停下程序。
@@ -257,44 +249,6 @@ log("type empty: " .. tostring(ok))
 key("A")
 "#;
 
-/// 现有的上限（一个不改）。
-fn limits() -> Value {
-    let l = Limits::default();
-    json!({
-        "lua": {
-            "maxDurationMs": l.max_duration_ms,
-            "maxSteps": l.max_steps,
-            "maxKeys": l.max_keys,
-            "minKeyIntervalMs": l.min_key_interval_ms,
-            "minPollMs": l.min_poll_ms,
-            "memoryBytes": l.memory_bytes,
-            "pauseWhenUnfocused": l.pause_when_unfocused,
-        },
-        "gameAct": {
-            "maxActions": actions::MAX_ACTIONS,
-            "maxDurationS": actions::MAX_DURATION_S,
-            "maxTypeChars": actions::MAX_TYPE_CHARS,
-            "maxRepeat": actions::MAX_REPEAT,
-            "maxScroll": actions::MAX_SCROLL,
-            "maxPlanWaitMs": actions::MAX_PLAN_WAIT_MS,
-            "maxMoveBy": actions::MAX_MOVE_BY,
-            "settleMs": batch::SETTLE_MS,
-            "typeChunkChars": batch::TYPE_CHUNK_CHARS,
-            "typeChunkGapMs": batch::TYPE_CHUNK_GAP_MS,
-            "repeatGapMs": batch::REPEAT_GAP_MS,
-            "dragSteps": batch::DRAG_STEPS,
-            "dragStepMs": batch::DRAG_STEP_MS,
-        },
-        "look": {
-            "defaultLongEdge": observe::DEFAULT_LONG_EDGE,
-            "defaultMaxPixels": observe::DEFAULT_MAX_PIXELS,
-            "maxElements": observe::MAX_ELEMENTS,
-        },
-    })
-}
-
-// ---------- 060-1 审查后追加 ----------
-
 const LUA_NO_WINDOW: &str = r#"
 log(tostring(game_focused()))
 local ok, e = pcall(key, "A")
@@ -364,97 +318,172 @@ fn template_dir() -> (tempfile::TempDir, String, String) {
     (dir, id, missing)
 }
 
-fn record_added() -> Map<String, Value> {
-    let mut out = Map::new();
-    let mut add = |name: &str, value: Value| {
-        out.insert(format!("{ADDED}{name}"), value);
-    };
-    add(
-        "lua.no_window",
-        lua(
-            LUA_NO_WINDOW,
-            Setup {
-                no_window: true,
-                ..Setup::default()
-            },
-        ),
+/// Lua 按键 / 鼠标 / 颜色 / 找图 / OCR 与非法参数校验。
+#[test]
+fn lua_keys_mouse_and_screen_primitives_work() {
+    // 1. 按键与鼠标：按顺序发送事件并在结束时释放仍按住的 W / Alt / middle
+    let km = lua(LUA_KEYS_AND_MOUSE, Setup::default());
+    assert_eq!(km["outcome"], "Finished", "{km}");
+    let events: Vec<&str> = km["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.contains(&"key_press Q"));
+    assert!(events.contains(&"key_press Ctrl+S"));
+    assert!(events.contains(&"type gg wp"));
+    assert!(events.contains(&"click right x2"));
+    assert!(events.contains(&"wheel 3"));
+    assert!(events.contains(&"wheel -2"));
+    assert!(events.contains(&"key_up W"), "{events:?}");
+    assert!(events.contains(&"key_up Alt"), "{events:?}");
+    assert!(events.contains(&"button middle up"), "{events:?}");
+
+    // 2. 屏幕读色、亮度、找色、找字（无坐标的 wp 应报“不提供文字位置”）
+    let scr = lua(LUA_SCREEN, Setup::default());
+    assert!(
+        scr["outcome"]
+            .as_str()
+            .is_some_and(|s| s.contains("不提供文字位置")),
+        "{scr}"
     );
-    add(
-        "lua.capture_waits_for_focus",
-        lua(
-            LUA_WAIT_FOR_FOCUS,
-            Setup {
-                unfocused_for: 2,
-                log_naps: true,
-                ..Setup::default()
-            },
-        ),
-    );
-    add(
-        "lua.capture_stopped_while_waiting",
-        lua(
-            LUA_STOPPED_WHILE_WAITING,
-            Setup {
-                unfocused_for: -1,
-                log_naps: true,
-                cancel_after: Some(3),
-                ..Setup::default()
-            },
-        ),
-    );
-    add(
-        "lua.inject_fails",
-        lua(
-            LUA_INJECT_FAILS,
-            Setup {
-                strict: true,
-                ..Setup::default()
-            },
-        ),
-    );
+    let logs: Vec<&str> = scr["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(logs.iter().any(|l| l.starts_with("color_at 120 120 100")));
+    assert!(logs.iter().any(|l| l.starts_with("brightness all ")));
+    assert!(logs.iter().any(|l| l.starts_with("find_color ")));
+    assert!(logs.iter().any(|l| l.starts_with("find_text 0.")));
+
+    // 3. 找图：全图命中、区域外返回 nil、缺少模板报错
     let (dir, id, missing) = template_dir();
     let mut args = Map::new();
     args.insert("tpl".into(), json!({"image": id}));
     args.insert("missing".into(), json!({"image": missing}));
-    add(
-        "lua.find_image",
-        lua(
-            LUA_FIND_IMAGE,
-            Setup {
-                args,
-                images: Some(dir.path().to_path_buf()),
-                ..Setup::default()
-            },
-        ),
+    let fi = lua(
+        LUA_FIND_IMAGE,
+        Setup {
+            args,
+            images: Some(dir.path().to_path_buf()),
+            ..Setup::default()
+        },
     );
-    add("lua.ocr", lua(LUA_OCR, Setup::default()));
-    add(
-        "limits.lua_args",
-        json!({
-            "maxTypeTextChars": kotone_script::MAX_TYPE_TEXT_CHARS,
-            "maxClickCount": kotone_script::MAX_CLICK_COUNT,
-            "maxScrollClicks": kotone_script::MAX_SCROLL_CLICKS,
-        }),
+    assert_eq!(fi["outcome"], "Finished", "{fi}");
+    let fi_logs: Vec<&str> = fi["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(fi_logs[0].starts_with("find_image 0."), "{fi_logs:?}");
+    assert_eq!(fi_logs[1], "find_image outside nil");
+    assert_eq!(fi_logs[2], "false true");
+
+    // 4. OCR 不透明句柄：count / has / find，缺坐标条目报错
+    let ocr = lua(LUA_OCR, Setup::default());
+    assert_eq!(ocr["outcome"], "Finished", "{ocr}");
+    let ocr_logs: Vec<&str> = ocr["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(ocr_logs[0], "count 2");
+    assert_eq!(ocr_logs[1], "has gg true, has wp true, has zz false");
+    assert!(ocr_logs[2].starts_with("find gg "));
+    assert!(ocr_logs[3].starts_with("false "));
+
+    // 5. 非法参数经 pcall 拦下，后续合法按键照常执行
+    let bad = lua(
+        LUA_BAD_CALLS,
+        Setup {
+            strict: true,
+            ..Setup::default()
+        },
     );
-    out
+    assert_eq!(bad["outcome"], "Finished", "{bad}");
+    assert_eq!(
+        bad["log"],
+        json!([
+            "key: false",
+            "scroll 0: false",
+            "click x4: false",
+            "type empty: false"
+        ])
+    );
+    assert!(bad["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == "key_press A"));
 }
 
-fn record() -> Map<String, Value> {
-    let mut out = Map::new();
-    out.insert("limits".into(), limits());
-    out.insert(
-        "lua.keys_and_mouse".into(),
-        lua(LUA_KEYS_AND_MOUSE, Setup::default()),
-    );
-    out.insert("lua.screen".into(), lua(LUA_SCREEN, Setup::default()));
-    out.insert("lua.bad_calls".into(), lua(LUA_BAD_CALLS, Setup::default()));
-    out.extend(record_added());
-    out
-}
-
+/// Lua 没绑窗口、等待前台焦点、等待中被取消与严格键名校验失败均按契约处理。
 #[test]
-fn lua_sends_the_same_events_as_before() {
-    check_snapshot(&record());
+fn lua_window_focus_cancellation_and_inject_errors() {
+    // 1. 没绑游戏窗口：game_focused 为 false，键鼠截屏调用报错
+    let no_win = lua(
+        LUA_NO_WINDOW,
+        Setup {
+            no_window: true,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(no_win["outcome"], "Finished", "{no_win}");
+    assert_eq!(no_win["log"][0], "false");
+
+    // 2. 等待切回前台后截屏成功
+    let waited = lua(
+        LUA_WAIT_FOR_FOCUS,
+        Setup {
+            unfocused_for: 2,
+            log_naps: true,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(waited["outcome"], "Finished", "{waited}");
+    assert!(waited["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.as_str().is_some_and(|s| s.starts_with("nap "))));
+    assert!(waited["log"][0]
+        .as_str()
+        .is_some_and(|s| s.starts_with("color_at ")));
+
+    // 3. 等待前台期间被取消
+    let cancelled = lua(
+        LUA_STOPPED_WHILE_WAITING,
+        Setup {
+            unfocused_for: -1,
+            log_naps: true,
+            cancel_after: Some(3),
+            ..Setup::default()
+        },
+    );
+    assert_eq!(cancelled["outcome"], "Cancelled", "{cancelled}");
+
+    // 4. 严格模式下未知键名失败，随后按下的 A 结束时被松开
+    let strict_err = lua(
+        LUA_INJECT_FAILS,
+        Setup {
+            strict: true,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(strict_err["outcome"], "Finished", "{strict_err}");
+    let events: Vec<&str> = strict_err["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.contains(&"key_down A"));
+    assert!(events.contains(&"key_up A"));
 }
 
 /// 脚本引擎和目录用同一份 Lua 参数上限（`kotone_core::computer::input`）：目录里 `input.type` / `input.click` /

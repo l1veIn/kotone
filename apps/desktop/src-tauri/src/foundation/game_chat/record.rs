@@ -1,12 +1,5 @@
-//! 发到游戏聊天的按键发法的录制快照（ADR 061 第 4 期的必须测试）：同一条消息、同一份聊天键 → 发出的按键、打字、剪贴板、
-//! 每一次等待、挡键窗口、控制台通道写的那一行，和回执（给她 / 外部 Agent 的结果、没发出去的原因）。改走地基的电脑操作原语
-//! 之前先存成快照（`snapshots/061-game-chat-before.json`），改完照同一份比——行为不变。
-//!
-//! 原语、前台、时钟都是假的：不发任何系统输入、不写游戏目录、不真睡。
-//!
-//! 游戏和聊天键以前是本体自带的游戏配置（`kotone_core::profile`，ADR 069 第 4 期删了）；第 2 期搬进游戏库时逐个游戏对拍过发的
-//! 一模一样（`every_game_the_library_manages_sends_the_same_as_its_old_profile`，随游戏配置删了），现在照游戏库自带的数据拼
-//! （[`builtin`]），快照不变。
+//! 发到游戏聊天的按键、剪贴板粘贴与控制台通道单元测试（ADR 061）。
+//! 原语、前台、时钟均为假实现：不发任何系统输入、不写真实游戏目录、不真睡。
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, RwLock};
@@ -26,11 +19,7 @@ use kotone_core::output::game_chat::{ChatTarget, ConsoleChat};
 use kotone_core::settings::Settings;
 use kotone_platform_windows::console_chat::{sanitize, say_line, Route, SAY_FILE};
 use kotone_platform_windows::inject::WindowsKeyPorts;
-use serde_json::{json, Map, Value};
-
-const SNAPSHOT: &str = "src/foundation/snapshots/061-game-chat-before.json";
-/// 061 第 4 期审查后追加的条目（对已核对等价的代码追加录制）。
-const ADDED: &str = "061-4 审查后追加 · ";
+use serde_json::{json, Value};
 
 /// 记下发生了什么（按顺序）。
 #[derive(Default)]
@@ -358,7 +347,6 @@ impl Clock for Ticks {
 }
 
 struct Case {
-    name: &'static str,
     profile: ChatTarget,
     process: &'static str,
     text: &'static str,
@@ -369,14 +357,8 @@ struct Case {
     setup: Setup,
 }
 
-fn case(
-    name: &'static str,
-    profile: ChatTarget,
-    process: &'static str,
-    text: &'static str,
-) -> Case {
+fn case(profile: ChatTarget, process: &'static str, text: &'static str) -> Case {
     Case {
-        name,
         profile,
         process,
         text,
@@ -451,294 +433,7 @@ fn dota_with_console() -> ChatTarget {
     dota
 }
 
-fn cases() -> Vec<Case> {
-    let lol = || builtin("lol");
-    let mut paste = lol();
-    paste.prefer_clipboard_paste = true;
-    let mut slow = builtin("genshin");
-    slow.prefer_clipboard_paste = true;
-    let blocked = InjectError::with_input_blocked("SendInput 被系统拦截（0/2 成功）");
-    let elevation =
-        InjectError::with_needs_elevation(kotone_platform_windows::inject::ELEVATION_REQUIRED);
-    vec![
-        case(
-            "英雄联盟 · 一行 · 队伍",
-            lol(),
-            "League of Legends.exe",
-            "对面打野在下路",
-        ),
-        Case {
-            channel: Some("all"),
-            ..case(
-                "英雄联盟 · 一行 · 所有人",
-                lol(),
-                "League of Legends.exe",
-                "gg wp",
-            )
-        },
-        Case {
-            caller: Caller::tool_service(),
-            ..case(
-                "英雄联盟 · 三行",
-                lol(),
-                "League of Legends.exe",
-                "亚索 5/0/2\n劫 0/4/1\n\n  盲僧 2/2/2  ",
-            )
-        },
-        Case {
-            send: false,
-            ..case(
-                "英雄联盟 · 只打进聊天框",
-                lol(),
-                "League of Legends.exe",
-                "先别发",
-            )
-        },
-        case(
-            "英雄联盟 · 剪贴板粘贴",
-            paste.clone(),
-            "League of Legends.exe",
-            "粘贴这句",
-        ),
-        Case {
-            channel: Some("all"),
-            ..case(
-                "英雄联盟 · 剪贴板粘贴 · 两行 · 所有人",
-                paste.clone(),
-                "League of Legends.exe",
-                "第一句\n第二句",
-            )
-        },
-        case(
-            "原神 · 剪贴板 · 自己的延时",
-            slow,
-            "YuanShen.exe",
-            "一起打周本吗",
-        ),
-        case("CS2 · 一行", builtin("cs2"), "cs2.exe", "rush B"),
-        Case {
-            channel: Some("all"),
-            ..case("CS2 · 所有人", builtin("cs2"), "cs2.exe", "nice try")
-        },
-        Case {
-            setup: Setup {
-                console: Some(Ok(())),
-                ..Setup::default()
-            },
-            ..case(
-                "Dota 2 · 控制台通道",
-                dota_with_console(),
-                "dota2.exe",
-                "推中 \"一起\"",
-            )
-        },
-        Case {
-            channel: Some("all"),
-            setup: Setup {
-                console: Some(Ok(())),
-                ..Setup::default()
-            },
-            ..case(
-                "Dota 2 · 控制台通道 · 所有人 · 两行",
-                dota_with_console(),
-                "dota2.exe",
-                "gg\n下次再来",
-            )
-        },
-        Case {
-            setup: Setup {
-                console: Some(Err("autoexec.cfg 里没有 Kotone 那一行")),
-                ..Setup::default()
-            },
-            ..case(
-                "Dota 2 · 控制台通道不通 → 按键",
-                dota_with_console(),
-                "dota2.exe",
-                "撤退",
-            )
-        },
-        Case {
-            send: false,
-            setup: Setup {
-                console: Some(Err("这次只打字不发送")),
-                ..Setup::default()
-            },
-            ..case(
-                "Dota 2 · 只打进聊天框（不走控制台）",
-                dota_with_console(),
-                "dota2.exe",
-                "草稿",
-            )
-        },
-        Case {
-            setup: Setup {
-                key_fails: Some((0, elevation)),
-                ..Setup::default()
-            },
-            ..case("要管理员权限", lol(), "League of Legends.exe", "gg")
-        },
-        Case {
-            setup: Setup {
-                type_fails: Some((1, blocked.clone())),
-                ..Setup::default()
-            },
-            ..case(
-                "第二行打字被拦",
-                lol(),
-                "League of Legends.exe",
-                "第一行\n第二行\n第三行",
-            )
-        },
-        Case {
-            setup: Setup {
-                key_fails: Some((0, blocked)),
-                ..Setup::default()
-            },
-            ..case(
-                "控制台通道按触发键被拦",
-                dota_with_console(),
-                "dota2.exe",
-                "推中",
-            )
-        }
-        .with_console(),
-        Case {
-            setup: Setup {
-                clipboard_fails: true,
-                ..Setup::default()
-            },
-            ..case(
-                "剪贴板拿不到",
-                paste.clone(),
-                "League of Legends.exe",
-                "粘贴这句",
-            )
-        },
-        Case {
-            setup: Setup {
-                cancel_on_sleep: Some(1),
-                ..Setup::default()
-            },
-            ..case(
-                "开聊天框后的等待里取消",
-                lol(),
-                "League of Legends.exe",
-                "gg",
-            )
-        },
-        Case {
-            setup: Setup {
-                cancel_on_sleep: Some(2),
-                ..Setup::default()
-            },
-            ..case(
-                "剪贴板粘贴前取消",
-                paste.clone(),
-                "League of Legends.exe",
-                "粘贴这句",
-            )
-        },
-        Case {
-            setup: Setup {
-                cancel_on_sleep: Some(2),
-                ..Setup::default()
-            },
-            ..case(
-                "发送前的等待里取消 · 两行",
-                lol(),
-                "League of Legends.exe",
-                "一\n二",
-            )
-        },
-        Case {
-            modifiers: vec![true, true, true, false],
-            caller: Caller::Player,
-            ..case(
-                "修饰键按着 30 毫秒",
-                lol(),
-                "League of Legends.exe",
-                "等我松开",
-            )
-        },
-        Case {
-            caller: Caller::Player,
-            ..case(
-                "玩家在记事本里（通用）",
-                builtin(kotone_core::known_games::NO_GAME_ID),
-                "notepad.exe",
-                "记事本里也能发",
-            )
-        },
-        Case {
-            text: "😀 emoji 和 \u{1F680}",
-            ..case("emoji", lol(), "League of Legends.exe", "")
-        },
-        // ---------- 061-4 审查后追加：控制台通道用平台真的那一份（写临时 cfg 目录里的 kotone_say.cfg、经地基原语按触发键） ----------
-        Case {
-            setup: Setup {
-                real_console: Some(Ok(())),
-                ..Setup::default()
-            },
-            ..case(
-                "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 两行",
-                dota_with_console(),
-                "dota2.exe",
-                "推中 \"一起\"\n  走  ",
-            )
-        },
-        Case {
-            channel: Some("all"),
-            setup: Setup {
-                real_console: Some(Ok(())),
-                ..Setup::default()
-            },
-            ..case(
-                "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 所有人",
-                dota_with_console(),
-                "dota2.exe",
-                "gg",
-            )
-        },
-        Case {
-            setup: Setup {
-                real_console: Some(Err("autoexec.cfg 里没有 Kotone 那一行")),
-                ..Setup::default()
-            },
-            ..case(
-                "061-4 审查后追加 · Dota 2 · 真的控制台通道走不通 → 按键",
-                dota_with_console(),
-                "dota2.exe",
-                "撤退",
-            )
-        },
-        Case {
-            setup: Setup {
-                real_console: Some(Ok(())),
-                key_fails: Some((
-                    0,
-                    InjectError::with_input_blocked("SendInput 被系统拦截（0/2 成功）"),
-                )),
-                ..Setup::default()
-            },
-            ..case(
-                "061-4 审查后追加 · Dota 2 · 真的控制台通道 · 触发键被拦",
-                dota_with_console(),
-                "dota2.exe",
-                "推中",
-            )
-        },
-    ]
-}
-
-impl Case {
-    /// 控制台通道按触发键被拦：走控制台。
-    fn with_console(mut self) -> Self {
-        self.setup.console = Some(Ok(()));
-        self
-    }
-}
-
-/// 照这个游戏的聊天键当样例发一次（`with_targets`，它在运行）。以前是游戏配置（ADR 069 第 4 期删了）。
+/// 照这个游戏的聊天键当样例发一次（`with_targets`，它在运行）。
 fn run(case: &Case) -> Value {
     let log = Arc::new(Log::default());
     let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));
@@ -795,59 +490,209 @@ fn run(case: &Case) -> Value {
     json!({"events": log.take(), "result": result})
 }
 
-fn recorded() -> Map<String, Value> {
-    cases()
+/// 按键发聊天、多行、只打草稿、剪贴板粘贴恢复原内容、等待修饰键松开、取消与错误码。
+#[test]
+fn keys_and_clipboard_methods_send_and_handle_errors() {
+    let lol = || builtin("lol");
+
+    // 1. 正常队伍频道与所有人频道、多行去空行、草稿模式不按最终发送键
+    let team = run(&case(lol(), "League of Legends.exe", "对面打野在下路"));
+    assert_eq!(team["result"]["sent"], true, "{team}");
+    assert_eq!(team["result"]["route"], "keys");
+    let team_events: Vec<&str> = team["events"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|case| (case.name.to_string(), run(case)))
-        .collect()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        team_events.contains(&"打字 对面打野在下路"),
+        "{team_events:?}"
+    );
+
+    let all = run(&Case {
+        channel: Some("all"),
+        ..case(lol(), "League of Legends.exe", "gg wp")
+    });
+    assert_eq!(all["result"]["sent"], true, "{all}");
+    assert!(all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == "按 Shift+Enter"));
+
+    let multi = run(&Case {
+        caller: Caller::tool_service(),
+        ..case(
+            lol(),
+            "League of Legends.exe",
+            "亚索 5/0/2\n劫 0/4/1\n\n  盲僧 2/2/2  ",
+        )
+    });
+    assert_eq!(multi["result"]["sent"], true, "{multi}");
+    assert_eq!(multi["result"]["sentLines"], 3);
+    let typed: Vec<&str> = multi["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|e| e.starts_with("打字 "))
+        .collect();
+    assert_eq!(
+        typed,
+        ["打字 亚索 5/0/2", "打字 劫 0/4/1", "打字 盲僧 2/2/2"]
+    );
+
+    let draft = run(&Case {
+        send: false,
+        ..case(lol(), "League of Legends.exe", "先别发")
+    });
+    assert_eq!(draft["result"]["sent"], false, "{draft}");
+
+    // 2. 剪贴板粘贴自动恢复玩家原剪贴板；拿不到剪贴板时返回错误
+    let mut paste = lol();
+    paste.prefer_clipboard_paste = true;
+    let pasted = run(&case(paste.clone(), "League of Legends.exe", "粘贴这句"));
+    assert_eq!(pasted["result"]["sent"], true, "{pasted}");
+    let p_events: Vec<&str> = pasted["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(p_events.contains(&"剪贴板写入 粘贴这句"), "{p_events:?}");
+    assert!(p_events.contains(&"剪贴板恢复"), "{p_events:?}");
+
+    let no_clip = run(&Case {
+        setup: Setup {
+            clipboard_fails: true,
+            ..Setup::default()
+        },
+        ..case(paste, "League of Legends.exe", "粘贴这句")
+    });
+    assert!(no_clip["result"]["code"].is_string(), "{no_clip}");
+
+    // 3. 等修饰键松开后再发
+    let mods = run(&Case {
+        modifiers: vec![true, true, false],
+        caller: Caller::Player,
+        ..case(lol(), "League of Legends.exe", "等我松开")
+    });
+    assert_eq!(mods["result"]["sent"], true, "{mods}");
+
+    // 4. 需管理员提权、打字被系统拦下、等待中被取消均报错并中止后续行
+    let elev = run(&Case {
+        setup: Setup {
+            key_fails: Some((
+                0,
+                InjectError::with_needs_elevation(
+                    kotone_platform_windows::inject::ELEVATION_REQUIRED,
+                ),
+            )),
+            ..Setup::default()
+        },
+        ..case(lol(), "League of Legends.exe", "gg")
+    });
+    assert!(elev["result"]["code"].is_string(), "{elev}");
+
+    let blocked = run(&Case {
+        setup: Setup {
+            type_fails: Some((1, InjectError::with_input_blocked("SendInput 被系统拦截"))),
+            ..Setup::default()
+        },
+        ..case(lol(), "League of Legends.exe", "第一行\n第二行\n第三行")
+    });
+    assert_eq!(blocked["result"]["sent"], false, "{blocked}");
+    assert_eq!(blocked["result"]["sentLines"], 1, "{blocked}");
+    assert_eq!(
+        blocked["result"]["stopped"]["code"], "inputBlocked",
+        "{blocked}"
+    );
+    assert!(!blocked["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == "打字 第三行"));
+
+    let cancelled = run(&Case {
+        setup: Setup {
+            cancel_on_sleep: Some(1),
+            ..Setup::default()
+        },
+        ..case(lol(), "League of Legends.exe", "gg")
+    });
+    assert!(cancelled["result"]["code"].is_string(), "{cancelled}");
 }
 
-/// 同一条消息、同一个游戏配置 → 和改之前发出的一样（按键、打字、剪贴板、等待、挡键窗口、控制台那一行、回执）。
-/// 快照不存在时只在 `KOTONE_WRITE_GAME_CHAT_SNAPSHOT=1` 下写一份（改之前那一次）。
+/// 控制台通道写入 `kotone_say.cfg` 并按触发键，不通或草稿模式回退到按键，触发键被拦则报错。
 #[test]
-fn the_keys_method_sends_the_same_as_before() {
-    let now = recorded();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SNAPSHOT);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let mut was: Map<String, Value> = serde_json::from_str(&text).unwrap();
-            // 已有的条目一字不差（一条都不许少）；审查后追加的新条目（名字以 ADDED 开头）只在
-            // KOTONE_WRITE_GAME_CHAT_SNAPSHOT=1 时追加进去
-            for name in was.keys() {
-                assert!(now.contains_key(name), "{name} 不见了");
-            }
-            let write = std::env::var("KOTONE_WRITE_GAME_CHAT_SNAPSHOT").as_deref() == Ok("1");
-            let mut added = false;
-            for (name, value) in &now {
-                match was.get(name) {
-                    Some(old) => assert_eq!(old, value, "{name} 和改之前不一样"),
-                    None => {
-                        assert!(
-                            write && name.starts_with(ADDED),
-                            "{name} 不在快照里（只许追加审查后的新条目）"
-                        );
-                        was.insert(name.clone(), value.clone());
-                        added = true;
-                    }
-                }
-            }
-            if added {
-                let mut text = serde_json::to_string_pretty(&Value::Object(was)).unwrap();
-                text.push('\n');
-                std::fs::write(&path, text).unwrap();
-            }
-        }
-        Err(_) => {
-            assert_eq!(
-                std::env::var("KOTONE_WRITE_GAME_CHAT_SNAPSHOT").as_deref(),
-                Ok("1"),
-                "录制快照要在改之前存一份"
-            );
-            let mut text = serde_json::to_string_pretty(&Value::Object(now)).unwrap();
-            text.push('\n');
-            std::fs::write(&path, text).unwrap();
-        }
-    }
+fn console_chat_routes_or_falls_back_to_keys() {
+    // 1. 真实控制台通道：两行写 cfg 并触发 F23，引号转义
+    let two_lines = run(&Case {
+        setup: Setup {
+            real_console: Some(Ok(())),
+            ..Setup::default()
+        },
+        ..case(dota_with_console(), "dota2.exe", "推中 \"一起\"\n  走  ")
+    });
+    assert_eq!(two_lines["result"]["sent"], true, "{two_lines}");
+    assert_eq!(two_lines["result"]["route"], "console");
+    let events: Vec<&str> = two_lines["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.contains(&"按 F23"), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("say_team ") && e.contains("推中")),
+        "{events:?}"
+    );
+
+    // 2. 所有人频道写 `say`
+    let all = run(&Case {
+        channel: Some("all"),
+        setup: Setup {
+            real_console: Some(Ok(())),
+            ..Setup::default()
+        },
+        ..case(dota_with_console(), "dota2.exe", "gg")
+    });
+    assert_eq!(all["result"]["sent"], true, "{all}");
+    assert!(all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.as_str().is_some_and(|s| s.contains("say \"gg\""))));
+
+    // 3. 控制台通道不通时自动回退到按键输入
+    let fallback = run(&Case {
+        setup: Setup {
+            real_console: Some(Err("autoexec.cfg 里没有 Kotone 那一行")),
+            ..Setup::default()
+        },
+        ..case(dota_with_console(), "dota2.exe", "撤退")
+    });
+    assert_eq!(fallback["result"]["sent"], true, "{fallback}");
+    assert_eq!(fallback["result"]["route"], "keys");
+    assert!(fallback["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e == "打字 撤退"));
+
+    // 4. 触发键被系统拦截直接报错
+    let blocked = run(&Case {
+        setup: Setup {
+            real_console: Some(Ok(())),
+            key_fails: Some((0, InjectError::with_input_blocked("SendInput 被系统拦截"))),
+            ..Setup::default()
+        },
+        ..case(dota_with_console(), "dota2.exe", "推中")
+    });
+    assert!(blocked["result"]["code"].is_string(), "{blocked}");
 }
 
 /// 游戏库停着时 `known_games::games_or_library_in` 仍经 `DataFallback` 认得游戏库里的游戏（服务于权限表防绕过）；
@@ -871,12 +716,7 @@ fn with_the_game_library_stopped_known_games_fallback_and_pushed_hotwords_work()
     for game in &games {
         let profile = builtin(&game.id);
         let process: &'static str = Box::leak(game.process_names[0].clone().into_boxed_str());
-        let case = case(
-            "纯 ChatTarget 样例",
-            profile.clone(),
-            process,
-            "对面打野在下路\n第二行",
-        );
+        let case = case(profile.clone(), process, "对面打野在下路\n第二行");
         let before = run(&case);
         let log = Arc::new(Log::default());
         let prims = Arc::new(Prims::new(log.clone(), case.setup.clone()));

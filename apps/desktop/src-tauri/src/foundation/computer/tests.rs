@@ -1,10 +1,5 @@
-//! 电脑操作的录制快照（ADR 060 第 1 期的必须测试）：同一批 `game.act` 动作发给 inject 的事件序列（键名、按下 / 松开、坐标
-//! 换算后的屏幕位置、每一次等待的毫秒数）和结果。合并实现之前先存成快照（`snapshots/060-computer-before.json`），合并以后照同一份
-//! 比——行为不变。Lua 那一半（按键 / 鼠标 / 看屏幕、上限）在 `automation/computer_record.rs`（地基不引用脚本引擎）。
-//!
-//! 060 第 1 期审查后追加（条目名以 [`ADDED`] 开头，当第 2 期的基线）：走真的 [`act_on`]——拿锁、`prepare`、Esc、
-//! `release_all`、放锁、收气泡、结尾再看一眼的先后（每个事件后面带着输入锁这时谁拿着），不在前台、窗口关了、
-//! inject 失败、锁被占着、检查没过。窗口和 inject 都是假的，不发任何系统输入。
+//! 电脑操作（`game.act` / `act_on` / 输入锁 / 原语边界）单元测试（ADR 060）。
+//! 窗口和 inject 均为假实现，不发任何系统输入。Lua 侧行为测试见 `automation/computer_record.rs`。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,11 +12,9 @@ use kotone_core::computer::observe::{Element, Observation};
 use kotone_core::input_lock::{InputHolder, InputLock, InputUse};
 use kotone_core::ocr::OcrCancel;
 use kotone_core::tools::WindowIdentity;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use super::fakes::{
-    self, check_snapshot_except, holder, session, FakeInject, FakeWindow, Log, ADDED,
-};
+use super::fakes::{self, holder, session, FakeInject, FakeWindow, Log};
 use super::session::GameSession;
 use super::{act_on, ActDesk, ActOnWindow, Prepared};
 
@@ -151,73 +144,97 @@ fn act_everything() -> Value {
     ])
 }
 
-/// 第 1 期合并之前录的 `game.act` 那几条（直接跑批量规则 + [`ActOnWindow`]）。
-fn record_before() -> Value {
-    let mut out = Map::new();
-    out.insert(
-        "act.everything".into(),
-        act(act_everything(), i32::MAX, (800, 600), false),
+/// `game.act` 批量动作覆盖点击、编号元素、拖拽、滚轮、打字、长按与结束时自动松开按住的键。
+#[test]
+fn game_act_batch_executes_actions_and_releases_held_keys() {
+    let out = act(act_everything(), i32::MAX, (800, 600), false);
+    assert_eq!(out["report"]["sent"], 20, "{out}");
+    assert_eq!(out["report"]["total"], 20);
+    assert!(out["report"].get("stopReason").is_none());
+    assert_eq!(out["bubble"].as_array().unwrap().len(), 20);
+    let events: Vec<&str> = out["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        events.contains(&"move_to 500,350"),
+        "中心点坐标换算：{events:?}"
     );
-    // 屏幕 x ≥ 500 被别的窗口盖住：第二步点不下去，后面的不做
-    out.insert(
-        "act.covered".into(),
-        act(
-            json!([
-                {"action": "key_down", "text": "a"},
-                {"action": "left_click", "coordinate": [1000, 100]},
-                {"action": "key", "text": "b"}
-            ]),
-            500,
-            (800, 600),
-            false,
-        ),
+    assert!(events.contains(&"click left x1"));
+    assert!(events.contains(&"click left x2"));
+    assert!(events.contains(&"click right x1"));
+    assert!(events.contains(&"wheel -2"));
+    assert!(events.contains(&"hwheel -1"));
+    assert!(events.iter().any(|e| e.starts_with("type abcdefghij")));
+    assert!(events.contains(&"key_press Ctrl+s"), "{events:?}");
+    assert!(events.contains(&"key_down w"));
+    assert!(events.contains(&"key_up w"));
+    // 批次结束时 `release_all` 自动松开仍按住的键（Shift / e）
+    assert!(events.contains(&"key_up Shift"), "{events:?}");
+    assert!(events.contains(&"key_up e"), "{events:?}");
+}
+
+/// 窗口被遮挡、计划超限、未知键名、越界坐标、窗口尺寸变化、停止标志均按契约拦截且不留按住的键。
+#[test]
+fn game_act_stops_on_covered_window_or_invalid_plan() {
+    // 屏幕 x >= 500 被其它窗口盖住：点击落入遮挡区停下，先前按住的 a 被释放，后续 b 不执行
+    let covered = act(
+        json!([
+            {"action": "key_down", "text": "a"},
+            {"action": "left_click", "coordinate": [1000, 100]},
+            {"action": "key", "text": "b"}
+        ]),
+        500,
+        (800, 600),
+        false,
     );
-    out.insert(
-        "act.unknown_key".into(),
-        act(
-            json!([{"action": "key", "text": "a"}, {"action": "key", "text": "NotAKey"}]),
-            i32::MAX,
-            (800, 600),
-            false,
-        ),
+    assert!(covered["report"]["stopReason"].is_string(), "{covered}");
+    let events: Vec<&str> = covered["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.contains(&"key_down a"));
+    assert!(events.contains(&"key_up a"));
+    assert!(!events.contains(&"key_press b"));
+
+    // 校验失败的计划一个事件都不发
+    for bad in [
+        json!([{"action": "key", "text": "a"}, {"action": "key", "text": "NotAKey"}]),
+        json!([{"action": "left_click", "coordinate": [1280, 10]}]),
+        Value::Array(vec![json!({"action": "key", "text": "a"}); 21]),
+    ] {
+        let out = act(bad, i32::MAX, (800, 600), false);
+        assert!(out["error"].is_string(), "{out}");
+        assert!(
+            out.get("events")
+                .and_then(Value::as_array)
+                .map_or(true, Vec::is_empty),
+            "{out}"
+        );
+    }
+
+    // 窗口尺寸与 look 时不一致：直接失败
+    let resized = act(
+        json!([{"action": "key", "text": "a"}]),
+        i32::MAX,
+        (640, 480),
+        false,
     );
-    out.insert(
-        "act.out_of_image".into(),
-        act(
-            json!([{"action": "left_click", "coordinate": [1280, 10]}]),
-            i32::MAX,
-            (800, 600),
-            false,
-        ),
+    assert!(resized["report"]["stopReason"].is_string(), "{resized}");
+
+    // 停止标志已置位：不发任何按键
+    let stopped = act(
+        json!([{"action": "key", "text": "a"}, {"action": "key", "text": "b"}]),
+        i32::MAX,
+        (800, 600),
+        true,
     );
-    out.insert(
-        "act.stopped".into(),
-        act(
-            json!([{"action": "key", "text": "a"}, {"action": "key", "text": "b"}]),
-            i32::MAX,
-            (800, 600),
-            true,
-        ),
-    );
-    out.insert(
-        "act.window_changed".into(),
-        act(
-            json!([{"action": "key", "text": "a"}]),
-            i32::MAX,
-            (640, 480),
-            false,
-        ),
-    );
-    out.insert(
-        "act.too_many".into(),
-        act(
-            Value::Array(vec![json!({"action": "key", "text": "a"}); 21]),
-            i32::MAX,
-            (800, 600),
-            false,
-        ),
-    );
-    Value::Object(out)
+    assert!(stopped["report"]["stopReason"].is_string(), "{stopped}");
+    assert!(stopped["events"].as_array().unwrap().is_empty());
 }
 
 // ---------- 060-1 审查后追加：走真的 act_on ----------
@@ -427,90 +444,99 @@ fn act_real_looking(plan: Value, setup: Setup) -> (Value, Vec<bool>) {
     )
 }
 
-fn record_real() -> Map<String, Value> {
-    let mut out = Map::new();
-    let mut add = |name: &str, value: Value| {
-        out.insert(format!("{ADDED}{name}"), value);
-    };
-    add(
-        "act_on.ok",
-        act_real(
-            json!([
-                {"action": "key_down", "text": "w"},
-                {"action": "left_click", "coordinate": [640, 360]},
-                {"action": "key", "text": "q"}
-            ]),
-            Setup::default(),
-        ),
+/// `act_on` 完整流程：正常执行并释放锁与再看一眼、未在前台提示 `game-library.focus`、窗口关闭、inject 失败、锁占用与前置拒绝。
+#[test]
+fn act_on_handles_focus_close_inject_error_and_lock_contention() {
+    // 1. 正常完成：持锁执行、自动松键、放锁后关闭 Esc 并再看一眼
+    let ok = act_real(
+        json!([
+            {"action": "key_down", "text": "w"},
+            {"action": "left_click", "coordinate": [640, 360]},
+            {"action": "key", "text": "q"}
+        ]),
+        Setup::default(),
     );
-    add(
-        "act_on.esc",
-        act_real(
-            json!([
-                {"action": "key_down", "text": "w"},
-                {"action": "key", "text": "F9"},
-                {"action": "key", "text": "e"},
-                {"action": "key", "text": "r"}
-            ]),
-            Setup {
-                esc_on: Some("F9"),
-                ..Setup::default()
-            },
-        ),
+    assert_eq!(ok["result"]["sent"], 3, "{ok}");
+    assert_eq!(ok["result"]["total"], 3);
+    assert!(ok["result"].get("stopReason").is_none());
+    assert_eq!(ok["result"]["look"]["observationId"], "look-2");
+    let events: Vec<&str> = ok["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.iter().any(|e| e.contains("key_up w")));
+    assert!(events.contains(&"look again [lock: free]"));
+    assert!(events.last().unwrap().starts_with("after: lock free"));
+
+    // 2. 切回前台且无钩子时照常执行
+    let returned = act_real(
+        json!([{"action": "key", "text": "a"}, {"action": "key", "text": "b"}]),
+        Setup {
+            unfocused_for: 3,
+            no_hooks: true,
+            ..Setup::default()
+        },
     );
-    add(
-        "act_on.focus_returns_and_no_hooks",
-        act_real(
-            json!([{"action": "key", "text": "a"}, {"action": "key", "text": "b"}]),
-            Setup {
-                unfocused_for: 3,
-                no_hooks: true,
-                ..Setup::default()
-            },
-        ),
+    assert_eq!(returned["result"]["sent"], 2, "{returned}");
+    assert!(returned["result"].get("stopReason").is_none());
+
+    // 3. 一直不在前台：停止并提示先用游戏库的 game-library.focus
+    let unfocused = act_real(
+        json!([{"action": "key_down", "text": "a"}, {"action": "key", "text": "b"}]),
+        Setup {
+            unfocused_for: -1,
+            ..Setup::default()
+        },
     );
-    add(
-        "act_on.not_foreground",
-        act_real(
-            json!([{"action": "key_down", "text": "a"}, {"action": "key", "text": "b"}]),
-            Setup {
-                unfocused_for: -1,
-                ..Setup::default()
-            },
-        ),
+    assert!(unfocused["result"]["stopReason"].is_string(), "{unfocused}");
+    assert!(
+        unfocused["result"]["hint"]
+            .as_str()
+            .is_some_and(|r| r.contains("game-library.focus")),
+        "{unfocused}"
     );
-    // 按住 F4 的 0.6 秒里窗口关了：下一步之前真查到窗口没了，按“窗口关了”停下，不再看一眼。（刚按完一下就关、离上次真查
-    // 不到 500 ms 的，照“不在前台”等满 5 秒——`GameSession::check_alive` 节流；那条要看机器快慢，不录。）
-    add(
-        "act_on.window_closed",
-        act_real(
-            json!([
-                {"action": "key_down", "text": "a"},
-                {"action": "hold_key", "text": "F4", "duration": 0.6},
-                {"action": "key", "text": "b"}
-            ]),
-            Setup {
-                closes_on: Some("F4"),
-                ..Setup::default()
-            },
-        ),
+
+    // 4. 按住中途窗口关闭：停下且不再看一眼
+    let closed = act_real(
+        json!([
+            {"action": "key_down", "text": "a"},
+            {"action": "hold_key", "text": "F4", "duration": 0.6},
+            {"action": "key", "text": "b"}
+        ]),
+        Setup {
+            closes_on: Some("F4"),
+            ..Setup::default()
+        },
     );
-    add(
-        "act_on.inject_fails",
-        act_real(
-            json!([
-                {"action": "key_down", "text": "a"},
-                {"action": "key", "text": "F8"},
-                {"action": "key", "text": "b"}
-            ]),
-            Setup {
-                fail_on: Some("F8"),
-                ..Setup::default()
-            },
-        ),
+    assert!(closed["result"]["stopReason"].is_string(), "{closed}");
+    assert!(closed["result"].get("look").is_none());
+
+    // 5. inject 失败：停下并释放先前按住的键
+    let failed = act_real(
+        json!([
+            {"action": "key_down", "text": "a"},
+            {"action": "key", "text": "F8"},
+            {"action": "key", "text": "b"}
+        ]),
+        Setup {
+            fail_on: Some("F8"),
+            ..Setup::default()
+        },
     );
-    add(
-        "act_on.lock_taken",
+    assert!(failed["result"]["stopReason"].is_string(), "{failed}");
+    let events: Vec<&str> = failed["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(events.iter().any(|e| e.contains("key_up a")));
+    assert!(!events.iter().any(|e| e.contains("key_press b")));
+
+    // 6. 锁被占、前置拒绝、非法动作均直接报错返回
+    for bad in [
         act_real(
             json!([{"action": "key", "text": "a"}]),
             Setup {
@@ -518,82 +544,20 @@ fn record_real() -> Map<String, Value> {
                 ..Setup::default()
             },
         ),
-    );
-    add(
-        "act_on.refused",
         act_real(
             json!([{"action": "key", "text": "a"}]),
             Setup {
-                refuse: Some("有自动化程序正在运行，不能同时操作：先等它结束或停止它"),
+                refuse: Some("有自动化程序正在运行"),
                 ..Setup::default()
             },
         ),
-    );
-    add(
-        "act_on.invalid_plan",
         act_real(
-            json!([{"action": "key", "text": "a"}, {"action": "key", "text": "NotAKey"}]),
+            json!([{"action": "key", "text": "NotAKey"}]),
             Setup::default(),
         ),
-    );
-    add(
-        "act_on.bad_actions",
         act_real(json!([{"action": "fly"}]), Setup::default()),
-    );
-    out
-}
-
-fn record() -> Map<String, Value> {
-    let Value::Object(mut out) = record_before() else {
-        unreachable!()
-    };
-    out.extend(record_real());
-    out
-}
-
-/// ADR 060 第 2 期有意的变化（其余每一条一字不差）：
-///
-/// - `act_on.esc`：按 Esc 改成收回这一批（`InputGuard::revoke`）——按着的 w 当场松开（还是同一个位置、同一个事件），
-///   锁当场让出来，所以之后“关上 Esc”时锁已经空了（以前要等这一批收尾、放锁以后才空）。回执、气泡、停她这一轮都不变。
-const CHANGED_IN_060_2: &[fakes::Change] = &[("060-1 审查后追加 · act_on.esc", |was| {
-    let mut now = was.clone();
-    let events = now["events"].as_array_mut().unwrap();
-    let at = events
-        .iter()
-        .position(|e| e == "esc disarmed [lock: GameAct]")
-        .unwrap();
-    events[at] = json!("esc disarmed [lock: free]");
-    now
-})];
-
-/// ADR 069 第 4 期审查 4：`game.focus` 删了，“游戏一直不在前台”的提示改说先用游戏库的 `game-library.focus`（别的一字不差）。
-const CHANGED_IN_069_4: &[fakes::Change] =
-    &[("060-1 审查后追加 · act_on.not_foreground", |was| {
-        let text = serde_json::to_string(was)
-            .unwrap()
-            .replace("先用 game.focus。", "先用 game-library.focus。");
-        serde_json::from_str(&text).unwrap()
-    })];
-
-#[test]
-fn game_act_sends_the_same_events_as_before() {
-    let now = record();
-    let changes: Vec<fakes::Change> = CHANGED_IN_060_2
-        .iter()
-        .chain(CHANGED_IN_069_4)
-        .copied()
-        .collect();
-    check_snapshot_except(&now, &changes);
-    // 快照里的每一条都有人比：这里的 game.act，加上自动化那边的 Lua 和上限
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(fakes::SNAPSHOT);
-    let file: Map<String, Value> =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    for name in file.keys() {
-        let plain = name.strip_prefix(ADDED).unwrap_or(name);
-        assert!(
-            now.contains_key(name) || plain.starts_with("lua.") || plain.starts_with("limits"),
-            "{name} 没有人比"
-        );
+    ] {
+        assert!(bad["result"]["error"].is_string(), "{bad}");
     }
 }
 

@@ -17,4 +17,4 @@
 | [SECURITY.md](../SECURITY.md) | 怎么报告安全漏洞 |
 | [CHANGELOG.md](../CHANGELOG.md) | 每个版本玩家能看到的变化 |
 
-旧文档全部在 git tag `docs-before-reset` 里。新 ADR 从 055 开始编号，放 `docs/adr/`。
+旧文档全部在 git tag `docs-before-reset` 里；0.2.0 施工日志已归档至 git tag `archive-0.2.0-notes`。新 ADR 从 055 开始编号，放 `docs/adr/`。

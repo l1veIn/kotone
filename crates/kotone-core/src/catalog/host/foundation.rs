@@ -434,7 +434,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 egress: "none",
                 input: object(&["page"], json!({
                     "page": {"type": "string", "minLength": 12, "maxLength": 200, "description": "页面地址，如 ui://<插件 id>/<页面>、ui://kotone/settings/plugins"},
-                    "params": {"type": "object", "description": super::UI_OPEN_PARAMS_068_9E.0}
+                    "params": {"type": "object", "description": "页面的参数（可选，哪一页要什么写在那个插件的说明里），如 {\"id\": \"…\"}"}
                 })),
                 output: object(&["opened", "uri"], json!({
                     "opened": {"type": "boolean", "description": "已经显示了（false = 放在右侧栏等玩家点，或窗口没回话）"},

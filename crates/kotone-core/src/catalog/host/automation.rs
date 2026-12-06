@@ -85,7 +85,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                         "args": {"type": "object", "description": "到点运行时的入参"}
                     }},
                     "on": {"type": ["object", "null"], "description": "两种写法二选一：游戏事件触发写 event（和 game、match、for、mode、oncePerMatch、cooldownSeconds）；状态条件触发写 state 和 when（和 forSecs、resetWhen）", "properties": {
-                        "event": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "maxLength": 64}, "description": super::ON_EVENT_068_9E.0},
+                        "event": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "maxLength": 64}, "description": "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 <插件 id>.*"},
                         "game": {"type": "string", "maxLength": 64, "description": "只在这个游戏配置上触发；不写 = 任何游戏"},
                         "match": {"type": "object", "description": "对事件 data 的子集匹配，数组表示“或”，如 {\"to\": \"loading\"}、{\"team\": \"enemy\"}；能写进来的条件写进来，程序里判断不满足就 return 的那次也算触发（占掉 oncePerMatch 和冷却）"},
                         "for": {"type": "integer", "minimum": 0, "maximum": 3600, "description": "阶段保持多少秒才触发（只用于 game.phase_changed）"},

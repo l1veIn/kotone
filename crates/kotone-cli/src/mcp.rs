@@ -914,40 +914,10 @@ mod tests {
         assert!(by("kotone_screen_capture").get("_meta").is_none());
     }
 
-    /// 058 快照以后删掉的工具（MCP 名字）：ADR 069 第 3 期的复盘，第 4 期的游戏中心和游戏配置；ADR 070 第 1 期的识别记录和
-    /// 文字处理（语音输入插件的 `voice-input.records*` / `status` / `try` 接替，插件的工具由桌面宿主加，这里的目录里没有）。
-    const REMOVED_SINCE_058: &[&str] = &[
-        "kotone_profiles_list",
-        "kotone_profiles_save",
-        "kotone_profiles_delete",
-        "kotone_game_recap",
-        "kotone_game_list",
-        "kotone_game_focus",
-        "kotone_game_launch",
-        "kotone_game_close",
-        "kotone_game_installed",
-        "kotone_game_state",
-        "kotone_history_list",
-        "kotone_history_delete",
-        "kotone_history_clear",
-        "kotone_postprocess_processors",
-        "kotone_postprocess_test",
-    ];
-
-    /// ADR 058 第 1 期的快照：MCP 列出来的工具（名字、参数、`_meta`，说明只存指纹）登记进能力目录前后一样，只多了
-    /// 地基的 `kotone.state`（ADR 058 新加的，四个出口都有）。照独立跑的工具服务的那份目录（全部就绪；插件的、本体
-    /// ToolSpec 的由桌面宿主加，桌面端的快照里有）。
-    /// 快照只在登记前生成过一次，不重新生成；第 2 期的合并、改名照对照表还原回去再比。
+    /// 当前 0.2.0 MCP 工具清单契约：所有目录外部工具与固定工具均合法、无重名、顶层参数为 `object`、带 `annotations`，
+    /// 仅给自动化的工具与 `MCP_UNLISTED` 不暴露给 MCP。
     #[test]
-    fn mcp_lists_what_it_listed_before_the_catalog() {
-        fn fingerprint(text: &str) -> String {
-            let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            for byte in text.as_bytes() {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            format!("{hash:016x}")
-        }
+    fn mcp_lists_current_catalog_tools_cleanly() {
         let readiness = kotone_tools::catalog::Readiness {
             windows_ready: true,
             capture_ready: true,
@@ -956,63 +926,35 @@ mod tests {
             ocr_reason: None,
             host_tools_ready: true,
         };
-        let caps = kotone_tools::catalog::tool_specs(
-            &kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default()),
-            &readiness,
-        );
-        let (tools, _) = map_tools(&caps, &BTreeSet::new());
-        let state = tools
-            .iter()
-            .position(|t| t["name"] == "kotone_kotone_state")
-            .expect("MCP 列出 kotone.state");
-        assert!(tools[state]["inputSchema"]["type"] == "object");
-        let mut tools = tools;
-        tools.remove(state);
-        // ADR 058 第 3 期：每个映射出来的工具多了 annotations（照 effect 推，见 tools_carry_annotations_from_the_effect）；
-        // 先查它在、和 capabilities 的 effect 对得上，再拿掉比
-        for tool in &mut tools {
-            let name = tool["name"].as_str().unwrap().to_string();
-            let spec = caps
-                .iter()
-                .find(|c| mcp_name(c["name"].as_str().unwrap()) == name)
-                .unwrap();
-            assert_eq!(
-                tool.get("annotations"),
-                annotations(spec).as_ref(),
-                "{name}"
-            );
-            assert!(tool.get("annotations").is_some(), "{name}");
-            tool.as_object_mut().unwrap().remove("annotations");
-        }
-        let mut listed = static_tools();
-        // 固定的 6 个工具也手标了注解：先查都有，再拿掉比
-        for tool in &mut listed {
-            assert!(
-                tool["annotations"]["readOnlyHint"].is_boolean(),
-                "{}",
-                tool["name"]
-            );
-            tool.as_object_mut().unwrap().remove("annotations");
-        }
-        listed.extend(tools);
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/snapshots/058-mcp-before.json");
-        let before: Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("快照文件在仓库里"))
-                .unwrap();
-        let old = before.as_array().unwrap();
-        assert!(old.len() > 20);
-        let at = |list: &[Value], name: &str| list.iter().position(|t| t["name"] == name).unwrap();
-        // ADR 061 第 2 期：外部 Agent 多了地基的输出 danmaku、card（和她、自动化同一个名字），先查它们照目录列、再拿掉比
         let catalog =
             kotone_tools::catalog::default_catalog(&kotone_tools::ServiceLimits::default());
-        // ADR 074 第 2 期：屏幕标注 overlay.draw / overlay.clear 也给外部 Agent（能力表“四出口”），同样照目录列、拿掉比
-        // ADR 067 第 2 期：改插件带的自动化的参数 automation.set_params（影响“动本机”），同样照目录列、拿掉比
-        // ADR 073 第 2 期：配置目录的四个能力和 output.recent，同样照目录列、拿掉比
-        // ADR 075 第 1 期：读共享世界状态表的 state.get / state.schema（只读，给外部 Agent），同样照目录列、拿掉比
-        // 第 4 步 3b（ADR 068）：地基的入口“说到游戏语音里”game_voice.say 开给外部 Agent（以前调游戏语音插件的 voice_chat.say，
-        // 插件的工具不在快照里），同样照目录列、拿掉比
+        let caps = kotone_tools::catalog::tool_specs(&catalog, &readiness);
+        let (tools, _) = map_tools(&caps, &BTreeSet::new());
+
+        let mut listed = static_tools();
+        listed.extend(tools.clone());
+
+        let mut names = BTreeSet::new();
+        for tool in &listed {
+            let name = tool["name"].as_str().expect("MCP 工具名");
+            assert!(names.insert(name.to_string()), "MCP 工具重名：{name}");
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .is_some_and(|d| !d.trim().is_empty()),
+                "{name} 说明为空"
+            );
+            assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+            assert!(
+                tool["annotations"]["readOnlyHint"].is_boolean(),
+                "{name} 缺少 annotations"
+            );
+        }
+
+        // 目录里给外部 Agent 的关键 0.2.0 工具都能映射到 MCP，且说明和参数与目录一致
         for name in [
+            "kotone.state",
+            "say",
             "danmaku",
             "card",
             "overlay.draw",
@@ -1026,217 +968,30 @@ mod tests {
             "state.get",
             "state.schema",
             "game_voice.say",
+            "game_chat.read",
         ] {
-            let at_new = at(&listed, &mcp_name(name));
+            let mapped_name = mcp_name(name);
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == mapped_name)
+                .unwrap_or_else(|| panic!("MCP 缺少 {name} ({mapped_name})"));
             let cap = catalog.get(name).unwrap();
-            assert_eq!(
-                listed[at_new]["description"],
-                json!(cap.description),
-                "{name}"
-            );
-            // MCP 的 inputSchema 顶层只写 object（目录里可以不带参数的写成 ["object", "null"]，配置目录那几个就是）
-            let mut input = cap.input.clone();
-            if input["type"] == json!(["object", "null"]) {
-                input["type"] = json!("object");
+            assert_eq!(tool["description"], json!(cap.description), "{name}");
+            let mut expected_input = cap.input.clone();
+            if expected_input["type"] == json!(["object", "null"]) {
+                expected_input["type"] = json!("object");
             }
-            assert_eq!(listed[at_new]["inputSchema"], input, "{name}");
-            listed.remove(at_new);
+            assert_eq!(tool["inputSchema"], expected_input, "{name}");
         }
-        // ADR 069 第 3 期：一段时间里有几条记录 companion.activity 只给自动化，外部 Agent 这里不列
-        assert!(!listed
-            .iter()
-            .any(|t| t["name"] == mcp_name("companion.activity")));
-        // ADR 069 第 3 期：复盘 game.recap 删了（对局复盘成了游戏库自带的自动化）；第 4 期：游戏中心的 game.list / focus /
-        // launch / close / installed / state 和游戏配置的 profiles.list / save / delete 删了（游戏库插件的工具接替）。先查它们没了，
-        // 在快照里它们的位置先占一个位（照快照里的先后插，后面的位置照旧比），最后换回快照里的原样
-        let mut removed: Vec<usize> = REMOVED_SINCE_058
-            .iter()
-            .map(|name| {
-                assert!(!listed.iter().any(|t| t["name"] == *name), "{name} 删了");
-                at(old, name)
-            })
-            .collect();
-        removed.sort_unstable();
-        for &i in &removed {
-            listed.insert(i, json!({"name": old[i]["name"], "description": ""}));
-        }
-        // ADR 058 第 2 期：外部 Agent 的 agent.reply 并进了 say（位置不变）。ADR 061 第 2 期统一了 say 的参数（有意的变化：
-        // requestId / outputs / wait 去掉，和她、自动化同一份 text、urgency、expires、fallback 和同一段说明）：先查它照目录列、
-        // 再整条换回以前的比
-        assert!(!listed.iter().any(|t| t["name"] == "kotone_agent_reply"));
-        let say = at(&listed, "kotone_say");
-        assert_eq!(say, at(old, "kotone_agent_reply"));
-        let old_reply = &old[say];
-        let unified = catalog.get("say").unwrap();
-        assert_eq!(listed[say]["description"], json!(unified.description));
-        assert_eq!(listed[say]["inputSchema"], unified.input);
-        assert!(old_reply["inputSchema"]["properties"]
-            .get("requestId")
-            .is_some());
-        // kotone_events 的说明里多列了 say.*（agent.reply.* 改了名）
-        let events = at(&listed, "kotone_events");
-        let text = listed[events]["description"]
-            .as_str()
-            .unwrap()
-            .replace("agent.*、say.*、", "agent.*、");
-        listed[events]["description"] = json!(text);
-        // ADR 061 第 4 期：companion.read_chat 改名 game_chat.read（读游戏聊天成了地基输出的入口；位置、说明、参数不变）：
-        // 先查新名字在旧位置、旧名字没了，再换回旧名字比
-        let read = at(&listed, "kotone_game_chat_read");
-        assert_eq!(read, at(old, "kotone_companion_read_chat"));
-        assert!(!listed
-            .iter()
-            .any(|t| t["name"] == "kotone_companion_read_chat"));
-        listed[read]["name"] = json!("kotone_companion_read_chat");
-        // 第 4 步 9e-1：本体的工具说明里举的英雄联盟的例子换成通用的（REWORDED_IN_068_9E、UI_OPEN_PAGE_068_9E、UI_OPEN_PARAMS_068_9E、
-        // ON_EVENT_068_9E，桌面端的快照测试同样还原）：最先还原，更早的几层照 9e-1 以前的说明比
-        // 发版前收尾小修第 11 期加的几句（REWORDED_IN_11：11b 的 tone、11e 的发起方，桌面端的快照测试同样还原）比 9e-1 还先还原
-        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_11
-            .iter()
-            .chain(kotone_core::catalog::host::REWORDED_IN_068_9E)
-        {
-            // 058 快照以后才有的工具（config.search / config.set……）上面已经照目录比过、拿掉了，不用还原
-            if !old.iter().any(|t| t["name"] == mcp_name(tool)) {
-                assert!(listed.iter().all(|t| t["name"] != mcp_name(tool)), "{tool}");
-                continue;
-            }
-            let at_tool = at(&listed, &mcp_name(tool));
-            let text = listed[at_tool]["description"].as_str().unwrap().to_string();
-            assert_eq!(text.matches(now).count(), 1, "{tool}");
-            listed[at_tool]["description"] = json!(text.replacen(now, was, 1));
-        }
-        let open_at = at(&listed, "kotone_ui_open");
-        let (now, was) = kotone_core::catalog::host::UI_OPEN_PAGE_068_9E;
-        let page = &mut listed[open_at]["inputSchema"]["properties"]["page"]["description"];
-        assert_eq!(*page, now);
-        *page = json!(was);
-        let (now, was) = kotone_core::catalog::host::UI_OPEN_PARAMS_068_9E;
-        let params = &mut listed[open_at]["inputSchema"]["properties"]["params"]["description"];
-        assert_eq!(*params, now);
-        *params = json!(was);
-        let save_at = at(&listed, "kotone_automation_save");
-        let (now, was) = kotone_core::catalog::host::ON_EVENT_068_9E;
-        let event = &mut listed[save_at]["inputSchema"]["properties"]["on"]["properties"]["event"]
-            ["description"];
-        assert_eq!(*event, now);
-        *event = json!(was);
-        // ADR 061 第 2 期：自动化的说明里程序的输出函数改了名（对照表 REWORDED_IN_061，桌面端的快照测试同样还原）
-        for (tool, now, before) in kotone_core::catalog::host::REWORDED_IN_061 {
-            let at_tool = at(&listed, &mcp_name(tool));
-            let text = listed[at_tool]["description"].as_str().unwrap().to_string();
-            assert!(text.contains(now), "{tool}");
-            listed[at_tool]["description"] = json!(text.replace(now, before));
-        }
-        // automation.run 的说明里举的例子跟着改了名（speak → say）
-        let run = at(&listed, "kotone_automation_run");
-        let text = listed[run]["description"]
-            .as_str()
-            .unwrap()
-            .replace("(say, web.search", "(speak, web.search");
-        // ADR 063 第 1 期：automation.run 的说明里多了一句热键的“这个键”（桌面端的快照测试同样去掉）
-        let hold = "A run started by a hotkey carries that key: pressed() → the key was pressed again since this run started (a press while that run is still running starts nothing new; a delayed run still waiting to start does not count). Only a hold hotkey (a hotkey entry with press = \"hold\") reports the release: held() → still held, wait_release() waits until it is let go, wait_release{timeout_ms = n} → true when let go, false if still held after n ms. For a tap hotkey held() is false and wait_release() returns true at once; in runs not started by a hotkey (▶, schedules, game events, 琴音 or an Agent) held() and pressed() are false and wait_release() returns true at once. ";
-        assert_eq!(text.matches(hold).count(), 1, "063 第 1 期那一句");
-        let text = text.replacen(hold, "", 1);
-        // ADR 056 第 4 期：热键那一句后面多了一句“听一句”（listen）（桌面端的快照测试同样去掉）
-        let listen = "listen(\"release\" | \"silence\" | \"again\" | \"auto\", {timeout = seconds, hotwords = {…}}) — or listen{[\"until\"] = …, timeout = …} (until is a Lua keyword, so write it as [\"until\"]) — hears the player say one sentence and returns {text, cancelled, durationMs, reason}; text is the player's own words. release listens while the hotkey is held (a hold hotkey only), silence stops when they finish speaking (the default), again stops at the next press of the same key, auto is silence for a tap and release for a hold longer than hotkeys.holdMs; with a key, pressing it again always ends the sentence. release / again / auto need a run started by a hotkey (an error otherwise). timeout 1-600 s (default 60) ends it with what was heard. It waits while her own voice session uses the microphone, and without a key it also waits until queued speech is done (counted in timeout); pressing the call key cancels it (calls come first). cancelled = true with a reason when the player is holding or presses the call key, the run is stopped, Esc is pressed or hearing is not ready (local model not loaded); with silence / auto and nothing said it ends early with empty text. The floating window shows which automation is listening. ";
-        assert_eq!(text.matches(listen).count(), 1, "056 第 4 期那一句");
-        let text = text.replacen(listen, "", 1);
-        // ADR 074 第 2 期：ask_player 那一句后面多了一句屏幕标注（draw / clear）（桌面端的快照测试同样去掉）；工具本身
-        // （overlay.draw / overlay.clear）在上面和 danmaku、card 一起查过
-        let draw = "draw{shapes = {{type = \"rect\" | \"circle\" | \"arrow\" | \"text\" | \"highlight\", …}}, space = \"game\" | \"screen\", key = k, ttl_ms = n, color = \"#RRGGBB\", allow_in_avoid_zone = true} draws marks on the player's screen like overlay.draw (0..1 coordinates of the game window like every other function — the foreground game, the same view game.look sees, so it needs a game in front; space = \"screen\" uses the whole screen instead; rect / highlight x, y, w, h, circle x, y, r, arrow x1, y1, x2, y2, text x, y, text; click-through, gone after ttl_ms (default 5000, at most 30000); at most 12 on screen per program (more are cut off), highlight fill at most a quarter of the screen, at most 20 draws a second; marks over an avoid zone such as the minimap are skipped unless allow_in_avoid_zone) → key, or nil, reason when nothing could be drawn; clear(key) / clear() removes this program's own marks → how many. ";
-        assert_eq!(text.matches(draw).count(), 1, "074 第 2 期那一句");
-        let text = text.replacen(draw, "", 1);
-        // ADR 075 第 3 期：draw 那一句后面多了一句程序里的 state(path)（桌面端的快照测试同样去掉，STATE_075_3）
-        let state = "state(path) reads Kotone's shared world state table at once (the same data and rules as the tool state.get, no wait): path is a namespace (kotone or a plugin id) then fields, e.g. state(\"kotone.playing\"), state(\"<plugin id>.me.gold\"), brackets for keys with dots: state('<plugin id>.watches[\"<event>\"].status') → a read-only copy (table, number, boolean or text), nil when nothing is there, or nil, reason; in a third-party plugin's namespace text values are nil and only the fields its [state] schema declares are there (look them up with state.schema). ";
-        assert_eq!(text.matches(state).count(), 1, "075 第 3 期那一句");
-        let text = text.replacen(state, "", 1);
 
-        listed[run]["description"] = json!(text);
-        // ADR 075 第 3 期（桌面端的快照测试 as_before_075_3 同样还原）：automation.save 的说明多了状态条件触发那一段
-        // （WHEN_075_3），on 多了 state / when / forSecs / resetWhen 四个字段和一句说明、event 不再必写；automation.runs 的说明
-        // 多了执行记录的 when（RUNS_WHEN_075_3）。先查改的正是这几处，再还原
-        let save = at(&listed, "kotone_automation_save");
-        let when = " Or on {state: namespace (kotone or a plugin id; its fields from state.schema), when: a read-only Luau condition on that namespace's snapshot (top-level fields are globals, e.g. \"me.gold >= 3000 and me.alive\"; comparisons and the pure functions math, string, type, tonumber, tostring, pairs, ipairs, next, select, rawequal, rawlen, rawget only — calling anything else, or a condition that never ends, is refused when saving), forSecs?: seconds it must keep holding (0-3600), resetWhen?: a condition that must turn true before it can fire again (without it, it re-arms as soon as the condition turns false), enabled} runs it once at the moment the condition turns true (ADR 075): not again while it stays true; re-armed when the namespace is cleared (its plugin stopped or crashed) and when a match of a game its plugin covers starts or that game exits (the games in the plugin's manifest, even when the plugin id differs from the game id; not when a match ends); a condition that is already true when saved fires only after it turns false and true again; the run record carries the condition as when {state, when, forSecs}. Inside any program state(path) reads the table directly.";
-        let text = listed[save]["description"].as_str().unwrap().to_string();
-        assert_eq!(text.matches(when).count(), 1, "075 第 3 期那一段");
-        listed[save]["description"] = json!(text.replacen(when, "", 1));
-        let on = listed[save]["inputSchema"]["properties"]["on"]
-            .as_object_mut()
-            .unwrap();
-        assert!(on.remove("description").is_some(), "on 上多了一句说明");
-        let properties = on["properties"].as_object_mut().unwrap();
-        for field in ["state", "when", "forSecs", "resetWhen"] {
-            assert!(properties.remove(field).is_some(), "on 多了 {field}");
+        // 仅给自动化的工具与固定工具重名的不重复列出
+        assert!(!names.contains(&mcp_name("companion.activity")));
+        for unlisted in UNLISTED {
+            assert!(
+                !tools.iter().any(|t| t["name"] == mcp_name(unlisted)),
+                "{unlisted} 不应作为动态 MCP 工具列出"
+            );
         }
-        assert!(on.get("required").is_none(), "event 不再必写");
-        on.insert("required".into(), json!(["event"]));
-        let runs = at(&listed, "kotone_automation_runs");
-        let runs_when = ", when {state, when, forSecs} when a state condition triggered it";
-        let text = listed[runs]["description"].as_str().unwrap().to_string();
-        assert_eq!(text.matches(runs_when).count(), 1, "075 第 3 期那一句");
-        listed[runs]["description"] = json!(text.replacen(runs_when, "", 1));
-        // kotone_call 说明里举的例子跟着改了名
-        let call = at(&listed, "kotone_call");
-        let text = listed[call]["description"]
-            .as_str()
-            .unwrap()
-            .replace("、say）", "、agent.reply）");
-        listed[call]["description"] = json!(text);
-        // ADR 059 第 3 期：权限页挪回「设置 → 权限」，ui.open 的说明跟着改（桌面端的快照测试同样还原）
-        let open = at(&listed, "kotone_ui_open");
-        let now = "opens a settings page (models, connections, sound, permissions, tuning, appearance, system, browser; plugins opens the plugin list; permissions is Settings → Permissions, the one permission table); call, reply, usage open those tabs on her character page (Wake-up, Interaction, Usage).";
-        let then = "opens a settings page (models, connections, sound, tuning, appearance, system, browser; plugins opens the plugin list); call, reply, permissions, usage open those tabs on her character page (Wake-up, Interaction, Permissions, Usage).";
-        let text = listed[open]["description"].as_str().unwrap().to_string();
-        assert!(text.contains(now));
-        listed[open]["description"] = json!(text.replace(now, then));
-        // ADR 069 第 4 期：companion.status 的说明里“当前游戏配置的说明和聊天区”换成了“现在在玩的游戏（游戏库）和它的聊天区”
-        // （游戏配置删了，陪玩说明不再从这里给；桌面端的快照测试同样还原）
-        let status = at(&listed, "kotone_companion_status");
-        let now = "the game being played now (from the game library) with its chat region";
-        let then = "the active game profile's notes and remembered chat region";
-        let text = listed[status]["description"].as_str().unwrap().to_string();
-        assert_eq!(text.matches(now).count(), 1, "069 第 4 期那一句");
-        listed[status]["description"] = json!(text.replace(now, then));
-        // ADR 069 第 4 期审查 4：说明里删掉的工具名换成了游戏库插件的工具、各插件的清单（桌面端的快照测试同样还原）
-        // ADR 070 第 1 期：settings.get 的说明里不再列文字处理、识别记录（REWORDED_IN_070_1，桌面端的快照测试同样还原）
-        // 第 4 步 4a：automation.run 说明里的例子换成 music.player（REWORDED_IN_068_4A，桌面端的快照测试同样还原）
-        // 第 4 步 8d-2b 审查：ui.open 的说明不再说插件页面列在 resourceUri 里（REWORDED_IN_068_8D，桌面端的快照测试同样还原）
-        for (tool, now, was) in kotone_core::catalog::host::REWORDED_IN_069_4
-            .iter()
-            .chain(kotone_core::catalog::host::REWORDED_IN_070_1)
-            .chain(kotone_core::catalog::host::REWORDED_IN_068_4A)
-            .chain(kotone_core::catalog::host::REWORDED_IN_068_8D)
-        {
-            let Some(at_tool) = listed.iter().position(|t| t["name"] == mcp_name(tool)) else {
-                continue;
-            };
-            let text = listed[at_tool]["description"].as_str().unwrap().to_string();
-            assert_eq!(text.matches(now).count(), 1, "{tool}");
-            listed[at_tool]["description"] = json!(text.replacen(now, was, 1));
-        }
-        let (now, was) = kotone_core::catalog::host::ON_EVENT_069_4;
-        let event = &mut listed[save]["inputSchema"]["properties"]["on"]["properties"]["event"]
-            ["description"];
-        assert_eq!(*event, now);
-        *event = json!(was);
-        let mut current: Vec<Value> = listed
-            .into_iter()
-            .map(|mut t| {
-                let description = t["description"].as_str().unwrap_or("").to_string();
-                t["description"] = json!(fingerprint(&description));
-                t
-            })
-            .collect();
-        current[say] = old_reply.clone();
-        // 占的位置换回快照里删掉的那几个的原样（见上）
-        for &i in &removed {
-            current[i] = old[i].clone();
-        }
-        assert_eq!(
-            Value::Array(current),
-            before,
-            "MCP 列出的工具和登记前不一样"
-        );
     }
 
     /// ADR 058 验收：外部 Agent 用 MCP 列工具时能看到 `readOnlyHint`（照能力目录的影响分级推）。

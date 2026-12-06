@@ -68,14 +68,6 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         3,
         "升级时认得以前内置的两条英雄联盟自动化（ADR 067 第 5 期）；同上",
     ),
-    // ---- 长期：快照还原表里已经发出去的旧原文（快照不重新生成，四个出口的快照测试照它还原回去再比）----
-    (
-        "crates/kotone-core/src/catalog/host/mod.rs",
-        11,
-        "还原表里以前的说明：REWORDED_IN_068_9E 的四段和 UI_OPEN_PAGE_068_9E（9e-1 以前举的 lol.shout、lol.scout、lol.*、\
-         ui://lol/…、ui://kotone/lol/match）、REWORDED_IN_068_8D 的两段（8d-2b 审查前后的 ui.open）、ON_EVENT_069_4 的两段\
-         （on.event 的 lol.*）、REWORDED_IN_061 的 automation.run 那两段（lol.scout）；快照还在就留着",
-    ),
 ];
 
 /// 游戏中心、游戏配置的名字还能出现的地方：（文件，为什么）。
@@ -84,14 +76,6 @@ const OLD_NAMES_ALLOWED: &[(&str, &str)] = &[
     (
         "crates/kotone-core/src/upgrade.rs",
         "升级时丢掉的旧设置 activeProfileId（DROPPED_SETTINGS）",
-    ),
-    (
-        "crates/kotone-core/src/config/foundation.rs",
-        "配置目录对 073 快照的测试：activeProfileId 是 073 以后删掉的设置",
-    ),
-    (
-        "crates/kotone-core/src/config/describe_before_073.json",
-        "073 以前的配置说明快照（不重新生成）",
     ),
     (
         "crates/kotone-core/src/settings.rs",
