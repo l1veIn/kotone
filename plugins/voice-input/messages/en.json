@@ -154,7 +154,7 @@
   "屏蔽词 + 翻译": "Blocked words + translation",
   "屏蔽词 + 润色 + 翻译": "Blocked words + polish + translation",
   "在聊天里留一张卡片": "Leave a card in the chat",
-  "开着：发出去了、没发出去都在 Kotone 的聊天里留一张卡片（同一张原地更新），没发出去的卡片上能点“重发”。关了：只在悬浮窗上显示。": "On: whether it was sent or not, a card is left in Kotone's chat (the same card is updated); a card for words not sent has Resend. Off: shown only in the floating window.",
+  "开着：发出去了、没发出去都在 Kotone 的聊天里留一张卡片，没发出去的卡片上能点“重发”。关了：只在悬浮窗上显示。": "On: whether it was sent or not, a card is left in Kotone's chat; a card for words not sent has Resend. Off: shown only in the floating window.",
   "让{名字}知道我发了什么": "Let {名字} know what I sent",
   "开着：卡片上那一句也告诉{名字}（她下一轮看得到你发了什么）。关着（默认）：你自己说的话不告诉她。要先开着“在聊天里留一张卡片”。": "On: the card's sentence is also told to {名字} (she sees what you sent next time). Off (default): what you say yourself is not told to her. Needs Leave a card in the chat on.",
   "切换频道": "Switch channel",

@@ -9,7 +9,8 @@
 //!   `automation/lol_tests.rs` 的 `DIFFERENT`），挪到最后这一路留着、测试照查。
 //!   上一次的内容记在内存里，Kotone 重启以后去当前对话里找。一次只处理一张（[`serial`]）。
 //! - **发到哪段对话**：新的发到当前对话（是主会话的话）；没有就最近的主会话；一段都没有就开一段新的
-//!   （[`target_conversation`]，和复盘那条同一个）。更新改在（挪到）上一次那段对话里（那一条在哪段对话就是哪段）。
+//!   （[`target_conversation`]，和复盘那条同一个）。普通卡片（`Sender::Card`）只在当前对话里原地更新或挪到最后，
+//!   玩家切到新对话后不再回写旧对话，直接按新卡落进当前对话；配置改动的回执（`Sender::Receipt`）撤销时照旧更新原回执卡。
 //! - **什么时候记进对话**：照“她正忙时插进来”的规矩（`when_free.rs`）：她空着就马上记；不空就排着，卡片照样马上显示
 //!   （界面事件 [`PUSH_EVENT`]），空下来再把卡片和给她的那句一起追加。原地更新、挪到最后：那段对话不在跑就马上改，在跑
 //!   就排着、这一轮结束再改；还排着的直接换掉。不插进正在跑的那一轮，也不叫她开口（ADR 039 D3）。
@@ -413,19 +414,8 @@ fn post_from(
     let _one = serial().lock().unwrap();
     let id = records::id(plugin, &post.key);
     let remembered = desk().lock().unwrap().record(&id).cloned();
-    let previous = match remembered {
-        Some(r) => Some(r),
-        // 卡片没带 key 的每张都是新的（带执行记录 id / 新编号）：不用去对话里找
-        None if matches!(
-            from,
-            Sender::Card { fresh: true, .. } | Sender::Receipt { fresh: true, .. }
-        ) =>
-        {
-            None
-        }
-        // 内存里没有（Kotone 重启过）：看当前对话里有没有
-        None => looked_up(app, &id)?,
-    };
+    let store = store(app)?;
+    let previous = resolve_previous(&store, remembered, &from, &id)?;
     let mut record = post.record(plugin, plugin_name);
     if let Sender::Receipt { receipt, .. } = &from {
         record["receipt"] = receipt.clone();
@@ -638,13 +628,48 @@ fn push_record(notice: &Message) -> &Value {
     records::record_of(notice).unwrap_or(&EMPTY)
 }
 
-/// 内存里没有这张（Kotone 重启过）：去当前对话里找上一次那条（卡片、旧的自动卡片都认得）。
-fn looked_up(app: &AppHandle, id: &str) -> Result<Option<Record>, String> {
-    let store = store(app)?;
-    let target = target_conversation(&store)?;
+/// 在指定对话里找上一次那条（卡片、旧的自动卡片都认得）。
+fn find_in_conversation(
+    store: &ConversationStore,
+    conversation: &str,
+    id: &str,
+) -> Result<Option<Record>, String> {
     Ok(store
-        .load(&target)?
-        .and_then(|c| records::find(&c.messages, id).and_then(|m| Record::of(&target, m))))
+        .load(conversation)?
+        .and_then(|c| records::find(&c.messages, id).and_then(|m| Record::of(conversation, m))))
+}
+
+/// 查这张卡片上一次的记录，供 [`records::decide`] 判断是新放、原地更新、挪到最后还是没变。
+///
+/// - `Sender::Card` 不跨会话回写：先看当前目标会话（[`target_conversation`]）。若 `desk` 记着的上一次
+///   在别的会话里（玩家已经切到了新会话），不要回写旧会话，改为只在当前会话里查找（新会话里没有即返回
+///   `None`，按新卡片落进当前会话，再由调用方把 `desk` 里的记录更新指向新会话）。
+/// - `Sender::Receipt`（配置改动回执）撤销时必须照旧原地更新原回执卡，即使玩家已经切到新会话也保留
+///   `desk` 里的跨会话记录。
+fn resolve_previous(
+    store: &ConversationStore,
+    remembered: Option<Record>,
+    from: &Sender,
+    id: &str,
+) -> Result<Option<Record>, String> {
+    match from {
+        Sender::Card { fresh: true, .. } => Ok(None),
+        Sender::Card { fresh: false, .. } => {
+            let current = target_conversation(store)?;
+            match remembered {
+                Some(r) if r.conversation == current => Ok(Some(r)),
+                _ => find_in_conversation(store, &current, id),
+            }
+        }
+        Sender::Receipt { fresh: true, .. } => Ok(remembered),
+        Sender::Receipt { fresh: false, .. } => match remembered {
+            Some(r) => Ok(Some(r)),
+            None => {
+                let current = target_conversation(store)?;
+                find_in_conversation(store, &current, id)
+            }
+        },
+    }
 }
 
 /// 新的一张记进对话的样子：卡片那条（`Notice`，不发给模型）+ 给她的那句（带了 `tell_her` 才有，ADR 061）。来源名
@@ -1390,6 +1415,450 @@ mod tests {
         assert_eq!(extra["by"]["kind"], "automation");
         assert_eq!(extra["byName"], "a-1");
         assert!(extra.get("undoneByName").is_none());
+    }
+
+    /// 内存与对话存储这一层的发卡/更新/挪动流程（不含 `AppHandle` 的事件推送与悬浮窗），
+    /// 与 [`post_from`] 共用 [`resolve_previous`]、[`records::decide`] 和 `when_free::*_locked`。
+    #[allow(clippy::too_many_arguments)]
+    fn post_in_store(
+        inner: &Mutex<Inner>,
+        store: &ConversationStore,
+        desk: &mut records::Desk,
+        from: &Sender,
+        plugin: &str,
+        plugin_name: &str,
+        post: &Post,
+        at_ms: u64,
+    ) -> Result<(Outcome, String), String> {
+        let id = records::id(plugin, &post.key);
+        let mut record = post.record(plugin, plugin_name);
+        if let Sender::Receipt { receipt, .. } = from {
+            record["receipt"] = receipt.clone();
+        }
+        let hash = records::content_hash(&record);
+        let previous = resolve_previous(store, desk.record(&id).cloned(), from, &id)?;
+        let (outcome, conversation, saved_at_ms) = match records::decide(previous, hash, post.alert)
+        {
+            Decision::Unchanged => return Ok((Outcome::Unchanged, String::new())),
+            Decision::Post => {
+                let conversation = target_conversation(store)?;
+                let messages = new_messages(from, post, record, at_ms);
+                let posted = super::when_free::post_locked(
+                    inner,
+                    store,
+                    desk,
+                    &conversation,
+                    &messages,
+                    IfBusy::Wait,
+                    true,
+                );
+                if posted == Posted::Gone {
+                    desk.forget(&id);
+                    return Err("那段对话刚被删了".into());
+                }
+                (Outcome::Posted, conversation, at_ms)
+            }
+            Decision::Update(previous) => {
+                let mut updated = record.clone();
+                updated["updatedAtMs"] = json!(at_ms);
+                let notice = records::notice(plugin_name, updated, previous.at_ms);
+                let conversation = previous.conversation;
+                match super::when_free::replace_queued_locked(
+                    inner,
+                    store,
+                    desk,
+                    &conversation,
+                    &notice,
+                ) {
+                    Posted::Gone => {
+                        desk.forget(&id);
+                        let conversation = target_conversation(store)?;
+                        let messages = new_messages(from, post, record, at_ms);
+                        super::when_free::post_locked(
+                            inner,
+                            store,
+                            desk,
+                            &conversation,
+                            &messages,
+                            IfBusy::Wait,
+                            true,
+                        );
+                        (Outcome::Posted, conversation, at_ms)
+                    }
+                    _ => (Outcome::Updated, conversation, previous.at_ms),
+                }
+            }
+            Decision::Move(previous) => {
+                let mut moved_record = record.clone();
+                moved_record["updatedAtMs"] = json!(at_ms);
+                let notice = records::notice(plugin_name, moved_record, at_ms);
+                let mut moved = vec![notice];
+                if let Some(summary) = post.for_her() {
+                    moved.push(note_for(from, summary, at_ms));
+                }
+                let conversation = previous.conversation;
+                match super::when_free::move_queued_locked(
+                    inner,
+                    store,
+                    desk,
+                    &conversation,
+                    &moved,
+                ) {
+                    Posted::Gone => {
+                        desk.forget(&id);
+                        let conversation = target_conversation(store)?;
+                        let messages = new_messages(from, post, record, at_ms);
+                        super::when_free::post_locked(
+                            inner,
+                            store,
+                            desk,
+                            &conversation,
+                            &messages,
+                            IfBusy::Wait,
+                            true,
+                        );
+                        (Outcome::Posted, conversation, at_ms)
+                    }
+                    _ => (Outcome::Updated, conversation, at_ms),
+                }
+            }
+        };
+        desk.remember(
+            id,
+            Record {
+                conversation: conversation.clone(),
+                at_ms: saved_at_ms,
+                hash,
+                legacy: false,
+            },
+        );
+        Ok((outcome, conversation))
+    }
+
+    fn new_main_conversation(store: &ConversationStore) -> String {
+        let mut c = store.create();
+        store.save(&mut c).unwrap();
+        store.set_current(Some(&c.id)).unwrap();
+        c.id
+    }
+
+    fn card_texts(store: &ConversationStore, conversation: &str) -> Vec<String> {
+        store
+            .load(conversation)
+            .unwrap()
+            .unwrap()
+            .messages
+            .iter()
+            .filter_map(|m| records::record_of(m))
+            .map(|r| {
+                r["line"]["cells"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// 同一会话内同 key 的 `Sender::Card` 仍原地更新（不追加新条、内容更新），带 `alert` 的照旧挪到末尾。
+    #[test]
+    fn same_key_card_still_updates_in_place_within_the_same_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+        let inner = Mutex::new(Inner::default());
+        let mut desk = records::Desk::default();
+        let c1 = new_main_conversation(&store);
+
+        let from = automation(Some("a-1"), "状态", "run-1", 1);
+        let (plugin, plugin_name, _, _) = from.shape();
+        let (key, fresh) = from.key(Some("status"));
+        assert!(!fresh);
+        let sender = Sender::Card {
+            source: plugin_name.clone(),
+            in_text: from.in_text(),
+            fresh,
+        };
+
+        let first = card_push(&from, &key, &card("第一版", Some("status"), false), None);
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &first,
+                100
+            )
+            .unwrap(),
+            (Outcome::Posted, c1.clone())
+        );
+
+        let second = card_push(&from, &key, &card("第二版", Some("status"), false), None);
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &second,
+                200
+            )
+            .unwrap(),
+            (Outcome::Updated, c1.clone())
+        );
+        assert_eq!(card_texts(&store, &c1), ["第二版"]);
+
+        // 带 alert 的更新也在同一会话里挪到末尾
+        let mut alert_post = card_push(&from, &key, &card("第三版", Some("status"), false), None);
+        alert_post.alert = true;
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &alert_post,
+                300,
+            )
+            .unwrap(),
+            (Outcome::Updated, c1.clone())
+        );
+        assert_eq!(card_texts(&store, &c1), ["第三版"]);
+        assert_eq!(
+            desk.record(&records::id(&plugin, &key))
+                .unwrap()
+                .conversation,
+            c1
+        );
+    }
+
+    /// 切换到新会话后，同 key 的 `Sender::Card` 落进新会话成为新卡、不回写旧会话，并更新 `desk` 指向新会话；
+    /// 即使内容相同或带 `alert` 也不会回写旧会话或静默丢弃。
+    #[test]
+    fn switching_conversation_posts_same_key_card_as_new_in_current_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+        let inner = Mutex::new(Inner::default());
+        let mut desk = records::Desk::default();
+        let c1 = new_main_conversation(&store);
+
+        let from = automation(Some("a-1"), "状态", "run-1", 1);
+        let (plugin, plugin_name, _, _) = from.shape();
+        let (key, fresh) = from.key(Some("status"));
+        let id = records::id(&plugin, &key);
+        let sender = Sender::Card {
+            source: plugin_name.clone(),
+            in_text: from.in_text(),
+            fresh,
+        };
+
+        let first = card_push(
+            &from,
+            &key,
+            &card("旧会话卡片", Some("status"), false),
+            None,
+        );
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &first,
+                100
+            )
+            .unwrap(),
+            (Outcome::Posted, c1.clone())
+        );
+        assert_eq!(desk.record(&id).unwrap().conversation, c1);
+
+        // 切换到新会话 c2
+        let c2 = new_main_conversation(&store);
+        assert_ne!(c1, c2);
+
+        // 同 key、不同内容（且即使带 alert）：应落进 c2 成新卡，绝不修改 c1
+        let mut in_c2 = card_push(
+            &from,
+            &key,
+            &card("新会话卡片", Some("status"), false),
+            None,
+        );
+        in_c2.alert = true;
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &in_c2,
+                200
+            )
+            .unwrap(),
+            (Outcome::Posted, c2.clone())
+        );
+        assert_eq!(
+            card_texts(&store, &c1),
+            ["旧会话卡片"],
+            "旧会话内容不被回写"
+        );
+        assert_eq!(card_texts(&store, &c2), ["新会话卡片"], "新卡片落进新会话");
+        assert_eq!(
+            desk.record(&id).unwrap().conversation,
+            c2,
+            "desk 记录已更新指向新会话"
+        );
+
+        // 随后在 c2 内继续用同 key 更新：原地更新 c2，仍不动 c1
+        let in_c2_v2 = card_push(
+            &from,
+            &key,
+            &card("新会话卡片 v2", Some("status"), false),
+            None,
+        );
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &in_c2_v2,
+                300,
+            )
+            .unwrap(),
+            (Outcome::Updated, c2.clone())
+        );
+        assert_eq!(card_texts(&store, &c1), ["旧会话卡片"]);
+        assert_eq!(card_texts(&store, &c2), ["新会话卡片 v2"]);
+
+        // 再切到 c3，发相同内容也应作为新卡落进 c3（不能被旧会话的 hash 当成 Unchanged 吞掉）
+        let c3 = new_main_conversation(&store);
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender,
+                &plugin,
+                &plugin_name,
+                &in_c2_v2,
+                400,
+            )
+            .unwrap(),
+            (Outcome::Posted, c3.clone())
+        );
+        assert_eq!(card_texts(&store, &c2), ["新会话卡片 v2"]);
+        assert_eq!(card_texts(&store, &c3), ["新会话卡片 v2"]);
+        assert_eq!(desk.record(&id).unwrap().conversation, c3);
+    }
+
+    /// 切换到新会话后，`Sender::Receipt` 配置回执的撤销仍能原地更新原来那段会话里的回执卡，不发到新会话。
+    #[test]
+    fn config_receipt_undo_still_updates_original_conversation_after_switch() {
+        use kotone_core::catalog::Caller;
+        use kotone_core::config::ops::Item;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+        let inner = Mutex::new(Inner::default());
+        let mut desk = records::Desk::default();
+        let c1 = new_main_conversation(&store);
+
+        let her = Caller::companion();
+        let items = [Item {
+            key: "kotone.output.speech.merge_window_ms".into(),
+            label: "低紧急度提醒合并等待".into(),
+            before: json!(300),
+            after: json!(800),
+            switch: false,
+        }];
+        let summary = "把低紧急度提醒合并等待 300 → 800 毫秒";
+        let applied = ConfigReceipt {
+            change_id: "cfg-9",
+            by: &her,
+            items: &items,
+            summary,
+            reason: "测试",
+            reverts: None,
+            undone: None,
+        };
+        let (post, extra) = config_receipt_push(&applied);
+        let sender_applied = Sender::Receipt {
+            receipt: extra,
+            fresh: true,
+        };
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender_applied,
+                CONFIG_RECEIPT_PLUGIN,
+                CONFIG_RECEIPT_NAME,
+                &post,
+                100,
+            )
+            .unwrap(),
+            (Outcome::Posted, c1.clone())
+        );
+
+        // 切到新会话 c2 后撤销 cfg-9
+        let c2 = new_main_conversation(&store);
+        let player = Caller::Player;
+        let undone = ConfigReceipt {
+            undone: Some((&player, "cfg-10")),
+            ..applied
+        };
+        let (post_undone, extra_undone) = config_receipt_push(&undone);
+        let sender_undone = Sender::Receipt {
+            receipt: extra_undone,
+            fresh: false,
+        };
+        assert_eq!(
+            post_in_store(
+                &inner,
+                &store,
+                &mut desk,
+                &sender_undone,
+                CONFIG_RECEIPT_PLUGIN,
+                CONFIG_RECEIPT_NAME,
+                &post_undone,
+                200,
+            )
+            .unwrap(),
+            (Outcome::Updated, c1.clone())
+        );
+        assert_eq!(card_texts(&store, &c1), [format!("已撤销：{summary}")]);
+        assert!(
+            card_texts(&store, &c2).is_empty(),
+            "撤销不应在新会话多出一张回执"
+        );
+        let rec = store
+            .load(&c1)
+            .unwrap()
+            .unwrap()
+            .messages
+            .iter()
+            .find_map(records::record_of)
+            .cloned()
+            .unwrap();
+        assert_eq!(rec["receipt"]["state"], "reverted");
+        assert_eq!(
+            desk.record(&records::id(CONFIG_RECEIPT_PLUGIN, "cfg-9"))
+                .unwrap()
+                .conversation,
+            c1
+        );
     }
 
     /// 配置改动的回执不记进最近的输出（`output.recent`）：它是改设置的结果，不是谁在往外说话；卡片照记。

@@ -45,7 +45,7 @@ tags = ["文字处理", "润色", "翻译"]
 id = "card"
 type = "boolean"
 label = "在聊天里留一张卡片"
-description = "开着：发出去了、没发出去都在 Kotone 的聊天里留一张卡片（同一张原地更新），没发出去的卡片上能点“重发”。关了：只在悬浮窗上显示。"
+description = "开着：发出去了、没发出去都在 Kotone 的聊天里留一张卡片，没发出去的卡片上能点“重发”。关了：只在悬浮窗上显示。"
 default = true
 tags = ["卡片"]
 
@@ -82,12 +82,12 @@ local function clip(text, n)
   return s
 end
 
--- 卡片：同一张原地更新；“让她知道”开着才带 tell_her；没发出去、有识别记录的带“重发”按钮的那一页
+-- 卡片：说一句发一句（不原地覆盖）；“让她知道”开着才带 tell_her；没发出去、有识别记录的带“重发”按钮的那一页
 local function post(summary, failed)
   if not args.card then
     return
   end
-  local c = { summary = clip(summary, 40), key = "voice-input.last" }
+  local c = { summary = clip(summary, 40) }
   if args.tell_her then
     c.tell_her = true
   end

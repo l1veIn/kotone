@@ -153,9 +153,9 @@ fn esc_stop(vk: u32, down: bool, injected: bool, extra_info: usize) -> bool {
     }
 }
 
-/// `SendInput` 探测事件的专用标记（ASCII "KTNP"）。优先用于标识探测来源；
-/// 兼容会清除 flags/extraInfo 的输入过滤器时，短暂 probe 槽内也接受 F24 键码。
-const PROBE_EXTRA_INFO: usize = 0x4B54_4E50;
+/// 探测事件键码：F24 在普通键盘上不存在，发送时 `dwExtraInfo` 带 `KOTONE_INPUT_TAG`，
+/// 让钩子在确认探测通过的同时顺便验证注入标记未被剥离并预热 `input_gate`；
+/// 兼容会清除 flags/extraInfo 的输入过滤器时，短暂 probe 槽内仍按 F24 通过（但不预热挡键）。
 const PROBE_VK: VIRTUAL_KEY = VIRTUAL_KEY(0x87); // VK_F24
 
 /// 占位主键：需要拉起钩子基础设施但又不该注册任何真实主热键时使用
@@ -237,6 +237,62 @@ impl LlHookSource {
             .unwrap()
             .hook_thread_id
             .ok_or("LL 钩子线程未就绪".to_string())?;
+        let outcome = self.send_probe_locked(shared, hook_thread_id, timeout)?;
+        if outcome == ProbeOutcome::Verified {
+            kotone_core::log::log("WH_KEYBOARD_LL availability probe passed");
+        }
+        Ok(outcome)
+    }
+
+    /// 在已有钩子线程上做一次轻量 F24 探测以预热 `input_gate`（不重启钩子线程）。
+    /// 若 `GATE` 已预热、钩子未启动、或探测/录入进行中，直接返回；若输入过滤软件剥离了
+    /// `LLKHF_INJECTED` 或 `KOTONE_INPUT_TAG`，探测吞掉 F24 但不会误开挡键。
+    pub fn warm_input_gate(&self, timeout: Duration) {
+        if crate::input_gate::GATE.is_primed() {
+            return;
+        }
+        let Ok(_probe_guard) = self.probe_lock.try_lock() else {
+            return;
+        };
+        if crate::input_gate::GATE.is_primed() {
+            return;
+        }
+        let Some(shared) = SHARED.get() else {
+            return;
+        };
+        if shared.capture.lock().unwrap().is_some() {
+            return;
+        }
+        let Some(hook_thread_id) = self.state.lock().unwrap().hook_thread_id else {
+            return;
+        };
+        match self.send_probe_locked(shared, hook_thread_id, timeout) {
+            Ok(ProbeOutcome::Verified) if crate::input_gate::GATE.is_primed() => {
+                kotone_core::log::log("inject_gate: primed by hook probe");
+            }
+            Ok(ProbeOutcome::Verified) => {
+                kotone_core::log::log(
+                    "inject_gate: hook probe passed without Kotone tag; key gating stays unprimed",
+                );
+            }
+            Ok(ProbeOutcome::Inconclusive { observed, expected }) => {
+                kotone_core::log::log(&format!(
+                    "inject_gate: startup hook probe inconclusive ({observed}/{expected})"
+                ));
+            }
+            Err(error) => {
+                kotone_core::log::log(&format!("inject_gate: startup hook probe failed: {error}"));
+            }
+        }
+    }
+
+    /// 在持有 `probe_lock` 的前提下向当前钩子线程发一对 F24 探测事件并等待回执。
+    fn send_probe_locked(
+        &self,
+        shared: &HookShared,
+        hook_thread_id: u32,
+        timeout: Duration,
+    ) -> Result<ProbeOutcome, String> {
         let (tx, rx) = mpsc::channel::<()>();
         {
             let mut slot = shared.probe.lock().unwrap();
@@ -277,7 +333,6 @@ impl LlHookSource {
         }
         *shared.probe.lock().unwrap() = None;
         if observed == inputs.len() {
-            kotone_core::log::log("WH_KEYBOARD_LL availability probe passed");
             Ok(ProbeOutcome::Verified)
         } else {
             Ok(ProbeOutcome::Inconclusive {
@@ -676,7 +731,7 @@ fn probe_input(up: bool) -> INPUT {
                     KEYBD_EVENT_FLAGS(0)
                 },
                 time: 0,
-                dwExtraInfo: PROBE_EXTRA_INFO,
+                dwExtraInfo: crate::inject::KOTONE_INPUT_TAG,
             },
         },
     }
@@ -735,23 +790,27 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         if let Some(shared) = SHARED.get() {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
             let down = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            if esc_stop(
-                kb.vkCode,
-                down,
-                kb.flags.contains(LLKHF_INJECTED),
-                kb.dwExtraInfo,
-            ) {
+            let injected = kb.flags.contains(LLKHF_INJECTED);
+            if esc_stop(kb.vkCode, down, injected, kb.dwExtraInfo) {
                 return LRESULT(1);
             }
             // 闭环探测事件优先处理：确认收到后吞掉，不进入正常热键匹配，也不传给前台。
             // 某些输入过滤软件会清除 LLKHF_INJECTED 或 dwExtraInfo，但仍把事件
-            // 交给钩子。probe 槽只开放 250ms，期间按 F24 键码识别比强依赖标记
+            // 交给钩子。probe 槽只开放短暂窗口，期间按 F24 键码识别比强依赖标记
             // 更兼容；线程 id 约束仍确保回执来自刚安装的新 hook。
-            if acknowledge_probe(shared, kb.vkCode, unsafe { GetCurrentThreadId() }) {
+            // 只有真正同时观察到 LLKHF_INJECTED 且 dwExtraInfo == KOTONE_INPUT_TAG 时才
+            // 预热 input_gate，保证标记被剥离时不误开挡键。
+            if acknowledge_probe(
+                shared,
+                &crate::input_gate::GATE,
+                kb.vkCode,
+                unsafe { GetCurrentThreadId() },
+                injected,
+                kb.dwExtraInfo,
+            ) {
                 return LRESULT(1);
             }
             // 跳过合成输入（如我们自己的 SendInput），避免自我触发
-            let injected = kb.flags.contains(LLKHF_INJECTED);
             if !injected {
                 let action = match wparam.0 as u32 {
                     WM_KEYDOWN | WM_SYSKEYDOWN => Some(KeyAction::Down),
@@ -783,7 +842,14 @@ fn clear_capture(shared: &HookShared, id: u64) {
     }
 }
 
-fn acknowledge_probe(shared: &HookShared, vk: u32, thread_id: u32) -> bool {
+fn acknowledge_probe(
+    shared: &HookShared,
+    gate: &crate::input_gate::Gate,
+    vk: u32,
+    thread_id: u32,
+    injected: bool,
+    extra_info: usize,
+) -> bool {
     if vk != u32::from(PROBE_VK.0) {
         return false;
     }
@@ -794,6 +860,9 @@ fn acknowledge_probe(shared: &HookShared, vk: u32, thread_id: u32) -> bool {
         .as_ref()
         .filter(|probe| probe.hook_thread_id == thread_id)
     {
+        if injected && extra_info == crate::inject::KOTONE_INPUT_TAG {
+            gate.note_own_seen();
+        }
         let _ = probe.tx.send(());
         return true;
     }
@@ -849,7 +918,9 @@ mod tests {
     #[test]
     fn physical_f24_is_not_a_probe_without_an_active_request() {
         let shared = HookShared::new(parse_hotkey("F24").unwrap(), HotkeyMode::Toggle);
-        assert!(!acknowledge_probe(&shared, 0x87, 42));
+        let gate = crate::input_gate::Gate::new();
+        assert!(!acknowledge_probe(&shared, &gate, 0x87, 42, false, 0));
+        assert!(!gate.is_primed());
         assert_eq!(
             shared
                 .matcher
@@ -864,9 +935,90 @@ mod tests {
             hook_thread_id: 42,
             tx,
         });
-        assert!(!acknowledge_probe(&shared, 0x87, 41));
-        assert!(acknowledge_probe(&shared, 0x87, 42));
+        assert!(!acknowledge_probe(
+            &shared,
+            &gate,
+            0x87,
+            41,
+            true,
+            crate::inject::KOTONE_INPUT_TAG,
+        ));
+        assert!(!gate.is_primed(), "wrong hook thread must not prime gate");
+        assert!(acknowledge_probe(
+            &shared,
+            &gate,
+            0x87,
+            42,
+            true,
+            crate::inject::KOTONE_INPUT_TAG,
+        ));
         assert!(rx.try_recv().is_ok());
+        assert!(gate.is_primed(), "matching tagged probe primes gate");
+    }
+
+    #[test]
+    fn probe_primes_gate_only_when_injected_with_kotone_tag() {
+        use crate::inject::KOTONE_INPUT_TAG;
+
+        let down = probe_input(false);
+        let up = probe_input(true);
+        unsafe {
+            assert_eq!(down.Anonymous.ki.wVk, PROBE_VK);
+            assert_eq!(down.Anonymous.ki.dwExtraInfo, KOTONE_INPUT_TAG);
+            assert_eq!(up.Anonymous.ki.wVk, PROBE_VK);
+            assert_eq!(up.Anonymous.ki.dwExtraInfo, KOTONE_INPUT_TAG);
+        }
+
+        let shared = HookShared::new(parse_hotkey("F24").unwrap(), HotkeyMode::Toggle);
+        let (tx, rx) = mpsc::channel();
+        *shared.probe.lock().unwrap() = Some(ProbeRequest {
+            hook_thread_id: 7,
+            tx,
+        });
+
+        // 过滤软件剥离了 dwExtraInfo 或 LLKHF_INJECTED：探针照常通过（不破坏热键），但绝不预热挡键
+        for (injected, extra_info, case) in [
+            (true, 0usize, "dwExtraInfo stripped"),
+            (false, KOTONE_INPUT_TAG, "LLKHF_INJECTED stripped"),
+            (true, 0x4B54_4E50, "non-Kotone tag"),
+        ] {
+            let gate = crate::input_gate::Gate::new();
+            assert!(
+                acknowledge_probe(&shared, &gate, 0x87, 7, injected, extra_info),
+                "{case}: probe should still pass"
+            );
+            assert!(rx.try_recv().is_ok(), "{case}: probe channel notified");
+            assert!(
+                !gate.is_primed(),
+                "{case}: must not prime gate without both LLKHF_INJECTED and KOTONE_INPUT_TAG"
+            );
+            assert!(
+                !gate.begin(true, 10).armed,
+                "{case}: first send stays unarmed"
+            );
+        }
+
+        // 同时保留 LLKHF_INJECTED 与 KOTONE_INPUT_TAG：探针通过且预热挡键，首句即受保护
+        let gate = crate::input_gate::Gate::new();
+        assert!(acknowledge_probe(
+            &shared,
+            &gate,
+            0x87,
+            7,
+            true,
+            KOTONE_INPUT_TAG,
+        ));
+        assert!(rx.try_recv().is_ok());
+        assert!(gate.is_primed());
+        let first = gate.begin(true, 100);
+        assert!(first.armed, "first send after tagged probe is armed");
+        assert!(
+            gate.on_key(true, false, 110),
+            "player down swallowed on first send"
+        );
+        gate.note_submitted(2);
+        assert!(!gate.on_key(true, true, 120));
+        assert!(!gate.end(first, 150).disabled_now);
     }
 
     #[test]

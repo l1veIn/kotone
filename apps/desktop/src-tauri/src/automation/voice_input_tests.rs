@@ -472,7 +472,7 @@ fn without_a_key_listen_filter_and_send() {
     let cards = program.cards();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].summary, "发出去了：**别送了");
-    assert_eq!(cards[0].key.as_deref(), Some("voice-input.last"));
+    assert_eq!(cards[0].key, None, "说一句发一句，不传固定 key 原地覆盖");
     assert!(!cards[0].tell_her && cards[0].ui.is_none());
     tauri::async_runtime::block_on(host.shutdown());
 }

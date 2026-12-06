@@ -781,6 +781,20 @@ impl HotkeyManager {
                     *self.registered_key.lock().unwrap() = None;
                     *self.last_error.lock().unwrap() = None;
                     self.apply_named(&named, hearing_ready);
+                    // 后台轻探测一次 F24 预热 input_gate：不阻塞启动，也不重启钩子；
+                    // 只有钩子观察到 LLKHF_INJECTED + KOTONE_INPUT_TAG 才启用首句挡键。
+                    if !kotone_platform_windows::input_gate::GATE.is_primed() {
+                        let handle = app.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("kotone-gate-warmup".into())
+                            .spawn(move || {
+                                if let Some(manager) = handle.try_state::<HotkeyManager>() {
+                                    manager
+                                        .llhook
+                                        .warm_input_gate(std::time::Duration::from_millis(250));
+                                }
+                            });
+                    }
                     return Ok(());
                 }
                 Err(e) => {

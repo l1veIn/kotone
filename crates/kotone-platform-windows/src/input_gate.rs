@@ -76,12 +76,23 @@ impl Gate {
         }
     }
 
+    /// 钩子确认看到了带 Kotone 标记的注入键（含启动探测 F24）：增加计数，使首句发送也能打开挡键窗口。
+    /// 只写原子变量，供钩子回调调用。
+    pub fn note_own_seen(&self) {
+        self.own_seen.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 钩子是否已经见过至少一次带 Kotone 标记的注入键。
+    pub fn is_primed(&self) -> bool {
+        self.own_seen.load(Ordering::Relaxed) > 0
+    }
+
     /// 钩子回调里的判定（键盘事件，已经过 Esc 停止、探测、热键匹配且都没吞）。
     /// `down` = 按下（含系统自动重复的按下），`ours` = 带 Kotone 标记的注入键。
     /// 返回 true = 吞掉。只读写原子变量。
     pub fn on_key(&self, down: bool, ours: bool, now_ms: u64) -> bool {
         if ours {
-            self.own_seen.fetch_add(1, Ordering::Relaxed);
+            self.note_own_seen();
             return false;
         }
         if !down {
@@ -102,9 +113,7 @@ impl Gate {
 
     /// 发第一个键之前调用。`hooks_running` = 低层键盘钩子在运行。
     pub fn begin(&self, hooks_running: bool, now_ms: u64) -> Session {
-        let armed = hooks_running
-            && !self.disabled.load(Ordering::SeqCst)
-            && self.own_seen.load(Ordering::Relaxed) > 0;
+        let armed = hooks_running && !self.disabled.load(Ordering::SeqCst) && self.is_primed();
         let session = Session {
             armed,
             started_ms: now_ms,
@@ -336,6 +345,32 @@ mod tests {
         assert!(gate.on_key(true, false, 40), "b is still open");
         gate.end(b, 50);
         assert!(!gate.on_key(true, false, 60));
+    }
+
+    #[test]
+    fn note_own_seen_primes_the_first_send_and_keeps_strip_protection() {
+        let gate = Gate::new();
+        assert!(!gate.is_primed());
+        // 启动探测确认看到 LLKHF_INJECTED + KOTONE_INPUT_TAG 后调用 note_own_seen
+        gate.note_own_seen();
+        assert!(gate.is_primed());
+
+        // 第一句发送即可打开挡键窗口
+        let first = gate.begin(true, 100);
+        assert!(first.armed, "first send after probe warmup is protected");
+        assert!(gate.on_key(true, false, 110), "player down is swallowed");
+        gate.note_submitted(2);
+        assert!(!gate.on_key(true, true, 120));
+        let report = gate.end(first, 150);
+        assert!(report.armed && !report.disabled_now && report.swallowed == 1);
+
+        // 若后续真实发送时注入标记被过滤软件剥离，仍会安全停用
+        let stripped = gate.begin(true, 200);
+        assert!(stripped.armed);
+        gate.note_submitted(2);
+        let report = gate.end(stripped, 250);
+        assert!(report.disabled_now);
+        assert!(!gate.begin(true, 300).armed);
     }
 
     #[test]
