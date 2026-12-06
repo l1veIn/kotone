@@ -188,8 +188,15 @@ impl LocalPpOcr {
     }
 
     /// 是否已加载（正在加载时不等待，按未加载报告）。
-    fn is_loaded(&self) -> bool {
+    pub fn is_loaded(&self) -> bool {
         self.loaded.try_lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    /// 主动释放已加载的 ONNX 会话；未加载时幂等返回 `false`。
+    /// 若此时正有一次识别在跑，它会持有自己克隆的 `Arc`，该次识别结束即释放。
+    pub fn unload(&self) -> bool {
+        let dropped = { self.loaded.lock().unwrap().take() };
+        dropped.is_some()
     }
 
     #[cfg(feature = "onnx")]
@@ -696,6 +703,8 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, OcrError::UnsupportedLanguage { .. }));
+        assert!(!backend.is_loaded());
+        assert!(!backend.unload());
     }
 
     #[cfg(feature = "onnx")]

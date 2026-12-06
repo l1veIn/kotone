@@ -330,6 +330,14 @@ pub struct PluginStatus {
     pub sources: Vec<SourceState>,
 }
 
+/// 正在运行的外部子进程插件（供资源占用明细按 PID 统计进程树内存）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalPluginProcess {
+    pub id: String,
+    pub name: String,
+    pub pid: u32,
+}
+
 /// “停下”通知了几个插件、取消了几个正在进行（或排着锁）的入口回调（[`PluginHost::stop_methods`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MethodsStopped {
@@ -1738,6 +1746,27 @@ impl PluginHost {
             .lock_plugins()
             .values()
             .map(|m| m.status(window))
+            .collect()
+    }
+
+    /// 当前运行中的外部子进程插件（含插件 id、显示名、子进程 PID；不含内置进程内插件与 HTTP 插件）。
+    pub fn external_processes(&self) -> Vec<ExternalPluginProcess> {
+        self.shared
+            .lock_plugins()
+            .values()
+            .filter_map(|m| {
+                let pid = m.conn().and_then(|c| c.pid())?;
+                let name = if m.manifest.name.trim().is_empty() {
+                    m.manifest.id.clone()
+                } else {
+                    m.manifest.name.clone()
+                };
+                Some(ExternalPluginProcess {
+                    id: m.manifest.id.clone(),
+                    name,
+                    pid,
+                })
+            })
             .collect()
     }
 

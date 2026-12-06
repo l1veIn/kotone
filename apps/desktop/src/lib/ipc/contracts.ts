@@ -762,6 +762,39 @@ export interface ResourceUsage {
   memoryBytes: number;
 }
 
+/** 第三方插件外部子进程树内存占用（camelCase 对齐 serde） */
+export interface PluginProcessUsage {
+  id: string;
+  name: string;
+  pid: number;
+  memoryBytes: number;
+}
+
+/** 本地模型（asr / ocr）加载状态与内存增量明细（camelCase 对齐 serde） */
+export interface LocalModelUsage {
+  id: string;
+  loaded: boolean;
+  detail: string | null;
+  deltaBytes: number | null;
+  canStop: boolean;
+}
+
+/** get_resource_usage_detail 返回值（仅在 Hover 明细卡片打开时按需请求） */
+export interface ResourceUsageDetail {
+  cpuPercent: number;
+  mainBytes: number;
+  webviewBytes: number;
+  totalBytes: number;
+  plugins: PluginProcessUsage[];
+  localModels: LocalModelUsage[];
+}
+
+/** unload_ocr 返回值（空闲时立即卸载，识别中则标记待卸） */
+export interface OcrUnloadResult {
+  unloaded: boolean;
+  deferred: boolean;
+}
+
 /** 脱敏诊断包导出结果。 */
 export interface DiagnosticExportResult {
   reportId: string;

@@ -481,6 +481,8 @@ pub fn run() {
             upgrade_notes_cmd::upgrade_notes_open_backup,
             open_external,
             get_resource_usage,
+            get_resource_usage_detail,
+            foundation::ocr_engines::unload_ocr,
             foundation::output::voice::list_speech_voices,
             foundation::output::deliver::preview_reminder,
             foundation::speech_cmd::speech_providers,

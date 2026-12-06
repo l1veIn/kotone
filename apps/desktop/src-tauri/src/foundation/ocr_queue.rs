@@ -186,6 +186,12 @@ impl OcrQueue {
         work()
     }
 
+    /// 队列当前是否空闲（没有正在跑也没有排队的识别）。
+    pub fn is_idle(&self) -> bool {
+        let state = self.inner.state.lock().unwrap();
+        state.running == 0 && state.waiting.is_empty()
+    }
+
     /// 现在排着几个、在跑几个（测试用）。
     #[cfg(test)]
     pub fn load(&self) -> (usize, usize) {

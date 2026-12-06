@@ -30,6 +30,8 @@ import type {
   HotkeyBinding,
   InputEnvironmentCheck,
   ResourceUsage,
+  ResourceUsageDetail,
+  OcrUnloadResult,
   DiagnosticExportResult,
   DiagnosticWindow,
 } from "./contracts";
@@ -682,9 +684,65 @@ export async function checkInputEnvironment(): Promise<InputEnvironmentCheck> {
   };
 }
 
+let mockOcrLoaded = true;
+const MOCK_BASE_BYTES = 86 * 1024 * 1024;
+const MOCK_ASR_DELTA_BYTES = 312 * 1024 * 1024;
+const MOCK_OCR_DELTA_BYTES = 92 * 1024 * 1024;
+const MOCK_WEBVIEW_BYTES = 148 * 1024 * 1024;
+
+function mockMainMemoryBytes(): number {
+  return (
+    MOCK_BASE_BYTES
+    + (mockPhase === "loaded" ? MOCK_ASR_DELTA_BYTES : 0)
+    + (mockOcrLoaded ? MOCK_OCR_DELTA_BYTES : 0)
+  );
+}
+
 /** 当前进程的 CPU / 内存占用（调用方按 ~2s 间隔轮询） */
 export async function getResourceUsage(): Promise<ResourceUsage> {
-  return { cpuPercent: 3.2, memoryBytes: 86 * 1024 * 1024 };
+  initMockRuntime();
+  return { cpuPercent: 3.2, memoryBytes: mockMainMemoryBytes() };
+}
+
+/** 右上角 Hover 明细卡片按需查询完整资源占用 */
+export async function getResourceUsageDetail(): Promise<ResourceUsageDetail> {
+  initMockRuntime();
+  const mainBytes = mockMainMemoryBytes();
+  const asrLoaded = mockPhase === "loaded";
+  const plugins = mockQuery("mockResourcePlugins") === "1"
+    ? [{ id: "mock-mcp", name: "Mock MCP", pid: 4242, memoryBytes: 42 * 1024 * 1024 }]
+    : [];
+  const pluginSum = plugins.reduce((sum, item) => sum + item.memoryBytes, 0);
+  return {
+    cpuPercent: 3.2,
+    mainBytes,
+    webviewBytes: MOCK_WEBVIEW_BYTES,
+    totalBytes: mainBytes + MOCK_WEBVIEW_BYTES + pluginSum,
+    plugins,
+    localModels: [
+      {
+        id: "asr",
+        loaded: asrLoaded,
+        detail: asrLoaded ? (mockStarted?.modelId ?? mockActiveModelId()) : null,
+        deltaBytes: asrLoaded ? MOCK_ASR_DELTA_BYTES : null,
+        canStop: asrLoaded,
+      },
+      {
+        id: "ocr",
+        loaded: mockOcrLoaded,
+        detail: mockOcrLoaded ? "PP-OCRv5 Mobile" : null,
+        deltaBytes: mockOcrLoaded ? MOCK_OCR_DELTA_BYTES : null,
+        canStop: mockOcrLoaded,
+      },
+    ],
+  };
+}
+
+/** 手动卸载本地文字识别模型 */
+export async function unloadOcr(): Promise<OcrUnloadResult> {
+  const wasLoaded = mockOcrLoaded;
+  mockOcrLoaded = false;
+  return { unloaded: wasLoaded, deferred: false };
 }
 
 /** 导出诊断 ZIP；包内不含录音、识别文本或热词。 */

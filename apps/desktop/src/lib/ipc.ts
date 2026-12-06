@@ -31,6 +31,8 @@ import type {
   HotkeyBinding,
   InputEnvironmentCheck,
   ResourceUsage,
+  ResourceUsageDetail,
+  OcrUnloadResult,
   DiagnosticExportResult,
   DiagnosticWindow,
 } from "./ipc/contracts";
@@ -189,6 +191,18 @@ export async function checkInputEnvironment(): Promise<InputEnvironmentCheck> {
 export async function getResourceUsage(): Promise<ResourceUsage> {
   if (!isTauri) return browserMock.getResourceUsage();
   return invoke<ResourceUsage>("get_resource_usage");
+}
+
+/** 右上角 Hover 明细卡片按需查询完整资源占用（进程树 + 本地模型状态） */
+export async function getResourceUsageDetail(): Promise<ResourceUsageDetail> {
+  if (!isTauri) return browserMock.getResourceUsageDetail();
+  return invoke<ResourceUsageDetail>("get_resource_usage_detail");
+}
+
+/** 手动卸载本地文字识别模型（空闲立即释放，识别中则标记待卸） */
+export async function unloadOcr(): Promise<OcrUnloadResult> {
+  if (!isTauri) return browserMock.unloadOcr();
+  return invoke<OcrUnloadResult>("unload_ocr");
 }
 
 /** 导出诊断 ZIP；包内不含录音、识别文本或热词。 */

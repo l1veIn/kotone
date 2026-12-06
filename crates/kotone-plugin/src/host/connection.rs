@@ -53,9 +53,21 @@ pub(crate) struct Connection {
     closing: AtomicBool,
     /// 这条连接还算数：宿主关它、它崩了时先置 false，之后在路上的桥请求（写状态……）一律拒绝。
     live: Arc<AtomicBool>,
+    /// 外部子进程的 PID（进程内插件与 HTTP 插件为 None）。
+    pid: Option<u32>,
     process: tokio::sync::Mutex<Option<kotone_mcp::process::ServerProcess>>,
     /// 进程内插件跑在这个任务里。
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl Connection {
+    /// 仍在线的外部子进程 PID。
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.live
+            .load(Ordering::SeqCst)
+            .then_some(self.pid)
+            .flatten()
+    }
 }
 
 /// 事件挂在哪个游戏、哪一局上（插件经桥发的才有；观察项发的由宿主定）。
@@ -2046,12 +2058,16 @@ pub(crate) async fn connect(
             )))
             .await;
     }
+    let pid = process
+        .as_ref()
+        .and_then(kotone_mcp::process::ServerProcess::id);
     let conn = Arc::new(Connection {
         generation,
         peer,
         ct,
         closing: AtomicBool::new(false),
         live: live.clone(),
+        pid,
         process: tokio::sync::Mutex::new(process),
         task: Mutex::new(task),
     });

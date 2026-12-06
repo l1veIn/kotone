@@ -101,6 +101,8 @@ pub struct HearingManager {
     /// 上次推送状态时的就绪：变了才重新登记 RegisterHotKey 后端的键、收放输入条（就绪本身在 `Hearing` 里，
     /// 加载 / 卸下时它自己先变，所以这里另记“推送过的”）。
     emitted_ready: AtomicBool,
+    /// 最近一次加载本地 ASR 模型前后测得的主进程内存增量（字节）；未加载或卸载后为 None。
+    loaded_delta_bytes: Mutex<Option<u64>>,
 }
 
 impl HearingManager {
@@ -112,7 +114,16 @@ impl HearingManager {
             last_asr: Mutex::new(None),
             follow: Arc::new(tokio::sync::Mutex::new(())),
             emitted_ready: AtomicBool::new(false),
+            loaded_delta_bytes: Mutex::new(None),
         }
+    }
+
+    pub fn loaded_delta_bytes(&self) -> Option<u64> {
+        *self.loaded_delta_bytes.lock().unwrap()
+    }
+
+    pub(crate) fn set_loaded_delta_bytes(&self, bytes: Option<u64>) {
+        *self.loaded_delta_bytes.lock().unwrap() = bytes;
     }
 
     /// 设置提交与启动时的热键登记共用此锁；不跨异步持有。
@@ -415,6 +426,33 @@ fn process_event(activity: &str, data: serde_json::Value) {
     }));
 }
 
+/// 本地语音识别模型当前的加载状态与内存增量快照（供右上角资源占用明细卡片展示）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalAsrSnapshot {
+    pub loaded: bool,
+    pub detail: Option<String>,
+    pub delta_bytes: Option<u64>,
+}
+
+pub fn local_snapshot(app: &AppHandle) -> LocalAsrSnapshot {
+    let Some(manager) = app.try_state::<HearingManager>() else {
+        return LocalAsrSnapshot::default();
+    };
+    if manager.hearing.phase() != LocalModelPhase::Loaded {
+        return LocalAsrSnapshot::default();
+    }
+    let detail = manager.hearing.loaded().map(|loaded| {
+        kotone_stt::model::display_name(&loaded.model_id)
+            .map(str::to_string)
+            .unwrap_or(loaded.model_id)
+    });
+    LocalAsrSnapshot {
+        loaded: true,
+        detail,
+        delta_bytes: manager.loaded_delta_bytes(),
+    }
+}
+
 /// 加载本地模型（在线识别：就绪就直接返回状态，没就绪返回原因）。加载着、换了模型或会话设置时重新加载。
 pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
     let Some(hearing) = app
@@ -425,10 +463,22 @@ pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
     };
     process_event("hearing_load_requested", serde_json::json!({}));
     let started = std::time::Instant::now();
+    let warmup_before: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
     let stage_app = app.clone();
+    let stage_before = warmup_before.clone();
     let on_stage = move |stage: Stage| {
-        if stage == Stage::Warmup {
-            process_event("model_warmup_started", serde_json::json!({}));
+        match stage {
+            Stage::Warmup => {
+                process_event("model_warmup_started", serde_json::json!({}));
+                *stage_before.lock().unwrap() =
+                    Some(super::diagnostics_cmd::current_process_memory_bytes());
+            }
+            Stage::Unload => {
+                *stage_before.lock().unwrap() = None;
+                if let Some(manager) = stage_app.try_state::<HearingManager>() {
+                    manager.set_loaded_delta_bytes(None);
+                }
+            }
         }
         if let Some(manager) = stage_app.try_state::<HearingManager>() {
             manager.inputs.renew();
@@ -439,6 +489,14 @@ pub async fn load(app: &AppHandle) -> Result<HearingStatus, String> {
     let result = hearing.load(&on_stage).await;
     if let Some(manager) = app.try_state::<HearingManager>() {
         manager.inputs.renew();
+        if result.is_ok() && hearing.phase() == LocalModelPhase::Loaded {
+            if let Some(before) = *warmup_before.lock().unwrap() {
+                let after = super::diagnostics_cmd::current_process_memory_bytes();
+                manager.set_loaded_delta_bytes(after.checked_sub(before).filter(|&d| d > 0));
+            }
+        } else if hearing.phase() != LocalModelPhase::Loaded {
+            manager.set_loaded_delta_bytes(None);
+        }
     }
     match &result {
         Ok(()) if hearing.phase() == LocalModelPhase::Loaded && !was_loaded => {
@@ -486,6 +544,9 @@ async fn unload_inner(app: &AppHandle, by_player: bool) -> Result<HearingStatus,
     let on_stage = move |stage: Stage| {
         if let Some(manager) = stage_app.try_state::<HearingManager>() {
             manager.inputs.renew();
+            if stage == Stage::Unload {
+                manager.set_loaded_delta_bytes(None);
+            }
         }
         snapshot_and_emit(&stage_app, Some(stage.as_str().to_string()));
         if by_player {
@@ -493,6 +554,11 @@ async fn unload_inner(app: &AppHandle, by_player: bool) -> Result<HearingStatus,
         }
     };
     let unloaded = hearing.unload(&on_stage).await?;
+    if let Some(manager) = app.try_state::<HearingManager>() {
+        if hearing.phase() != LocalModelPhase::Loaded {
+            manager.set_loaded_delta_bytes(None);
+        }
+    }
     if unloaded {
         kotone_core::log::log("local model unloaded");
         process_event(

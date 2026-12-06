@@ -14,8 +14,15 @@
   import { exit } from "@tauri-apps/plugin-process";
   import { ChevronDown, Copy, Minus, PanelLeft, Square, X } from "@lucide/svelte";
   import * as Menu from "$lib/components/ui/dropdown-menu";
-  import { getResourceUsage, isTauri, loadHearing, unloadHearing } from "../../lib/ipc";
-  import { LOCAL_ASR_LABELS } from "../../lib/ipc/contracts";
+  import {
+    getResourceUsage,
+    getResourceUsageDetail,
+    isTauri,
+    loadHearing,
+    unloadHearing,
+    unloadOcr,
+  } from "../../lib/ipc";
+  import { LOCAL_ASR_LABELS, type ResourceUsageDetail } from "../../lib/ipc/contracts";
   import { asrStore, runtimeStore } from "../../lib/stores/runtime";
   import { toast, errText } from "../../lib/stores/ui";
   import ExitPrompt from "../../lib/components/ExitPrompt.svelte";
@@ -35,27 +42,126 @@
   let exiting = $state(false);
   let maximized = $state(false);
 
-  /** 运行中的资源占用文本（空 = 非 running 或尚未采样成功） */
+  /** 顶栏精简资源占用文本（每 2s 轻量采样主进程 CPU / 内存） */
   let resourceText = $state("");
+  /** 右上角资源占用明细卡片状态（Hover 150ms 平滑延迟 + 点击固定） */
+  let resourceOpen = $state(false);
+  let resourcePinned = $state(false);
+  let resourceDetail = $state<ResourceUsageDetail | null>(null);
+  let stoppingModel = $state<string | null>(null);
+  let resourceBox = $state<HTMLDivElement | null>(null);
+  let closeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const formatMb = (bytes: number) => Math.max(0, Math.round(bytes / 1024 / 1024));
+
+  function cancelResourceClose() {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
+
+  function openResourceHover() {
+    cancelResourceClose();
+    resourceOpen = true;
+  }
+
+  function scheduleResourceClose() {
+    if (resourcePinned) return;
+    cancelResourceClose();
+    closeTimer = setTimeout(() => {
+      resourceOpen = false;
+      closeTimer = null;
+    }, 150);
+  }
+
+  function closeResourceCard() {
+    cancelResourceClose();
+    resourcePinned = false;
+    resourceOpen = false;
+  }
+
+  function toggleResourcePinned() {
+    cancelResourceClose();
+    if (resourceOpen && resourcePinned) {
+      resourcePinned = false;
+      resourceOpen = false;
+    } else {
+      resourcePinned = true;
+      resourceOpen = true;
+    }
+  }
+
+  function modelLabel(id: string): string {
+    if (id === "asr") return m.shell_titlebar_resource_model_asr();
+    if (id === "ocr") return m.shell_titlebar_resource_model_ocr();
+    return id;
+  }
 
   async function pollResourceUsage() {
     try {
       const u = await getResourceUsage();
-      resourceText = m.shell_titlebar_resource_usage({ cpu: u.cpuPercent.toFixed(1), memory: Math.round(u.memoryBytes / 1024 / 1024) });
+      resourceText = m.shell_titlebar_resource_usage({ cpu: u.cpuPercent.toFixed(1), memory: formatMb(u.memoryBytes) });
     } catch {
       /* 采样失败保留旧值 */
     }
   }
 
-  // “听”就绪期间每 2s 轮询资源占用（CPU% 依赖后端两次采样间隔）；不就绪或销毁时清除
-  $effect(() => {
-    if (!rt?.ready) {
-      resourceText = "";
-      return;
+  async function pollResourceDetail() {
+    try {
+      resourceDetail = await getResourceUsageDetail();
+    } catch {
+      /* 采样失败保留旧值 */
     }
+  }
+
+  async function stopLocalModel(id: string) {
+    if (stoppingModel) return;
+    stoppingModel = id;
+    try {
+      if (id === "asr") {
+        await unloadHearing();
+        toast(true, m.shell_titlebar_asr_stopped());
+      } else if (id === "ocr") {
+        const res = await unloadOcr();
+        toast(true, res.deferred ? m.shell_titlebar_ocr_stop_deferred() : m.shell_titlebar_ocr_stopped());
+      }
+      await Promise.all([pollResourceDetail(), pollResourceUsage()]);
+    } catch (e) {
+      toast(false, errText(e));
+    } finally {
+      stoppingModel = null;
+    }
+  }
+
+  // 每 2s 轻量轮询本进程资源占用（CPU% 依赖后端两次采样间隔）
+  $effect(() => {
     void pollResourceUsage();
     const timer = setInterval(() => void pollResourceUsage(), 2000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      cancelResourceClose();
+    };
+  });
+
+  // 仅在明细卡片打开时按需查询进程树与本地模型占用，打开期间每 2s 刷新
+  $effect(() => {
+    if (!resourceOpen) return;
+    void pollResourceDetail();
+    const timer = setInterval(() => void pollResourceDetail(), 2000);
+    const onPointerDown = (e: PointerEvent) => {
+      if (resourceBox && !resourceBox.contains(e.target as Node)) closeResourceCard();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeResourceCard();
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   });
 
   onMount(() => {
@@ -85,10 +191,10 @@
     }
   }
 
-  /** 非按钮区按下即整窗拖拽；双击切换最大化（按钮自身不触发）。 */
+  /** 非按钮区按下即整窗拖拽；双击切换最大化（按钮与明细卡片区域不触发）。 */
   function onDragMouseDown(e: MouseEvent) {
     if (!isTauri || e.button !== 0) return;
-    if ((e.target as HTMLElement).closest("button")) return;
+    if ((e.target as HTMLElement).closest("button, [data-no-drag]")) return;
     if (e.detail === 2) void toggleMaximize();
     else void getCurrentWindow().startDragging();
   }
@@ -195,8 +301,122 @@
   </div>
 
   <div class="flex h-full shrink-0 items-center">
-    {#if rt?.ready && resourceText}
-      <span class="mr-2 hidden text-[11px] text-sidebar-foreground/60 tabular-nums lg:inline" title={m.shell_titlebar_resource_title()}>{resourceText}</span>
+    {#if resourceText}
+      <div class="relative mr-1 hidden h-full items-center lg:flex" data-no-drag bind:this={resourceBox}>
+        <button
+          type="button"
+          class="rounded-md px-2 py-1 text-[11px] text-sidebar-foreground/65 tabular-nums transition-colors hover:bg-sidebar-accent hover:text-foreground"
+          title={m.shell_titlebar_resource_title()}
+          aria-label={m.shell_titlebar_resource_aria()}
+          aria-expanded={resourceOpen}
+          data-testid="titlebar-resource-trigger"
+          onmouseenter={openResourceHover}
+          onmouseleave={scheduleResourceClose}
+          onclick={toggleResourcePinned}
+        >
+          {resourceText}
+        </button>
+
+        {#if resourceOpen}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="absolute right-0 top-full z-[130] w-80 max-w-[calc(100vw-1rem)] pt-1.5"
+            data-no-drag
+            onmouseenter={openResourceHover}
+            onmouseleave={scheduleResourceClose}
+          >
+            <div
+              class="rounded-xl border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg ring-1 ring-foreground/10 select-text"
+              data-testid="titlebar-resource-card"
+            >
+              {#if !resourceDetail}
+                <p class="m-0 py-2 text-center text-[11px] text-muted-foreground">
+                  {m.shell_titlebar_resource_loading()}
+                </p>
+              {:else}
+                <div class="space-y-1.5">
+                  <div class="text-[11px] font-medium text-muted-foreground">
+                    {m.shell_titlebar_resource_section_processes()}
+                  </div>
+                  <div class="flex items-center justify-between gap-3">
+                    <span class="truncate text-popover-foreground/90">{m.shell_titlebar_resource_main_process()}</span>
+                    <span class="shrink-0 font-medium tabular-nums text-foreground" data-testid="resource-main-mb">
+                      {m.shell_titlebar_resource_mb({ mb: formatMb(resourceDetail.mainBytes) })}
+                    </span>
+                  </div>
+                  {#if resourceDetail.webviewBytes > 0}
+                    <div class="flex items-center justify-between gap-3">
+                      <span class="truncate text-popover-foreground/90">{m.shell_titlebar_resource_webview()}</span>
+                      <span class="shrink-0 font-medium tabular-nums text-foreground" data-testid="resource-webview-mb">
+                        {m.shell_titlebar_resource_mb({ mb: formatMb(resourceDetail.webviewBytes) })}
+                      </span>
+                    </div>
+                  {/if}
+                  {#if resourceDetail.plugins.length > 0}
+                    <div class="pt-1 text-[11px] text-muted-foreground">
+                      {m.shell_titlebar_resource_plugins()}
+                    </div>
+                    {#each resourceDetail.plugins as plugin (plugin.id)}
+                      <div class="flex items-center justify-between gap-3 pl-2" data-testid="resource-plugin-row">
+                        <span class="truncate text-popover-foreground/85">{plugin.name}</span>
+                        <span class="shrink-0 font-medium tabular-nums text-foreground">
+                          {m.shell_titlebar_resource_mb({ mb: formatMb(plugin.memoryBytes) })}
+                        </span>
+                      </div>
+                    {/each}
+                  {/if}
+                </div>
+
+                <div class="my-2.5 h-px bg-border/70"></div>
+
+                <div class="space-y-2">
+                  <div class="text-[11px] font-medium text-muted-foreground">
+                    {m.shell_titlebar_resource_section_models()}
+                  </div>
+                  {#each resourceDetail.localModels as model (model.id)}
+                    <div class="flex items-start justify-between gap-2" data-testid={`resource-model-${model.id}`}>
+                      <div class="min-w-0 flex-1">
+                        <div class="flex items-center gap-1.5">
+                          <span class="font-medium text-foreground">{modelLabel(model.id)}</span>
+                          <span
+                            class="rounded-full px-1.5 py-0.5 text-[10px] leading-none {model.loaded ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'}"
+                            data-testid={`resource-model-status-${model.id}`}
+                          >
+                            {model.loaded ? m.shell_titlebar_resource_model_loaded() : m.shell_titlebar_resource_model_unloaded()}
+                          </span>
+                        </div>
+                        {#if model.loaded && (model.detail || model.deltaBytes != null)}
+                          <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                            {#if model.detail}
+                              <span class="min-w-0 truncate">{model.detail}</span>
+                            {/if}
+                            {#if model.deltaBytes != null}
+                              <span class="shrink-0 tabular-nums" data-testid={`resource-model-delta-${model.id}`}>
+                                {m.shell_titlebar_resource_model_delta({ mb: formatMb(model.deltaBytes) })}
+                              </span>
+                            {/if}
+                          </div>
+                        {/if}
+                      </div>
+                      {#if model.canStop}
+                        <button
+                          type="button"
+                          class="shrink-0 rounded-md border border-border bg-background/60 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                          disabled={stoppingModel !== null}
+                          data-testid={`resource-stop-${model.id}`}
+                          onclick={() => void stopLocalModel(model.id)}
+                        >
+                          {stoppingModel === model.id ? m.shell_titlebar_resource_stopping() : m.shell_titlebar_resource_stop()}
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
     {/if}
     <div class="mx-1 h-4 w-px bg-hairline"></div>
     <button class={windowButton} title={m.shell_titlebar_minimize()} aria-label={m.shell_titlebar_minimize()} onclick={() => void minimize()}><Minus class="size-4" /></button>

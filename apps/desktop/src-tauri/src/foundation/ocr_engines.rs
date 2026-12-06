@@ -12,10 +12,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use kotone_core::ocr::{OcrBackend, OcrCancel, OcrInput, OcrParams};
+use kotone_core::ocr::{
+    OcrBackend, OcrBackendInfo, OcrBackendKind, OcrCancel, OcrError, OcrInput, OcrOutput, OcrParams,
+};
 use kotone_core::settings::Settings;
 use kotone_ocr::manifest::{self, ModelPackage};
 use serde_json::Value;
@@ -23,11 +25,366 @@ use tauri::{AppHandle, Manager};
 
 use crate::SharedState;
 
+/// 本地 OCR 闲置多久且队列空闲时自动释放已加载的 ONNX 会话（默认 5 分钟）。
+pub const DEFAULT_IDLE_UNLOAD: Duration = Duration::from_secs(5 * 60);
+
+/// 手动卸载本地 OCR 模型的结果（`unload_ocr` 命令返回）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrUnloadResult {
+    /// 是否已立即卸载（`true` = 已释放；`false` = 本就未加载或正在识别、已标记待卸）
+    pub unloaded: bool,
+    /// 正在识别中，已标记待当前识别结束后自动释放
+    pub deferred: bool,
+}
+
+/// 本地 OCR 模型当前加载状态与内存增量快照（供资源占用明细卡片展示）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalOcrSnapshot {
+    pub loaded: bool,
+    pub detail: Option<String>,
+    pub delta_bytes: Option<u64>,
+}
+
+/// 本地 OCR 后端的最小加载状态抽象（生产为 [`kotone_ocr::local::LocalPpOcr`]，单测可用假引擎）。
+trait LocalOcrHandle: OcrBackend {
+    fn is_loaded(&self) -> bool;
+}
+
+impl LocalOcrHandle for kotone_ocr::local::LocalPpOcr {
+    fn is_loaded(&self) -> bool {
+        kotone_ocr::local::LocalPpOcr::is_loaded(self)
+    }
+}
+
+/// 闲置自动卸载的纯状态判断（方便无睡眠单测精确覆盖 5 分钟边界）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdleDecision {
+    /// 没有已加载的本地模型，监视线程可以退出
+    Exit,
+    /// 正在识别或还有排队请求，等待片刻后再复查
+    BusyWait(Duration),
+    /// 尚未达到闲置时长，继续等待剩余时间
+    Wait(Duration),
+    /// 已超过闲置时长且队列空闲，立即释放
+    UnloadNow,
+}
+
+pub(crate) fn evaluate_idle(
+    loaded: bool,
+    in_flight: usize,
+    queue_idle: bool,
+    last_used: Option<Instant>,
+    now: Instant,
+    idle_timeout: Duration,
+) -> IdleDecision {
+    if !loaded {
+        return IdleDecision::Exit;
+    }
+    if in_flight > 0 || !queue_idle {
+        return IdleDecision::BusyWait(idle_timeout.min(Duration::from_secs(1)));
+    }
+    let Some(last) = last_used else {
+        return IdleDecision::Wait(idle_timeout);
+    };
+    let elapsed = now.saturating_duration_since(last);
+    if elapsed >= idle_timeout {
+        IdleDecision::UnloadNow
+    } else {
+        IdleDecision::Wait(idle_timeout - elapsed)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LoadedOcrEntry {
+    id: &'static str,
+    display_name: &'static str,
+    delta_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct LifecycleState {
+    in_flight: usize,
+    pending_unload: bool,
+    last_used: Option<Instant>,
+    loaded_models: Vec<LoadedOcrEntry>,
+    janitor_running: bool,
+    shutdown: bool,
+}
+
+/// 本地 OCR 生命周期协调器：记录首次加载内存增量、与队列安全协作的手动/延迟卸载、闲置自动卸载。
+struct OcrLifecycle {
+    idle_timeout: Duration,
+    queue: super::ocr_queue::OcrQueue,
+    sampler: Arc<dyn Fn() -> u64 + Send + Sync>,
+    unloader: Arc<dyn Fn() -> bool + Send + Sync>,
+    state: Mutex<LifecycleState>,
+    condvar: Condvar,
+}
+
+impl OcrLifecycle {
+    fn new(
+        idle_timeout: Duration,
+        queue: super::ocr_queue::OcrQueue,
+        sampler: Arc<dyn Fn() -> u64 + Send + Sync>,
+        unloader: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            idle_timeout,
+            queue,
+            sampler,
+            unloader,
+            state: Mutex::new(LifecycleState::default()),
+            condvar: Condvar::new(),
+        })
+    }
+
+    fn begin_run(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.in_flight += 1;
+    }
+
+    fn finish_run(
+        self: &Arc<Self>,
+        id: &'static str,
+        display_name: &'static str,
+        now_loaded: bool,
+        new_delta: Option<u64>,
+    ) {
+        let should_unload = {
+            let mut state = self.state.lock().unwrap();
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.last_used = Some(Instant::now());
+            if now_loaded {
+                if let Some(existing) = state.loaded_models.iter_mut().find(|e| e.id == id) {
+                    if new_delta.is_some() {
+                        existing.delta_bytes = new_delta;
+                    }
+                } else {
+                    state.loaded_models.push(LoadedOcrEntry {
+                        id,
+                        display_name,
+                        delta_bytes: new_delta,
+                    });
+                }
+            } else {
+                state.loaded_models.retain(|e| e.id != id);
+            }
+            if state.pending_unload && state.in_flight == 0 {
+                state.pending_unload = false;
+                state.loaded_models.clear();
+                state.last_used = None;
+                self.condvar.notify_all();
+                true
+            } else {
+                if !state.loaded_models.is_empty() && !state.shutdown {
+                    self.ensure_janitor(&mut state);
+                    self.condvar.notify_all();
+                }
+                false
+            }
+        };
+        if should_unload {
+            let _ = (self.unloader)();
+            kotone_core::log::log("local OCR deferred unload completed");
+        }
+    }
+
+    /// 手动卸载：空闲时立即释放并清零状态；正在识别时标记待卸，当前识别结束后立刻释放。
+    fn request_unload(&self) -> OcrUnloadResult {
+        let had_tracked = {
+            let mut state = self.state.lock().unwrap();
+            if state.in_flight > 0 {
+                state.pending_unload = true;
+                return OcrUnloadResult {
+                    unloaded: false,
+                    deferred: true,
+                };
+            }
+            let had = !state.loaded_models.is_empty();
+            state.pending_unload = false;
+            state.loaded_models.clear();
+            state.last_used = None;
+            self.condvar.notify_all();
+            had
+        };
+        let unloaded_any = (self.unloader)();
+        let unloaded = unloaded_any || had_tracked;
+        if unloaded {
+            kotone_core::log::log("local OCR unloaded");
+        }
+        OcrUnloadResult {
+            unloaded,
+            deferred: false,
+        }
+    }
+
+    fn snapshot(&self) -> LocalOcrSnapshot {
+        let state = self.state.lock().unwrap();
+        if state.loaded_models.is_empty() {
+            return LocalOcrSnapshot::default();
+        }
+        let detail = state
+            .loaded_models
+            .iter()
+            .map(|e| e.display_name)
+            .collect::<Vec<_>>()
+            .join("、");
+        let mut sum: u64 = 0;
+        let mut has_delta = false;
+        for entry in &state.loaded_models {
+            if let Some(bytes) = entry.delta_bytes {
+                sum = sum.saturating_add(bytes);
+                has_delta = true;
+            }
+        }
+        LocalOcrSnapshot {
+            loaded: true,
+            detail: Some(detail),
+            delta_bytes: (has_delta && sum > 0).then_some(sum),
+        }
+    }
+
+    fn ensure_janitor(self: &Arc<Self>, state: &mut LifecycleState) {
+        if state.janitor_running || state.shutdown {
+            return;
+        }
+        state.janitor_running = true;
+        let lifecycle = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("kotone-ocr-idle-unload".into())
+            .spawn(move || lifecycle.janitor_loop());
+        if spawned.is_err() {
+            state.janitor_running = false;
+        }
+    }
+
+    fn janitor_loop(self: Arc<Self>) {
+        loop {
+            let unload_now = {
+                let mut state = self.state.lock().unwrap();
+                if state.shutdown {
+                    state.janitor_running = false;
+                    return;
+                }
+                match evaluate_idle(
+                    !state.loaded_models.is_empty(),
+                    state.in_flight,
+                    self.queue.is_idle(),
+                    state.last_used,
+                    Instant::now(),
+                    self.idle_timeout,
+                ) {
+                    IdleDecision::Exit => {
+                        state.janitor_running = false;
+                        return;
+                    }
+                    IdleDecision::BusyWait(wait) | IdleDecision::Wait(wait) => {
+                        let _ = self.condvar.wait_timeout(state, wait).unwrap();
+                        false
+                    }
+                    IdleDecision::UnloadNow => {
+                        state.loaded_models.clear();
+                        state.last_used = None;
+                        state.pending_unload = false;
+                        state.janitor_running = false;
+                        true
+                    }
+                }
+            };
+            if unload_now {
+                let _ = (self.unloader)();
+                kotone_core::log::log("local OCR idle timeout: unloaded");
+                return;
+            }
+        }
+    }
+
+    fn shutdown(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.shutdown = true;
+        self.condvar.notify_all();
+    }
+}
+
+/// 套在本地 OCR 后端外、位于 [`super::ocr_queue::Queued`] 内层：
+/// 串行执行时采样首次加载内存增量、配合手动卸载和闲置自动卸载。
+struct ManagedLocalOcr {
+    id: &'static str,
+    display_name: &'static str,
+    inner: Arc<dyn LocalOcrHandle>,
+    lifecycle: Arc<OcrLifecycle>,
+}
+
+struct RunGuard<'a> {
+    managed: &'a ManagedLocalOcr,
+    before_bytes: Option<u64>,
+}
+
+impl Drop for RunGuard<'_> {
+    fn drop(&mut self) {
+        let now_loaded = self.managed.inner.is_loaded();
+        let new_delta = match (self.before_bytes, now_loaded) {
+            (Some(before), true) => (self.managed.lifecycle.sampler)()
+                .checked_sub(before)
+                .filter(|&d| d > 0),
+            _ => None,
+        };
+        self.managed.lifecycle.finish_run(
+            self.managed.id,
+            self.managed.display_name,
+            now_loaded,
+            new_delta,
+        );
+    }
+}
+
+impl OcrBackend for ManagedLocalOcr {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    fn kind(&self) -> OcrBackendKind {
+        self.inner.kind()
+    }
+
+    fn info(&self) -> OcrBackendInfo {
+        self.inner.info()
+    }
+
+    fn recognize(
+        &self,
+        input: &OcrInput<'_>,
+        params: &OcrParams,
+        cancel: &OcrCancel,
+        deadline: Instant,
+    ) -> Result<OcrOutput, OcrError> {
+        self.lifecycle.begin_run();
+        let was_loaded = self.inner.is_loaded();
+        let before_bytes = (!was_loaded).then(|| (self.lifecycle.sampler)());
+        let _guard = RunGuard {
+            managed: self,
+            before_bytes,
+        };
+        self.inner.recognize(input, params, cancel, deadline)
+    }
+}
+
+type LocalOcrCache = HashMap<(&'static str, PathBuf), Arc<kotone_ocr::local::LocalPpOcr>>;
+
 pub struct OcrEngines {
-    local: Mutex<HashMap<(&'static str, PathBuf), Arc<kotone_ocr::local::LocalPpOcr>>>,
+    local: Arc<Mutex<LocalOcrCache>>,
     deepseek: Arc<kotone_ocr::DeepSeekOcr>,
     /// 本地识别排的那一个队（[`super::ocr_queue`]）。
     queue: super::ocr_queue::OcrQueue,
+    /// 本地 OCR 内存增量采样、手动卸载与闲置自动卸载协调器。
+    lifecycle: Arc<OcrLifecycle>,
+}
+
+impl Drop for OcrEngines {
+    fn drop(&mut self) {
+        self.lifecycle.shutdown();
+    }
 }
 
 fn package_dir(root: &std::path::Path, package: &ModelPackage) -> PathBuf {
@@ -51,10 +408,30 @@ impl OcrEngines {
                 Some(id) => shared.connections.resolve(&id).map(Some),
             }
         });
+        let local = Arc::new(Mutex::new(HashMap::new()));
+        let queue = super::ocr_queue::OcrQueue::new();
+        let local_for_unload = local.clone();
+        let unloader: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+            let instances: Vec<Arc<kotone_ocr::local::LocalPpOcr>> = {
+                let cache = local_for_unload.lock().unwrap();
+                cache.values().cloned().collect()
+            };
+            let mut any = false;
+            for backend in instances {
+                if backend.unload() {
+                    any = true;
+                }
+            }
+            any
+        });
+        let sampler: Arc<dyn Fn() -> u64 + Send + Sync> =
+            Arc::new(super::diagnostics_cmd::current_process_memory_bytes);
+        let lifecycle = OcrLifecycle::new(DEFAULT_IDLE_UNLOAD, queue.clone(), sampler, unloader);
         Self {
-            local: Mutex::new(HashMap::new()),
+            local,
             deepseek: Arc::new(kotone_ocr::DeepSeekOcr::new(source)),
-            queue: super::ocr_queue::OcrQueue::new(),
+            queue,
+            lifecycle,
         }
     }
 
@@ -62,12 +439,23 @@ impl OcrEngines {
         let dir = package_dir(root, package);
         let mut cache = self.local.lock().unwrap();
         cache.retain(|(id, cached), _| *id != package.id || *cached == dir);
-        let backend: Arc<dyn OcrBackend> = cache
+        let inner: Arc<dyn LocalOcrHandle> = cache
             .entry((package.id, dir.clone()))
             .or_insert_with(|| Arc::new(kotone_ocr::local::LocalPpOcr::with_package(dir, *package)))
             .clone();
+        let managed: Arc<dyn OcrBackend> = Arc::new(ManagedLocalOcr {
+            id: package.id,
+            display_name: package.display_name,
+            inner,
+            lifecycle: self.lifecycle.clone(),
+        });
         // 排地基的本地识别队（收尾小修 11g）
-        Arc::new(super::ocr_queue::Queued::new(backend, self.queue.clone()))
+        Arc::new(super::ocr_queue::Queued::new(managed, self.queue.clone()))
+    }
+
+    /// 当前本地 OCR 模型的加载状态与内存增量快照。
+    pub fn local_snapshot(&self) -> LocalOcrSnapshot {
+        self.lifecycle.snapshot()
     }
 
     /// 全部 OCR 后端（工具服务 `ocr.backends`），本地包目录按给定配置计算。
@@ -89,6 +477,17 @@ impl OcrEngines {
         let package = manifest::package(model_id)?;
         Some(self.local(&kotone_stt::model::models_dir_from(settings), package))
     }
+}
+
+/// 手动卸载本地 OCR 模型（供右上角资源占用明细卡片「停止」按钮调用）。
+#[tauri::command]
+pub(crate) async fn unload_ocr(
+    engines: tauri::State<'_, OcrEngines>,
+) -> Result<OcrUnloadResult, String> {
+    let lifecycle = engines.lifecycle.clone();
+    tauri::async_runtime::spawn_blocking(move || lifecycle.request_unload())
+        .await
+        .map_err(|e| format!("卸载本地文字识别模型失败：{e}"))
 }
 
 /// 一行识别结果：文字与它在图里的比例框 `[x, y, w, h]`（识别器没给框时为 None）。
@@ -314,5 +713,312 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(recommended_local().recommended);
+    }
+
+    #[test]
+    fn idle_evaluation_respects_timeout_and_queue_activity() {
+        let t0 = Instant::now();
+        let timeout = DEFAULT_IDLE_UNLOAD;
+        assert_eq!(timeout, Duration::from_secs(300));
+        // 未加载：退出监视
+        assert_eq!(
+            evaluate_idle(false, 0, true, Some(t0), t0 + timeout, timeout),
+            IdleDecision::Exit
+        );
+        // 正在识别或队列不空闲：不卸载
+        assert!(matches!(
+            evaluate_idle(true, 1, true, Some(t0), t0 + timeout, timeout),
+            IdleDecision::BusyWait(_)
+        ));
+        assert!(matches!(
+            evaluate_idle(true, 0, false, Some(t0), t0 + timeout, timeout),
+            IdleDecision::BusyWait(_)
+        ));
+        // 尚差 1 秒到 5 分钟：继续等待剩余 1 秒
+        assert_eq!(
+            evaluate_idle(
+                true,
+                0,
+                true,
+                Some(t0),
+                t0 + Duration::from_secs(299),
+                timeout
+            ),
+            IdleDecision::Wait(Duration::from_secs(1))
+        );
+        // 刚好满 5 分钟且队列空闲：立即卸载
+        assert_eq!(
+            evaluate_idle(true, 0, true, Some(t0), t0 + timeout, timeout),
+            IdleDecision::UnloadNow
+        );
+        // 超过 5 分钟：同样立即卸载
+        assert_eq!(
+            evaluate_idle(
+                true,
+                0,
+                true,
+                Some(t0),
+                t0 + Duration::from_secs(600),
+                timeout
+            ),
+            IdleDecision::UnloadNow
+        );
+    }
+
+    struct FakeLocalOcr {
+        loaded: Mutex<bool>,
+        loads: std::sync::atomic::AtomicUsize,
+        unloads: std::sync::atomic::AtomicUsize,
+        mem_bytes: Arc<std::sync::atomic::AtomicU64>,
+        load_delta: u64,
+        gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    }
+
+    impl FakeLocalOcr {
+        fn new(mem_bytes: Arc<std::sync::atomic::AtomicU64>, load_delta: u64) -> Self {
+            Self {
+                loaded: Mutex::new(false),
+                loads: std::sync::atomic::AtomicUsize::new(0),
+                unloads: std::sync::atomic::AtomicUsize::new(0),
+                mem_bytes,
+                load_delta,
+                gate: Mutex::new(None),
+            }
+        }
+    }
+
+    impl OcrBackend for FakeLocalOcr {
+        fn id(&self) -> &str {
+            "fake-local-ocr"
+        }
+        fn kind(&self) -> OcrBackendKind {
+            OcrBackendKind::Local
+        }
+        fn info(&self) -> OcrBackendInfo {
+            unimplemented!()
+        }
+        fn recognize(
+            &self,
+            _: &OcrInput<'_>,
+            _: &OcrParams,
+            _: &OcrCancel,
+            _: Instant,
+        ) -> Result<OcrOutput, OcrError> {
+            {
+                let mut loaded = self.loaded.lock().unwrap();
+                if !*loaded {
+                    *loaded = true;
+                    self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    self.mem_bytes
+                        .fetch_add(self.load_delta, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            if let Some((entered, release)) = self.gate.lock().unwrap().take() {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
+            Ok(OcrOutput {
+                observations: Vec::new(),
+                raw_text: None,
+                truncated: false,
+                warnings: Vec::new(),
+                model_version: "test".into(),
+                cold_start: false,
+                phases: Vec::new(),
+                extra: Value::Null,
+            })
+        }
+    }
+
+    impl FakeLocalOcr {
+        fn unload_session(&self) -> bool {
+            let mut loaded = self.loaded.lock().unwrap();
+            if *loaded {
+                *loaded = false;
+                self.unloads
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.mem_bytes
+                    .fetch_sub(self.load_delta, std::sync::atomic::Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    impl LocalOcrHandle for FakeLocalOcr {
+        fn is_loaded(&self) -> bool {
+            *self.loaded.lock().unwrap()
+        }
+    }
+
+    fn run_fake(backend: &dyn OcrBackend) {
+        let px = [0u8; 4];
+        backend
+            .recognize(
+                &OcrInput {
+                    width: 1,
+                    height: 1,
+                    rgba: &px,
+                    png: &[],
+                },
+                &OcrParams {
+                    language: "zh".into(),
+                    options: Value::Null,
+                },
+                &OcrCancel::new(),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn manual_unload_immediate_when_idle_and_records_memory_delta() {
+        let mem = Arc::new(std::sync::atomic::AtomicU64::new(100 * 1024 * 1024));
+        let delta = 84 * 1024 * 1024;
+        let fake = Arc::new(FakeLocalOcr::new(mem.clone(), delta));
+        let queue = super::super::ocr_queue::OcrQueue::new();
+        let mem_sample = mem.clone();
+        let fake_unload = fake.clone();
+        let lifecycle = OcrLifecycle::new(
+            DEFAULT_IDLE_UNLOAD,
+            queue.clone(),
+            Arc::new(move || mem_sample.load(std::sync::atomic::Ordering::SeqCst)),
+            Arc::new(move || fake_unload.unload_session()),
+        );
+        let backend = super::super::ocr_queue::Queued::new(
+            Arc::new(ManagedLocalOcr {
+                id: "test-ocr",
+                display_name: "测试本地识别",
+                inner: fake.clone(),
+                lifecycle: lifecycle.clone(),
+            }),
+            queue,
+        );
+
+        assert!(!lifecycle.snapshot().loaded);
+        run_fake(&backend);
+        assert_eq!(
+            lifecycle.snapshot(),
+            LocalOcrSnapshot {
+                loaded: true,
+                detail: Some("测试本地识别".into()),
+                delta_bytes: Some(delta),
+            }
+        );
+
+        // 空闲时手动卸载：立即释放并清零
+        assert_eq!(
+            lifecycle.request_unload(),
+            OcrUnloadResult {
+                unloaded: true,
+                deferred: false,
+            }
+        );
+        assert!(!fake.is_loaded());
+        assert_eq!(lifecycle.snapshot(), LocalOcrSnapshot::default());
+        // 再次卸载幂等
+        assert_eq!(
+            lifecycle.request_unload(),
+            OcrUnloadResult {
+                unloaded: false,
+                deferred: false,
+            }
+        );
+        lifecycle.shutdown();
+    }
+
+    #[test]
+    fn manual_unload_while_recognizing_defers_until_completion() {
+        let mem = Arc::new(std::sync::atomic::AtomicU64::new(100 * 1024 * 1024));
+        let delta = 64 * 1024 * 1024;
+        let fake = Arc::new(FakeLocalOcr::new(mem.clone(), delta));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *fake.gate.lock().unwrap() = Some((entered_tx, release_rx));
+        let queue = super::super::ocr_queue::OcrQueue::new();
+        let mem_sample = mem.clone();
+        let fake_unload = fake.clone();
+        let lifecycle = OcrLifecycle::new(
+            DEFAULT_IDLE_UNLOAD,
+            queue.clone(),
+            Arc::new(move || mem_sample.load(std::sync::atomic::Ordering::SeqCst)),
+            Arc::new(move || fake_unload.unload_session()),
+        );
+        let backend = Arc::new(super::super::ocr_queue::Queued::new(
+            Arc::new(ManagedLocalOcr {
+                id: "test-ocr",
+                display_name: "测试本地识别",
+                inner: fake.clone(),
+                lifecycle: lifecycle.clone(),
+            }),
+            queue,
+        ));
+
+        let b = backend.clone();
+        let worker = std::thread::spawn(move || run_fake(b.as_ref()));
+        entered_rx.recv().unwrap();
+
+        // 识别中请求卸载：标记待卸，不强行中断当前识别
+        assert_eq!(
+            lifecycle.request_unload(),
+            OcrUnloadResult {
+                unloaded: false,
+                deferred: true,
+            }
+        );
+        assert!(fake.is_loaded());
+
+        // 当前识别结束 → 立刻释放
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!fake.is_loaded());
+        assert_eq!(lifecycle.snapshot(), LocalOcrSnapshot::default());
+        lifecycle.shutdown();
+    }
+
+    #[test]
+    fn idle_auto_unload_releases_and_allows_subsequent_lazy_reload() {
+        let mem = Arc::new(std::sync::atomic::AtomicU64::new(100 * 1024 * 1024));
+        let delta = 50 * 1024 * 1024;
+        let fake = Arc::new(FakeLocalOcr::new(mem.clone(), delta));
+        let queue = super::super::ocr_queue::OcrQueue::new();
+        let mem_sample = mem.clone();
+        let fake_unload = fake.clone();
+        let lifecycle = OcrLifecycle::new(
+            Duration::from_millis(40),
+            queue.clone(),
+            Arc::new(move || mem_sample.load(std::sync::atomic::Ordering::SeqCst)),
+            Arc::new(move || fake_unload.unload_session()),
+        );
+        let backend = super::super::ocr_queue::Queued::new(
+            Arc::new(ManagedLocalOcr {
+                id: "test-ocr",
+                display_name: "测试本地识别",
+                inner: fake.clone(),
+                lifecycle: lifecycle.clone(),
+            }),
+            queue,
+        );
+
+        run_fake(&backend);
+        assert!(fake.is_loaded());
+        assert!(lifecycle.snapshot().loaded);
+
+        // 等待短超时自动卸载
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fake.is_loaded() {
+            assert!(Instant::now() < deadline, "闲置自动卸载超时未触发");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(lifecycle.snapshot(), LocalOcrSnapshot::default());
+        assert_eq!(fake.unloads.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 卸载后再次调用照常懒加载
+        run_fake(&backend);
+        assert!(fake.is_loaded());
+        assert_eq!(fake.loads.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(lifecycle.snapshot().delta_bytes, Some(delta));
+        lifecycle.shutdown();
     }
 }

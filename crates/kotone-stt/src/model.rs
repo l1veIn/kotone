@@ -887,6 +887,14 @@ pub fn is_remote_model(id: &str) -> bool {
         || id == DEEPSEEK_ASR_STT_ID
 }
 
+/// 本地模型的友好展示名（不在静态清单内返回 `None`）。
+pub fn display_name(id: &str) -> Option<&'static str> {
+    SHERPA_MODELS
+        .iter()
+        .find(|m| m.id == id)
+        .map(|m| m.display_name)
+}
+
 /// 手动安装指引：官方页 + 目标目录 + 应放置的文件清单。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -96,3 +96,42 @@ test("title bar maximizes and restores the window", async ({ page }) => {
   await button.click();
   await expect(button).toHaveAccessibleName("最大化");
 });
+
+test("titlebar resource hover card shows process & local model details and stops models", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto("/#/settings?onboarding=never&mockAsr=local-ready&mockResourcePlugins=1");
+
+  const trigger = page.getByTestId("titlebar-resource-trigger");
+  await expect(trigger).toBeVisible();
+  await trigger.hover();
+
+  const card = page.getByTestId("titlebar-resource-card");
+  await expect(card).toBeVisible();
+  // 右对齐不超出窗口右边缘
+  const box = await card.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x + box!.width).toBeLessThanOrEqual(1280);
+
+  await expect(page.getByTestId("resource-main-mb")).toBeVisible();
+  await expect(page.getByTestId("resource-webview-mb")).toBeVisible();
+  await expect(page.getByTestId("resource-plugin-row")).toContainText("Mock MCP");
+  await expect(page.getByTestId("resource-model-status-ocr")).toHaveText("已加载");
+  await expect(page.getByTestId("resource-model-delta-ocr")).toContainText("+92 MB");
+
+  // 停止本地文字识别：更新状态并移除停止按钮
+  await page.getByTestId("resource-stop-ocr").click();
+  await expect(page.getByTestId("resource-model-status-ocr")).toHaveText("未加载");
+  await expect(page.getByTestId("resource-stop-ocr")).toHaveCount(0);
+
+  // 启动本地语音识别后再从明细卡片停止，验证卡片保持可用且刷新状态
+  await page.getByTestId("titlebar-asr").click();
+  await page.getByTestId("titlebar-asr-start").click();
+  await expect(page.getByTestId("titlebar-asr")).toHaveAttribute("data-asr", "local-running");
+
+  await trigger.click();
+  await expect(page.getByTestId("resource-model-status-asr")).toHaveText("已加载");
+  await expect(page.getByTestId("resource-model-delta-asr")).toContainText("+312 MB");
+  await page.getByTestId("resource-stop-asr").click();
+  await expect(page.getByTestId("resource-model-status-asr")).toHaveText("未加载");
+  await expect(page.getByTestId("resource-stop-asr")).toHaveCount(0);
+});
