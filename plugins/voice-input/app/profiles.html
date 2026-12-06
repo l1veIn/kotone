@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>游戏方案</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px 24px 40px;
+    font: var(--font-text-sm-size, 14px)/1.5 var(--font-sans, system-ui, sans-serif);
+    color: var(--color-text-primary, CanvasText);
+    background: transparent;
+  }
+  main { max-width: 920px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  h2 { margin: 0 0 10px; font-size: 14px; font-weight: 600; }
+  p { margin: 0; }
+  .muted { color: var(--color-text-secondary, GrayText); }
+  .small { font-size: 12px; }
+  .tiny { font-size: 11px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .grow { flex: 1; min-width: 0; }
+  header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+  .layout { display: grid; grid-template-columns: 230px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 720px) { .layout { grid-template-columns: 1fr; } }
+  .sidebar { border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 10px; overflow: hidden; }
+  .plist { list-style: none; margin: 0; padding: 0; }
+  .plist > li {
+    padding: 10px 12px; cursor: pointer;
+    border-bottom: 1px solid var(--color-border-secondary, ButtonBorder);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .plist > li:last-child { border-bottom: none; }
+  .plist > li:hover { background: var(--color-background-secondary, ButtonFace); }
+  .plist > li.selected { background: var(--color-background-tertiary, ButtonFace); font-weight: 600; }
+  .pname { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip {
+    flex: none; display: inline-block; padding: 1px 6px; border-radius: 6px;
+    font-size: 10.5px; font-weight: 500;
+    background: var(--color-background-tertiary, ButtonFace);
+    color: var(--color-text-secondary, GrayText);
+  }
+  .chip.active { background: var(--color-background-info, ButtonFace); color: var(--color-text-info, Highlight); }
+  .chip.custom { background: var(--color-background-success, ButtonFace); color: var(--color-text-success, green); }
+  .editor { border: 1px solid var(--color-border-secondary, ButtonBorder); border-radius: 10px; padding: 16px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+  @media (max-width: 600px) { .grid, .grid3 { grid-template-columns: 1fr; } }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+  label { font-size: 12px; font-weight: 500; }
+  input[type="text"], input[type="number"], textarea {
+    width: 100%; padding: 6px 9px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: 6px;
+    background: var(--color-background-primary, Field);
+    color: inherit; font: inherit; font-size: 13px;
+  }
+  input:disabled, textarea:disabled { opacity: .6; }
+  textarea { resize: vertical; }
+  .check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 12px; cursor: pointer; }
+  button.btn {
+    padding: 4px 12px; min-height: 28px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    border-radius: var(--border-radius-md, 6px);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  button.btn:hover:not(:disabled) { background: var(--color-background-tertiary, ButtonFace); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--color-background-info, Highlight); color: var(--color-text-info, HighlightText); }
+  button.danger { color: var(--color-text-danger, red); }
+  .channels { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .ch-row {
+    display: grid; grid-template-columns: 90px 96px 100px 90px auto auto;
+    gap: 6px; align-items: center;
+  }
+  @media (max-width: 720px) { .ch-row { grid-template-columns: 1fr 1fr; } }
+  .section-head { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 8px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-border-secondary, ButtonBorder); }
+  #toast { margin-top: 10px; font-size: 12px; min-height: 18px; }
+  #toast.ok { color: var(--color-text-success, green); }
+  #toast.error { color: var(--color-text-danger, red); }
+</style>
+</head>
+<body>
+<main id="app">
+  <header>
+    <div class="grow">
+      <h1 id="title"></h1>
+      <p id="subtitle" class="muted small"></p>
+    </div>
+    <div class="row">
+      <button type="button" class="btn" id="new-profile" data-testid="profiles-new"></button>
+      <button type="button" class="btn" id="refresh" data-testid="profiles-refresh"></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <ul class="plist" id="profile-list" data-testid="profiles-list"></ul>
+    </aside>
+    <section class="editor" id="editor" data-testid="profiles-editor"></section>
+  </div>
+
+  <p id="toast" role="status" data-testid="profiles-toast"></p>
+</main>
+<script>
+  (function () {
+    "use strict";
+    var MESSAGES = /*KOTONE_MESSAGES*/{};
+    var root = document.documentElement;
+    var nextId = 1;
+    var waiting = {};
+    var context = {};
+
+    function chain() {
+      var locale = String(context.locale || "").toLowerCase();
+      var out = [];
+      if (locale) out.push(locale);
+      if (locale.indexOf("-") > 0) out.push(locale.split("-")[0]);
+      return out;
+    }
+    function t(text, params) {
+      var tags = chain();
+      var out = text;
+      for (var i = 0; i < tags.length; i++) {
+        var table = MESSAGES[tags[i]];
+        if (table && typeof table[text] === "string") { out = table[text]; break; }
+      }
+      if (params) {
+        out = out.replace(/\{([a-zA-Z]+)\}/g, function (all, name) {
+          return params[name] === undefined ? all : String(params[name]);
+        });
+      }
+      return out;
+    }
+    function N(text) { return text; }
+
+    function send(message) {
+      message.jsonrpc = "2.0";
+      window.parent.postMessage(message, "*");
+    }
+    function request(method, params) {
+      return new Promise(function (resolve, reject) {
+        var id = nextId++;
+        waiting[id] = { resolve: resolve, reject: reject };
+        send({ id: id, method: method, params: params || {} });
+      });
+    }
+    function notify(method, params) {
+      send({ method: method, params: params || {} });
+    }
+    function call(name, args) {
+      return request("tools/call", { name: name, arguments: args || {} }).then(function (result) {
+        if (result && result.isError) {
+          var text = (result.content || []).map(function (c) { return c.text || ""; }).join("");
+          throw new Error(text || name);
+        }
+        if (result && result.structuredContent) return result.structuredContent;
+        var raw = result && result.content && result.content[0] && result.content[0].text;
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      });
+    }
+    function applyContext(patch) {
+      for (var key in patch) context[key] = patch[key];
+      if (context.theme) {
+        root.setAttribute("data-theme", context.theme);
+        root.style.colorScheme = context.theme;
+      }
+      if (context.locale) root.lang = context.locale;
+      var variables = context.styles && context.styles.variables;
+      if (variables) {
+        for (var name in variables) {
+          if (typeof variables[name] === "string" && variables[name]) root.style.setProperty(name, variables[name]);
+        }
+      }
+    }
+    function reportSize() {
+      notify("ui/notifications/size-changed", {
+        width: Math.ceil(root.scrollWidth),
+        height: Math.ceil(document.body.getBoundingClientRect().height),
+      });
+    }
+
+    window.addEventListener("message", function (event) {
+      if (event.source !== window.parent) return;
+      var message = event.data;
+      if (!message || message.jsonrpc !== "2.0") return;
+      if (message.method === undefined && message.id !== undefined) {
+        var pending = waiting[message.id];
+        if (!pending) return;
+        delete waiting[message.id];
+        if (message.error) pending.reject(new Error(message.error.message || "error"));
+        else pending.resolve(message.result);
+        return;
+      }
+      switch (message.method) {
+        case "ui/notifications/host-context-changed":
+          var before = context.locale;
+          applyContext(message.params || {});
+          if (context.locale !== before) render();
+          break;
+        case "ui/resource-teardown":
+          send({ id: message.id, result: {} });
+          break;
+        case "ping":
+          send({ id: message.id, result: {} });
+          break;
+        default:
+          if (message.id !== undefined) send({ id: message.id, error: { code: -32601, message: "not supported" } });
+      }
+    });
+
+    var state = {
+      profiles: [],
+      activeProfile: "*",
+      selectedId: null,
+      draft: null,
+      creating: false,
+      saving: false,
+    };
+
+    function errText(error) { return (error && error.message) || String(error); }
+    function toast(ok, text) {
+      var node = document.getElementById("toast");
+      node.className = ok ? "ok" : "error";
+      node.textContent = text || "";
+    }
+    function el(tag, attrs, children) {
+      var node = document.createElement(tag);
+      for (var k in attrs || {}) {
+        if (attrs[k] === null || attrs[k] === undefined) continue;
+        if (k === "text") node.textContent = attrs[k];
+        else if (k === "class") node.className = attrs[k];
+        else if (k === "value") node.value = attrs[k];
+        else if (k === "checked") node.checked = !!attrs[k];
+        else if (k === "disabled") node.disabled = !!attrs[k];
+        else if (k.slice(0, 2) === "on") node.addEventListener(k.slice(2), attrs[k]);
+        else node.setAttribute(k, attrs[k]);
+      }
+      (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+      return node;
+    }
+
+    function cloneProfile(p) {
+      return {
+        id: p.id || "",
+        name: p.name || "",
+        processNames: (p.processNames || []).slice(),
+        openKey: p.openKey || "",
+        sendKey: p.sendKey || "",
+        preOpenMs: Number(p.preOpenMs || 0),
+        prePasteMs: Number(p.prePasteMs || 0),
+        preSendMs: Number(p.preSendMs || 0),
+        preferClipboardPaste: !!p.preferClipboardPaste,
+        channels: (p.channels || []).map(function (c) {
+          return {
+            id: c.id || "",
+            label: c.label || "",
+            openKey: c.openKey || "",
+            textPrefix: c.textPrefix || "",
+            default: !!c.default,
+          };
+        }),
+        hotwords: (p.hotwords || []).slice(),
+        builtin: !!p.builtin,
+        customized: !!p.customized,
+      };
+    }
+
+    function selectProfile(id) {
+      var found = state.profiles.find(function (p) { return p.id === id; });
+      if (!found && state.profiles.length > 0) found = state.profiles[0];
+      state.creating = false;
+      state.selectedId = found ? found.id : null;
+      state.draft = found ? cloneProfile(found) : null;
+      render();
+    }
+
+    function startNew() {
+      state.creating = true;
+      state.selectedId = null;
+      state.draft = {
+        id: "",
+        name: "",
+        processNames: [],
+        openKey: "Enter",
+        sendKey: "Enter",
+        preOpenMs: 20,
+        prePasteMs: 20,
+        preSendMs: 100,
+        preferClipboardPaste: false,
+        channels: [],
+        hotwords: [],
+        builtin: false,
+        customized: true,
+      };
+      toast(true, "");
+      render();
+    }
+
+    function parseLines(raw) {
+      return String(raw || "")
+        .split(/[\r\n,]+/)
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+    }
+
+    function render() {
+      document.getElementById("title").textContent = t("游戏方案");
+      document.getElementById("subtitle").textContent = t("管理各游戏的进程匹配、聊天按键、频道和热词；前台切到对应游戏时自动生效");
+      document.getElementById("new-profile").textContent = t("新建方案");
+      document.getElementById("refresh").textContent = t("刷新");
+
+      var list = document.getElementById("profile-list");
+      list.textContent = "";
+      state.profiles.forEach(function (p) {
+        var tags = [];
+        if (p.id === state.activeProfile) tags.push(el("span", { class: "chip active", text: t("当前") }));
+        if (p.builtin && p.customized) tags.push(el("span", { class: "chip custom", text: t("已改") }));
+        else if (!p.builtin) tags.push(el("span", { class: "chip custom", text: t("自定义") }));
+        var item = el("li", {
+          class: !state.creating && state.selectedId === p.id ? "selected" : "",
+          "data-testid": "profile-item",
+          "data-profile-id": p.id,
+          onclick: function () { selectProfile(p.id); },
+        }, [
+          el("div", { class: "row" }, [
+            el("span", { class: "pname grow", text: p.id === "*" ? t("通用（未匹配窗口）") : p.name }),
+          ].concat(tags)),
+          el("span", { class: "tiny muted", text: p.id === "*" ? "*" : (p.processNames || []).join(", ") || p.id }),
+        ]);
+        list.appendChild(item);
+      });
+
+      var editor = document.getElementById("editor");
+      editor.textContent = "";
+      var d = state.draft;
+      if (!d) {
+        editor.appendChild(el("p", { class: "muted small", text: t("正在读…") }));
+        reportSize();
+        return;
+      }
+      var isGeneric = !state.creating && d.id === "*";
+
+      editor.appendChild(el("h2", { text: state.creating ? t("新建游戏方案") : (isGeneric ? t("通用方案（*）") : d.name) }));
+
+      var topGrid = el("div", { class: "grid" }, [
+        el("div", { class: "field" }, [
+          el("label", { text: t("方案 ID") }),
+          el("input", {
+            type: "text",
+            value: d.id,
+            disabled: !state.creating,
+            placeholder: t("例如：valorant"),
+            "data-testid": "profile-id",
+            oninput: function (e) { d.id = e.target.value; },
+          }),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { text: t("方案名称") }),
+          el("input", {
+            type: "text",
+            value: d.name,
+            placeholder: t("例如：无畏契约"),
+            "data-testid": "profile-name",
+            oninput: function (e) { d.name = e.target.value; },
+          }),
+        ]),
+      ]);
+      editor.appendChild(topGrid);
+
+      editor.appendChild(el("div", { class: "field" }, [
+        el("label", { text: t("匹配进程名（每行一个，如 game.exe）") }),
+        el("textarea", {
+          rows: 2,
+          value: (d.processNames || []).join("\n"),
+          disabled: isGeneric,
+          placeholder: isGeneric ? t("通用方案用于未匹配到具体游戏的前台窗口") : t("每行填一个进程文件名，不带路径"),
+          "data-testid": "profile-processes",
+          oninput: function (e) { d.processNames = parseLines(e.target.value); },
+        }),
+      ]));
+
+      editor.appendChild(el("div", { class: "grid" }, [
+        el("div", { class: "field" }, [
+          el("label", { text: t("开聊天框键") }),
+          el("input", {
+            type: "text",
+            value: d.openKey,
+            placeholder: t("例如 Enter、U；留空直接打到当前光标"),
+            "data-testid": "profile-open-key",
+            oninput: function (e) { d.openKey = e.target.value; },
+          }),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { text: t("发送键") }),
+          el("input", {
+            type: "text",
+            value: d.sendKey,
+            placeholder: t("例如 Enter；留空不按发送键"),
+            "data-testid": "profile-send-key",
+            oninput: function (e) { d.sendKey = e.target.value; },
+          }),
+        ]),
+      ]));
+
+      editor.appendChild(el("div", { class: "grid3" }, [
+        el("div", { class: "field" }, [
+          el("label", { text: t("开框后等待（毫秒）") }),
+          el("input", {
+            type: "number",
+            min: "0",
+            max: "2000",
+            value: String(d.preOpenMs),
+            "data-testid": "profile-pre-open",
+            oninput: function (e) { d.preOpenMs = Number(e.target.value) || 0; },
+          }),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { text: t("粘贴前等待（毫秒）") }),
+          el("input", {
+            type: "number",
+            min: "0",
+            max: "2000",
+            value: String(d.prePasteMs),
+            "data-testid": "profile-pre-paste",
+            oninput: function (e) { d.prePasteMs = Number(e.target.value) || 0; },
+          }),
+        ]),
+        el("div", { class: "field" }, [
+          el("label", { text: t("发送前等待（毫秒）") }),
+          el("input", {
+            type: "number",
+            min: "0",
+            max: "2000",
+            value: String(d.preSendMs),
+            "data-testid": "profile-pre-send",
+            oninput: function (e) { d.preSendMs = Number(e.target.value) || 0; },
+          }),
+        ]),
+      ]));
+
+      editor.appendChild(el("label", { class: "check" }, [
+        el("input", {
+          type: "checkbox",
+          checked: d.preferClipboardPaste,
+          "data-testid": "profile-paste",
+          onchange: function (e) { d.preferClipboardPaste = !!e.target.checked; },
+        }),
+        el("span", { text: t("优先使用剪贴板粘贴（自动备份并恢复原剪贴板）") }),
+      ]));
+
+      editor.appendChild(el("div", { class: "section-head" }, [
+        el("h2", { text: t("聊天频道") }),
+        el("button", {
+          type: "button",
+          class: "btn",
+          text: t("添加频道"),
+          "data-testid": "profile-add-channel",
+          onclick: function () {
+            d.channels.push({ id: "", label: "", openKey: "", textPrefix: "", default: d.channels.length === 0 });
+            render();
+          },
+        }),
+      ]));
+
+      var chBox = el("div", { class: "channels", "data-testid": "profile-channels" });
+      if (d.channels.length === 0) {
+        chBox.appendChild(el("p", { class: "tiny muted", text: t("未配置多频道时，使用上面的开聊天框键作为单一默认频道") }));
+      } else {
+        d.channels.forEach(function (ch, idx) {
+          chBox.appendChild(el("div", { class: "ch-row", "data-testid": "profile-channel-row" }, [
+            el("input", {
+              type: "text",
+              value: ch.id,
+              placeholder: t("ID（如 team）"),
+              oninput: function (e) { ch.id = e.target.value; },
+            }),
+            el("input", {
+              type: "text",
+              value: ch.label,
+              placeholder: t("名称（如 队伍）"),
+              oninput: function (e) { ch.label = e.target.value; },
+            }),
+            el("input", {
+              type: "text",
+              value: ch.openKey || "",
+              placeholder: t("专属开框键"),
+              oninput: function (e) { ch.openKey = e.target.value; },
+            }),
+            el("input", {
+              type: "text",
+              value: ch.textPrefix || "",
+              placeholder: t("前缀（如 /all ）"),
+              oninput: function (e) { ch.textPrefix = e.target.value; },
+            }),
+            el("label", { class: "row tiny" }, [
+              el("input", {
+                type: "radio",
+                name: "default-channel",
+                checked: ch.default,
+                onchange: function () {
+                  d.channels.forEach(function (c, i) { c.default = i === idx; });
+                },
+              }),
+              el("span", { text: t("默认") }),
+            ]),
+            el("button", {
+              type: "button",
+              class: "btn danger",
+              text: t("删除"),
+              onclick: function () {
+                d.channels.splice(idx, 1);
+                if (d.channels.length > 0 && !d.channels.some(function (c) { return c.default; })) {
+                  d.channels[0].default = true;
+                }
+                render();
+              },
+            }),
+          ]));
+        });
+      }
+      editor.appendChild(chBox);
+
+      editor.appendChild(el("div", { class: "field" }, [
+        el("label", { text: t("热词（每行一个，当前 {count} 个）", { count: d.hotwords.length }) }),
+        el("textarea", {
+          rows: 6,
+          value: d.hotwords.join("\n"),
+          placeholder: t("每行填一个希望语音识别优先认出的词"),
+          "data-testid": "profile-hotwords",
+          oninput: function (e) {
+            d.hotwords = String(e.target.value || "").split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+          },
+        }),
+      ]));
+
+      var buttons = [
+        el("button", {
+          type: "button",
+          class: "btn primary",
+          disabled: state.saving,
+          text: state.saving ? t("保存中…") : t("保存方案"),
+          "data-testid": "profile-save",
+          onclick: saveCurrent,
+        }),
+      ];
+      if (!state.creating && d.builtin) {
+        buttons.push(el("button", {
+          type: "button",
+          class: "btn",
+          disabled: state.saving,
+          text: t("恢复默认"),
+          "data-testid": "profile-reset",
+          onclick: resetCurrent,
+        }));
+      }
+      if (!state.creating && !isGeneric) {
+        buttons.push(el("button", {
+          type: "button",
+          class: "btn danger",
+          disabled: state.saving,
+          text: t("删除方案"),
+          "data-testid": "profile-delete",
+          onclick: deleteCurrent,
+        }));
+      }
+      editor.appendChild(el("div", { class: "actions" }, buttons));
+      reportSize();
+    }
+
+    function load(keepId) {
+      return call("voice-input.profiles.list", {}).then(function (out) {
+        state.profiles = out.profiles || [];
+        state.activeProfile = out.activeProfile || "*";
+        selectProfile(keepId || state.selectedId || state.activeProfile || "*");
+      }).catch(function (error) {
+        toast(false, t("读取游戏方案失败：{error}", { error: errText(error) }));
+      });
+    }
+
+    function saveCurrent() {
+      var d = state.draft;
+      if (!d) return;
+      state.saving = true;
+      render();
+      var payload = {
+        id: String(d.id || "").trim(),
+        name: String(d.name || "").trim(),
+        processNames: d.id === "*" ? [] : (d.processNames || []),
+        openKey: String(d.openKey || "").trim(),
+        sendKey: String(d.sendKey || "").trim(),
+        preOpenMs: Number(d.preOpenMs || 0),
+        prePasteMs: Number(d.prePasteMs || 0),
+        preSendMs: Number(d.preSendMs || 0),
+        preferClipboardPaste: !!d.preferClipboardPaste,
+        channels: (d.channels || []).map(function (c) {
+          var item = { id: String(c.id || "").trim(), label: String(c.label || "").trim(), default: !!c.default };
+          if (c.openKey && String(c.openKey).trim()) item.openKey = String(c.openKey).trim();
+          if (c.textPrefix && String(c.textPrefix).length > 0) item.textPrefix = String(c.textPrefix);
+          return item;
+        }),
+        hotwords: d.hotwords || [],
+      };
+      call("voice-input.profiles.save", payload).then(function (out) {
+        toast(true, t("已保存"));
+        return load((out && out.profile && out.profile.id) || payload.id);
+      }).catch(function (error) {
+        toast(false, t("保存失败：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.saving = false;
+        render();
+      });
+    }
+
+    function resetCurrent() {
+      if (!state.draft || state.creating) return;
+      var id = state.draft.id;
+      state.saving = true;
+      render();
+      call("voice-input.profiles.reset", { id: id }).then(function () {
+        toast(true, t("已恢复默认"));
+        return load(id);
+      }).catch(function (error) {
+        toast(false, t("恢复默认失败：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.saving = false;
+        render();
+      });
+    }
+
+    function deleteCurrent() {
+      if (!state.draft || state.creating || state.draft.id === "*") return;
+      var id = state.draft.id;
+      state.saving = true;
+      render();
+      call("voice-input.profiles.delete", { id: id }).then(function () {
+        toast(true, t("已删除"));
+        return load("*");
+      }).catch(function (error) {
+        toast(false, t("删除失败：{error}", { error: errText(error) }));
+      }).then(function () {
+        state.saving = false;
+        render();
+      });
+    }
+
+    document.getElementById("new-profile").addEventListener("click", startNew);
+    document.getElementById("refresh").addEventListener("click", function () { load(state.selectedId); });
+    document.addEventListener("visibilitychange", function () { if (!document.hidden && !state.creating) load(state.selectedId); });
+    if (typeof ResizeObserver === "function") new ResizeObserver(reportSize).observe(document.body);
+
+    request("ui/initialize", {
+      appInfo: { name: "voice-input", version: "0.2.0" },
+      appCapabilities: { availableDisplayModes: ["fullscreen"] },
+      protocolVersion: "2026-01-26",
+    }).then(function (result) {
+      applyContext((result && result.hostContext) || {});
+      notify("ui/notifications/initialized");
+      render();
+      return load();
+    });
+  })();
+</script>
+</body>
+</html>

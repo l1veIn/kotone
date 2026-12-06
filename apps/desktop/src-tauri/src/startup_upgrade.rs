@@ -138,6 +138,41 @@ pub(crate) fn game_library_dir(home: &Path) -> std::path::PathBuf {
         .join("data")
 }
 
+/// 语音输入插件的数据目录：宿主给插件分配的 `<KOTONE_HOME>/plugins/<id>/data`。
+pub(crate) fn voice_input_dir(home: &Path) -> std::path::PathBuf {
+    home.join("plugins")
+        .join(kotone_plugin_voice_input::ID)
+        .join("data")
+}
+
+/// 阶段 3B（ADR 072）：把 0.1.x 旧 `profiles/*.json` 里的聊天键、频道、自定义热词迁移进 `voice-input` 的 `profiles.json`
+/// （只迁一次，记在数据目录里，旧目录不删）。没迁完的记一笔出错，下次启动再试。
+pub(crate) fn voice_input_profiles(home: &Path) -> Vec<Said> {
+    let profiles = home.join("profiles");
+    let data = voice_input_dir(home);
+    match kotone_plugin_voice_input::profiles::import_old_profiles(&profiles, &data) {
+        Ok(Some(moved)) => {
+            if !moved.is_empty() {
+                kotone_core::log::log(&format!(
+                    "升级（ADR 072）：语音输入已迁移旧游戏方案配置（{} 项说明）",
+                    moved.len()
+                ));
+            }
+            from_plugin_all(moved)
+        }
+        Ok(None) => Vec::new(),
+        Err(error) => {
+            failed(
+                home,
+                STEP_GAME_LIBRARY,
+                "语音输入从旧的游戏配置搬聊天键、频道、热词",
+                &error,
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// 第 2 步：游戏库从旧的游戏配置目录（`<KOTONE_HOME>/profiles`，不删）搬自己加的游戏、改过的几项，再搬聊天键、频道、热词（各只搬
 /// 一次，游戏库在自己的数据里记着）。没搬完的记一笔出错，下次启动再搬。
 pub(crate) fn game_library(home: &Path) -> (Library, Vec<Said>) {

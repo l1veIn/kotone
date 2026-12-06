@@ -793,6 +793,27 @@ fn added_in_070_1(
         .map(|decision| decision.replace(like, name))
 }
 
+/// 阶段 3B：语音输入新增 `voice-input.send`（同 `game_chat.send`，只给她和后台，12 格）、
+/// `voice-input.channel.next`（同 `game-library.channel.next`，60 格）、
+/// `voice-input.channel.current`（同 `voice-input.status`，60 格）。
+/// `voice-input.profiles.*` 只给页面，没有格子。
+fn added_in_3b(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    key: &str,
+) -> Option<String> {
+    let (name, like) = [
+        ("voice-input.send", "game_chat.send"),
+        ("voice-input.channel.next", "game-library.channel.next"),
+        ("voice-input.channel.current", "postprocess.processors"),
+    ]
+    .into_iter()
+    .find(|(name, _)| key.starts_with(&format!("/tools/{name}/")))?;
+    let rest = key.strip_prefix(&format!("/tools/{name}/"))?;
+    like_cell(old, new, &format!("/tools/{like}/{rest}"))
+        .map(|decision| decision.replace(like, name))
+}
+
 /// ADR 070 第 2 期：语音输入的重发（`voice-input.resend`，替玩家往游戏聊天里打字，标记 `input`）每一格和地基的
 /// `game_chat.send` 那一格一样（她、后台的事两格；程序里没有）；地基的切频道（`game_chat.channel_next`，只给程序，改游戏库里选的
 /// 频道）每一格和游戏库的 `game-library.channel.next`（同样 `writes-profiles`）那一格一样（热键两格、程序三格、「自动化」页三格；
@@ -1092,6 +1113,7 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     let (mut match_log, mut activity) = (0, 0);
     let mut voice_input = 0;
     let (mut resend, mut channel_next) = (0, 0);
+    let (mut send_3b, mut channel_next_3b, mut channel_current_3b) = (0, 0, 0);
     let mut game_voice = 0;
     let mut interpreter_6a = BTreeMap::<String, usize>::new();
     let mut shout_text = 0;
@@ -1116,6 +1138,17 @@ fn every_caller_and_tool_decides_as_before_the_table() {
         if let Some(like) = added_in_068_3b(&old, &new, key) {
             assert_eq!(new[key], like, "{key}：第 4 步 3b 写明的样子");
             game_voice += 1;
+            continue;
+        }
+        if let Some(like) = added_in_3b(&old, &new, key) {
+            assert_eq!(new[key], like, "{key}：阶段 3B 写明的样子");
+            if key.starts_with("/tools/voice-input.send/") {
+                send_3b += 1;
+            } else if key.starts_with("/tools/voice-input.channel.next/") {
+                channel_next_3b += 1;
+            } else {
+                channel_current_3b += 1;
+            }
             continue;
         }
         if let Some(like) = added_in_070_2(&old, &new, key) {
@@ -1330,6 +1363,22 @@ fn every_caller_and_tool_decides_as_before_the_table() {
     assert_eq!(voice_input, 600, "ADR 070 第 1 期的语音输入工具");
     // ADR 070 第 2 期：重发 6 种权限设置 × 她、后台的事；切频道 6 种权限设置 × 8 格（热键两格、程序三格、「自动化」页三格）
     assert_eq!((resend, channel_next), (12, 48), "ADR 070 第 2 期");
+    // 阶段 3B：发送聊天 12 格（同 game_chat.send）、切频道 60 格（同 game-library.channel.next）、查当前频道 60 格（只读）
+    assert_eq!(
+        (send_3b, channel_next_3b, channel_current_3b),
+        (12, 60, 60),
+        "阶段 3B 语音输入新增工具"
+    );
+    for page_only in [
+        "profiles.list",
+        "profiles.save",
+        "profiles.delete",
+        "profiles.reset",
+    ] {
+        assert!(!new
+            .keys()
+            .any(|k| k.starts_with(&format!("/tools/voice-input.{page_only}/"))));
+    }
     assert_eq!(
         new["/tools/voice-input.resend/default/companion"],
         new["/tools/game_chat.send/default/companion"]

@@ -1,0 +1,83 @@
+[
+  {
+    "id": "*",
+    "name": "通用",
+    "processNames": [],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 20,
+    "prePasteMs": 20,
+    "preSendMs": 100,
+    "preferClipboardPaste": false,
+    "channels": []
+  },
+  {
+    "id": "lol",
+    "name": "League of Legends",
+    "processNames": ["League of Legends.exe"],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 20,
+    "prePasteMs": 20,
+    "preSendMs": 100,
+    "preferClipboardPaste": false,
+    "channels": [
+      { "id": "team", "label": "队伍", "default": true },
+      { "id": "all", "label": "所有人", "openKey": "Shift+Enter" }
+    ]
+  },
+  {
+    "id": "dota2",
+    "name": "Dota 2",
+    "processNames": ["dota2.exe"],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 20,
+    "prePasteMs": 20,
+    "preSendMs": 100,
+    "preferClipboardPaste": false,
+    "channels": [
+      { "id": "team", "label": "队伍", "default": true },
+      { "id": "all", "label": "所有人", "openKey": "Shift+Enter" }
+    ]
+  },
+  {
+    "id": "cs2",
+    "name": "Counter-Strike 2",
+    "processNames": ["cs2.exe"],
+    "openKey": "U",
+    "sendKey": "Enter",
+    "preOpenMs": 20,
+    "prePasteMs": 20,
+    "preSendMs": 100,
+    "preferClipboardPaste": false,
+    "channels": [
+      { "id": "team", "label": "队伍", "default": true },
+      { "id": "all", "label": "所有人", "openKey": "Y" }
+    ]
+  },
+  {
+    "id": "genshin",
+    "name": "原神",
+    "processNames": ["YuanShen.exe", "GenshinImpact.exe"],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 50,
+    "prePasteMs": 50,
+    "preSendMs": 150,
+    "preferClipboardPaste": false,
+    "channels": []
+  },
+  {
+    "id": "zzz",
+    "name": "绝区零",
+    "processNames": ["ZenlessZoneZero.exe"],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 50,
+    "prePasteMs": 50,
+    "preSendMs": 150,
+    "preferClipboardPaste": false,
+    "channels": []
+  }
+]

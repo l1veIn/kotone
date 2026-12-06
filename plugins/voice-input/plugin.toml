@@ -121,7 +121,63 @@ effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-# 「识别记录」「文字处理」两页（ADR 070：识别记录页、设置页）：在「插件」里点开「语音输入」看到，上面一排切换
+[[tools]]
+name = "voice-input.profiles.list"
+title = "游戏方案列表"
+description = "List all merged game input profiles (built-in presets plus player overrides and custom profiles, excluding deleted presets) and the currently active profile id matched from the foreground window. Returns {profiles, activeProfile}."
+effect = "read"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "voice-input.profiles.save"
+title = "保存游戏方案"
+description = "Create or update a game input profile (process names, open/send keys, delays, clipboard paste, chat channels, and hotwords). Validates key names, delay limits, and process uniqueness, persists to profiles.json, and immediately pushes updated hotwords if this profile is active. Returns {profile}."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { id = { type = "string", minLength = 1, maxLength = 64, description = "方案 id（* 表示通用方案）" }, name = { type = "string", minLength = 1, maxLength = 64, description = "方案展示名" }, processNames = { type = "array", maxItems = 16, items = { type = "string", maxLength = 64 }, description = "匹配的进程名列表（通用方案为空）" }, openKey = { type = "string", maxLength = 32, description = "开聊天框按键（留空则直接向当前光标输入）" }, sendKey = { type = "string", maxLength = 32, description = "发送按键（留空则不按发送键）" }, preOpenMs = { type = "integer", minimum = 0, maximum = 2000, description = "开框后等待毫秒" }, prePasteMs = { type = "integer", minimum = 0, maximum = 2000, description = "粘贴前等待毫秒" }, preSendMs = { type = "integer", minimum = 0, maximum = 2000, description = "发送前等待毫秒" }, preferClipboardPaste = { type = "boolean", description = "是否优先使用剪贴板粘贴" }, channels = { type = "array", maxItems = 16, items = { type = "object", additionalProperties = false, properties = { id = { type = "string", minLength = 1, maxLength = 32 }, label = { type = "string", minLength = 1, maxLength = 32 }, openKey = { type = ["string", "null"], maxLength = 32 }, textPrefix = { type = ["string", "null"], maxLength = 32 }, default = { type = "boolean" } }, required = ["id", "label"] }, description = "聊天频道列表" }, hotwords = { type = "array", maxItems = 4096, items = { type = "string", maxLength = 128 }, description = "该方案生效的热词列表" } }, required = ["id", "name"] }
+
+[[tools]]
+name = "voice-input.profiles.delete"
+title = "删除游戏方案"
+description = "Delete a game input profile (custom profiles are removed; built-in presets are marked deleted and can be restored with voice-input.profiles.reset; the generic * profile cannot be deleted). Returns {deleted, id}."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { id = { type = "string", minLength = 1, maxLength = 64, description = "方案 id" } }, required = ["id"] }
+
+[[tools]]
+name = "voice-input.profiles.reset"
+title = "恢复预设方案默认"
+description = "Restore a built-in game input profile (including *) to its built-in defaults (keys, channels, process names, and hotwords). Returns {profile}."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, properties = { id = { type = "string", minLength = 1, maxLength = 64, description = "内置预设方案 id" } }, required = ["id"] }
+
+[[tools]]
+name = "voice-input.channel.next"
+title = "切换发言频道"
+description = "Switch the active chat channel for the foreground game profile (or an explicit profile id) to the next declared channel in cycle order, updating voice-input's state table. Profiles with fewer than 2 channels do not switch. Returns {profile, switched, channel?, label?, reason?}."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { profile = { type = "string", minLength = 1, maxLength = 64, description = "方案 id；不给按当前前台窗口匹配" } } }
+
+[[tools]]
+name = "voice-input.channel.current"
+title = "当前发言频道"
+description = "Query the currently selected chat channel for the foreground game profile (or an explicit profile id), defaulting to the profile's default channel if never switched. Returns {profile, channel, label}."
+effect = "read"
+visible_to = ["automation", "companion", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { profile = { type = "string", minLength = 1, maxLength = 64, description = "方案 id；不给按当前前台窗口匹配" } } }
+
+[[tools]]
+name = "voice-input.send"
+title = "发送游戏聊天"
+description = "Send text to game chat using the matched game input profile's keys, delays, clipboard preference, and channel via Kotone's OS input primitive (kotone/input.send_chat). When asPlayer is not true, refuses Kotone's own windows, desktop/explorer, and processes not in known game profiles; when asPlayer is true, allows sending to the foreground window using the * generic profile as fallback. When channel is omitted, uses the profile's default channel (never a player-switched channel). Returns {ok, game: {id, name}, channel: {id, name}, route, lines, sentLines, window?, reason?}."
+effect = "external"
+visible_to = ["companion", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { text = { type = "string", minLength = 1, maxLength = 2000, description = "要发送的话（多行时逐行发送）" }, channel = { type = "string", maxLength = 64, description = "频道 id（team / all 或自定义频道）；不给用该方案默认频道" }, send = { type = "boolean", description = "是否按发送键（默认 true；false 仅输入不发送且限一行）" }, window = { type = "integer", minimum = 1, description = "发送前切回的目标窗口句柄（HWND）" }, asPlayer = { type = "boolean", description = "是否由玩家语音输入发起（默认 false）" }, deadlineMs = { type = "integer", minimum = 1, maximum = 30000, description = "发送总截止毫秒数" } }, required = ["text"] }
+
+# 「识别记录」「文字处理」「游戏方案」三页：在「插件」里点开「语音输入」看到，上面一排切换
 [[pages]]
 uri = "ui://voice-input/records"
 title = "识别记录"
@@ -129,6 +185,14 @@ title = "识别记录"
 [[pages]]
 uri = "ui://voice-input/processing"
 title = "文字处理"
+
+[[pages]]
+uri = "ui://voice-input/profiles"
+title = "游戏方案"
+
+# 共享世界状态表（ADR 075）：记录当前前台匹配到的游戏方案和各方案切到的频道
+[state]
+schema = { type = "object", properties = { activeProfile = { type = "string", description = "当前前台匹配到的游戏方案 id（未匹配时为 *）" }, channel = { type = "object", additionalProperties = { type = "string" }, description = "每个游戏方案当前切到的频道（方案 id → 频道 id）" } } }
 
 # “没发出去”的卡片（ADR 070：原来 failed 推送上的“重发”是卡片上的一个按钮，调 voice-input.resend）：“语音输入”自动化发不出去时放
 [[cards]]

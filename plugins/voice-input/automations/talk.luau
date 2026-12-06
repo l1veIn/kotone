@@ -63,8 +63,8 @@ tags = ["卡片", "告诉她"]
 
 -- 方式 → listen 怎么结束（release 松开、auto 自动、silence 说完自动停、again 再按一下）
 local untils = { ["按住说话"] = "release", ["自动"] = "auto", ["说一句就走"] = "silence", ["录音笔"] = "again", ["一直听"] = "silence" }
--- 发到哪个频道 → chat 的 channel（chosen = 这个游戏选的频道，“切换频道”切到的）
-local channels = { ["照选的频道"] = "chosen", ["队伍"] = "team", ["所有人"] = "all" }
+-- 发到哪个频道 → 显式指定的频道 id（“照选的频道”先调 voice-input.channel.current 取当前频道 id）
+local channels = { ["队伍"] = "team", ["所有人"] = "all" }
 local steps_of = {
   ["只屏蔽词"] = { "filter" },
   ["屏蔽词 + 润色"] = { "filter", "polish" },
@@ -131,7 +131,14 @@ local function once()
     end
   end
   local opts = { raise = false }
-  opts.channel = channels[args.channel]
+  if args.channel == "照选的频道" then
+    local cur = tool("voice-input.channel.current")
+    if cur ~= nil and (cur.channel == "team" or cur.channel == "all") then
+      opts.channel = cur.channel
+    end
+  else
+    opts.channel = channels[args.channel]
+  end
   local sent = chat(text, opts)
   if record ~= nil then
     tool("voice-input.mark", { record = record, result = sent.ok and "sent" or "failed", receipt = sent })

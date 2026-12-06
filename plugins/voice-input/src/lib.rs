@@ -1,40 +1,34 @@
-//! 语音输入插件（ADR 070）：把玩家说的话处理一下再发，记下识别过的每一句。走插件桥（ADR 065），编进 Kotone、在 Kotone 进程里
-//! 跑（进程内传输），默认开着。
+//! 语音输入插件（ADR 070 / 阶段 3B）：把玩家说的话处理一下再发，管理各游戏的输入方案、频道切换、热词推送与
+//! 识别记录。走插件桥（ADR 065），编进 Kotone、在 Kotone 进程里跑（进程内传输），默认开着。
 //!
-//! 第 1 期（第 4 步 2a）：
-//! - 文字处理（以前本体的 `kotone-postprocess` crate 和 `kotone-core` 的 `postprocess.rs`，原样搬来）：[`pipeline`]（按顺序跑、
-//!   `required` 失败整次失败、`best-effort` 失败保留上一步继续、每步超时、可取消）、[`process`]（屏蔽词在本地；润色、翻译经插件桥
-//!   用伙伴的模型 `kotone/model.chat`，[`BridgeModel`]）；流水线照插件设置拼（[`settings`]：固定的 屏蔽词 → 润色 → 翻译）；
-//! - 识别记录（以前本体的 `kotone-core` 的 `history.rs`）：[`records`]，插件数据目录里的 JSONL；
-//! - 工具：`filter`、`polish`、`translate`（单独用一步）、`process`（照设置跑一遍、记一条，回 `record`）、`mark`（记下发没
-//!   发出去）、`try`（试一试，不记）、`status`（现在怎么处理、有没有 Key）、`records` / `records.delete` / `records.clear`；
-//!   只给页面的 `audio`（一条记录的录音）、`blocklist`（导出默认词表）；
-//! - 两页 MCP App：「识别记录」`ui://voice-input/records`（`app/records.html`）、「文字处理」`ui://voice-input/processing`
-//!   （`app/processing.html`），不用任何库、不连网；给玩家看的字的英文在 `messages/en.json`，送页面时嵌进去（[`app_html`]）；
-//! - 升级（ADR 072）：[`upgrade`]（旧设置换成插件设置、旧记录复制过来），外壳启动时调。
-//!
-//! 第 2 期（2b）：
-//! - 自带的自动化（[`AUTOMATIONS`]，`automations/*.luau`）：“语音输入”`talk`（听一句 → `process` → 录音笔先问发不发 → 程序里的
-//!   `chat()` → `mark` → 卡片；新装绑 CapsLock）、“切换频道”（地基的 `game_chat.channel_next`）、“重发最近一条”（`records` +
-//!   `chat()` + `mark`：程序里调不了替玩家打字的工具）、“开关文字处理”“换一种处理”（`config.set` 改“语音输入”的参数）；
-//! - `resend`（重发一条记录）：经插件桥 `kotone/game_chat.send` 交给地基的游戏聊天入口；“没发出去”的卡片（[`FAILED_CARD`]）上的
-//!   “重发”调它。`mark` 把回执里发去的窗口记在记录上，重发只发回那个窗口；
-//! - 悬浮窗里的进度（听、文字处理、发送）由地基画：`process` 每一步经 `Context::progress_of` 报“润色中”这样的进度。
-//!
-//! 外壳拿 [`MANIFEST`] 和 [`server`] 登记成内置插件。
+//! 能力构成：
+//! - 文字处理（[`pipeline`]、[`process`]）：屏蔽词在本地；润色、翻译经插件桥用伙伴的模型 `kotone/model.chat`；
+//! - 识别记录（[`records`]）：插件数据目录里的 JSONL；
+//! - 游戏输入方案与热词（[`profiles`]）：内置通用 `*` 与主流游戏预设，持久化到插件数据目录 `profiles.json`，
+//!   并在 `on_start` 启动轻量后台任务监听前台窗口、随前台方案变化向地基 ASR 推送热词；
+//! - 频道与发送：`voice-input.channel.next` / `voice-input.channel.current` 维护各方案切到的频道并同步进 `[state]`，
+//!   `voice-input.send` 与 `voice-input.resend` 经地基纯净 OS 原语 `kotone/input.send_chat` 执行物理按键与粘贴；
+//! - 三页 MCP App：「识别记录」「文字处理」「游戏方案」，加「没发出去」卡片；
+//! - 升级（ADR 072）：[`upgrade`] 与 [`profiles::import_old_profiles`]，外壳启动时调。
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use kotone_plugin::bridge::{ModelChatParams, ModelMessage};
+use kotone_plugin::bridge::{
+    ErrorKind, ForegroundWindowResult, ModelChatParams, ModelMessage, SendChatSequenceParams,
+    MAX_CHAT_SEQUENCE_LINES, MAX_CHAT_SEQUENCE_LINE_CHARS,
+};
 use kotone_plugin::sdk::{Bridge, Context, PluginServer, ToolError, ToolOutput};
 use serde_json::{json, Value};
 
 pub mod cancel;
 pub mod pipeline;
 pub mod process;
+pub mod profiles;
 pub mod records;
 pub mod settings;
 pub mod upgrade;
@@ -43,6 +37,7 @@ pub mod wav;
 use pipeline::{PipelineStepTrace, PostProcessPipeline, ProcessingCancelToken, ProcessingContext};
 use process::client::{ChatRequest, Model};
 use process::{blocklist, polish};
+use profiles::{InputProfile, SaveProfile, GENERIC_ID};
 use records::{Outcome, Place, Record};
 use settings::{Prefs, Step};
 
@@ -59,17 +54,19 @@ pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json
 pub const RECORDS_PAGE: &str = "ui://voice-input/records";
 /// 「文字处理」页的地址。
 pub const PROCESSING_PAGE: &str = "ui://voice-input/processing";
+/// 「游戏方案」页的地址。
+pub const PROFILES_PAGE: &str = "ui://voice-input/profiles";
 /// 「识别记录」页（MCP App）的 HTML，文字还没嵌进去（[`app_html`]）。
 pub const RECORDS_APP: &str = include_str!("../app/records.html");
 /// 「文字处理」页的 HTML。
 pub const PROCESSING_APP: &str = include_str!("../app/processing.html");
+/// 「游戏方案」页的 HTML。
+pub const PROFILES_APP: &str = include_str!("../app/profiles.html");
 /// “没发出去”的卡片（清单 `[[cards]]`，ADR 070 第 2 期）：“语音输入”自动化发不出去时放，上面的“重发”调 `voice-input.resend`。
 pub const FAILED_CARD: &str = "ui://voice-input/cards/failed";
 /// [`FAILED_CARD`] 的页面。
 pub const FAILED_APP: &str = include_str!("../app/failed.html");
-/// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））。编进 Kotone 的插件没有可读的文件夹，外壳启动时交给宿主
-/// （`PluginHost::embed_automations`，ADR 067）：“语音输入”（按住说话键说一句、处理、发到游戏聊天，新装绑 CapsLock）和四条附带的
-/// （切换频道、重发最近一条、开关文字处理、换一种处理），ADR 070 第 2 期。
+/// 自带的自动化（`automations/*.luau`，编进来：（文件名，文字））。
 pub const AUTOMATIONS: &[(&str, &str)] = &[
     ("talk.luau", include_str!("../automations/talk.luau")),
     (
@@ -95,9 +92,52 @@ pub const MESSAGES_SLOT: &str = "/*KOTONE_MESSAGES*/{}";
 pub const ID: &str = "voice-input";
 /// `voice-input.records` 不给 `limit` 时回几条。
 pub const RECORDS_LIMIT: usize = 50;
+/// “重发”不知道发回哪个窗口、前台又不可发时的说法。
+pub const NO_WINDOW_TO_RESEND: &str =
+    "不知道发回哪个窗口（游戏没开着，或者找不到它的窗口）：先打开游戏、切回游戏再点“重发”";
+
+/// 前台监听轮询周期（轻量只读，只在方案/热词变化时推热词和写状态）。
+const FOREGROUND_POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// 插件运行时共享状态（按 `server()` 实例隔离）。
+#[derive(Default)]
+struct RuntimeState {
+    /// 每个游戏方案当前切到的频道 id（缺省走该方案的默认频道）。
+    channel: HashMap<String, String>,
+    /// 当前前台匹配到的方案 id。
+    active_profile: Option<String>,
+    /// 最近一次已推送到地基 ASR 的热词表（去重用）。
+    last_hotwords: Option<Vec<String>>,
+}
+
+/// 当 `PluginServer` 关闭、工具闭包被释放时通知后台前台监听任务退出。
+struct StopOnDrop(tokio::sync::watch::Sender<bool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
 
 /// 语音输入插件。
 pub fn server() -> PluginServer {
+    let runtime = Arc::new(Mutex::new(RuntimeState::default()));
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stop_guard = Arc::new(StopOnDrop(stop_tx));
+
+    let rt_list = runtime.clone();
+    let rt_save = runtime.clone();
+    let rt_delete = runtime.clone();
+    let rt_reset = runtime.clone();
+    let rt_next = runtime.clone();
+    let rt_current = runtime.clone();
+    let rt_send = runtime.clone();
+    let rt_resend = runtime.clone();
+    let rt_start = runtime.clone();
+
+    let guard_list = stop_guard.clone();
+    let guard_send = stop_guard;
+
     PluginServer::from_toml(MANIFEST)
         .expect("plugin.toml")
         .tool("voice-input.filter", filter_tool)
@@ -105,7 +145,10 @@ pub fn server() -> PluginServer {
         .tool("voice-input.translate", translate_tool)
         .tool("voice-input.process", process_tool)
         .tool("voice-input.mark", mark_tool)
-        .tool("voice-input.resend", resend_tool)
+        .tool("voice-input.resend", move |ctx, args| {
+            let rt = rt_resend.clone();
+            async move { resend_tool(ctx, args, rt).await }
+        })
         .tool("voice-input.try", try_tool)
         .tool("voice-input.status", status_tool)
         .tool("voice-input.records", records_tool)
@@ -113,8 +156,44 @@ pub fn server() -> PluginServer {
         .tool("voice-input.records.clear", clear_tool)
         .tool("voice-input.audio", audio_tool)
         .tool("voice-input.blocklist", blocklist_tool)
+        .tool("voice-input.profiles.list", move |ctx, args| {
+            let rt = rt_list.clone();
+            let _guard = guard_list.clone();
+            async move { profiles_list_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.profiles.save", move |ctx, args| {
+            let rt = rt_save.clone();
+            async move { profiles_save_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.profiles.delete", move |ctx, args| {
+            let rt = rt_delete.clone();
+            async move { profiles_delete_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.profiles.reset", move |ctx, args| {
+            let rt = rt_reset.clone();
+            async move { profiles_reset_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.channel.next", move |ctx, args| {
+            let rt = rt_next.clone();
+            async move { channel_next_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.channel.current", move |ctx, args| {
+            let rt = rt_current.clone();
+            async move { channel_current_tool(ctx, args, rt).await }
+        })
+        .tool("voice-input.send", move |ctx, args| {
+            let rt = rt_send.clone();
+            let _guard = guard_send.clone();
+            async move { send_tool(ctx, args, rt).await }
+        })
+        .on_start(move |bridge| {
+            let rt = rt_start.clone();
+            let stop_rx = stop_rx.clone();
+            async move { foreground_watcher(bridge, rt, stop_rx).await }
+        })
         .app(RECORDS_PAGE, app_html(RECORDS_APP))
         .app(PROCESSING_PAGE, app_html(PROCESSING_APP))
+        .app(PROFILES_PAGE, app_html(PROFILES_APP))
         .app(FAILED_CARD, app_html(FAILED_APP))
 }
 
@@ -218,7 +297,6 @@ async fn one_step(
     text: String,
 ) -> Result<String, ToolError> {
     let mut prefs = prefs(ctx).await;
-    // 单独用一步时失败就是失败（不是“保留上一步”）
     prefs.polish_required = true;
     prefs.translate_required = true;
     let mut step_config = prefs.step_config(step);
@@ -394,7 +472,6 @@ async fn run(ctx: &Context, text: String, only: Option<Vec<Step>>, prefs: &Prefs
             return ran;
         }
     };
-    // 每一步开始时报个进度（流式进度的口子：宿主照它多等一会儿；悬浮窗里显示是第 2 期的）
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize, String)>();
     let reporter = {
         let ctx = ctx.clone();
@@ -443,11 +520,27 @@ async fn run(ctx: &Context, text: String, only: Option<Vec<Step>>, prefs: &Prefs
     ran
 }
 
-fn records_dir(ctx: &Context) -> Result<std::path::PathBuf, ToolError> {
+fn data_dir(bridge: &Bridge) -> Option<PathBuf> {
+    bridge.dirs().map(|d| PathBuf::from(d.data))
+}
+
+fn require_data_dir(ctx: &Context) -> Result<PathBuf, ToolError> {
+    data_dir(ctx.bridge())
+        .ok_or_else(|| ToolError::new("Kotone 没给这个插件数据目录，数据没地方放"))
+}
+
+fn records_dir(ctx: &Context) -> Result<PathBuf, ToolError> {
     ctx.bridge()
         .dirs()
-        .map(|d| records::records_dir(std::path::Path::new(&d.data)))
+        .map(|d| records::records_dir(Path::new(&d.data)))
         .ok_or_else(|| ToolError::new("Kotone 没给这个插件数据目录，识别记录没地方放"))
+}
+
+fn load_profiles(bridge: &Bridge) -> Vec<InputProfile> {
+    match data_dir(bridge) {
+        Some(dir) => profiles::list_in(&dir),
+        None => profiles::builtin_profiles(),
+    }
 }
 
 /// 一条新记录的 id（`vi-<毫秒>-<序号>`）。
@@ -503,7 +596,6 @@ async fn process_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError
         return Err(ToolError::new(why));
     }
     if let Err(e) = kept {
-        // 记不下来不挡着发（以前也是：识别记录写失败只记日志）
         ctx.bridge()
             .log(
                 kotone_plugin::sdk::LogLevel::Warning,
@@ -580,7 +672,6 @@ async fn mark_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
         }
     })
     .map_err(ToolError::new)?;
-    // 找不到（识别记录关着、被删了、清空了）不算错：记账不挡着发
     Ok(ToolOutput::json(json!({
         "record": id,
         "outcome": if sent { "sent" } else { "error" },
@@ -588,10 +679,555 @@ async fn mark_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
     })))
 }
 
-/// 重发（ADR 070 第 2 期：以前“没发出去”卡片上的“重发”、“重发最近一条”的热键）：一条识别记录（不给是最近一条有字的）的字
-/// 经插件桥交给地基的游戏聊天入口（`kotone/game_chat.send`，和程序里的 `chat()` 同一个入口），频道照记录上的；记录记着发去的
-/// 窗口就只发回那个窗口（点卡片时前台是 Kotone 自己）。发没发出去写回那条记录。没发出去不算工具出错：照实交回 `ok = false`。
-async fn resend_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError> {
+// ---------------------------------------------------------------- 前台监听与热词推送
+
+/// 后台前台监听任务：定期读取当前前台窗口，按进程名匹配方案并推送热词到地基 ASR，同时更新状态表。
+async fn foreground_watcher(
+    bridge: Bridge,
+    runtime: Arc<Mutex<RuntimeState>>,
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    loop {
+        if *stop_rx.borrow() {
+            break;
+        }
+        if !sync_foreground_once(&bridge, &runtime, false).await {
+            break;
+        }
+        tokio::select! {
+            _ = stop_rx.changed() => break,
+            _ = tokio::time::sleep(FOREGROUND_POLL_INTERVAL) => {}
+        }
+    }
+}
+
+/// 执行一次前台窗口检查与热词/状态同步。返回 `false` 表示桥已断开或不允许继续轮询。
+async fn sync_foreground_once(
+    bridge: &Bridge,
+    runtime: &Arc<Mutex<RuntimeState>>,
+    force_hotwords: bool,
+) -> bool {
+    let fg = match bridge.window_foreground().await {
+        Ok(fg) => fg,
+        Err(err) => {
+            return !matches!(
+                err.kind,
+                Some(ErrorKind::Denied | ErrorKind::MethodNotFound) | None
+            );
+        }
+    };
+    let all = load_profiles(bridge);
+    let process = (!fg.is_kotone && !fg.is_desktop)
+        .then_some(fg.process.as_deref())
+        .flatten();
+    let (matched, _) = profiles::match_process(&all, process);
+    let words = matched.hotwords.clone();
+    let profile_id = matched.id.clone();
+
+    let (profile_changed, words_changed, channels_snapshot) = {
+        let mut guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        let profile_changed = guard.active_profile.as_deref() != Some(profile_id.as_str());
+        let words_changed = force_hotwords || guard.last_hotwords.as_ref() != Some(&words);
+        guard.active_profile = Some(profile_id.clone());
+        if words_changed {
+            guard.last_hotwords = Some(words.clone());
+        }
+        // 清理已不存在的方案/频道残留
+        let valid_ids: std::collections::HashSet<&str> =
+            all.iter().map(|p| p.id.as_str()).collect();
+        guard.channel.retain(|pid, cid| {
+            valid_ids.contains(pid.as_str())
+                && all
+                    .iter()
+                    .find(|p| &p.id == pid)
+                    .is_some_and(|p| p.effective_channels().iter().any(|c| &c.id == cid))
+        });
+        (profile_changed, words_changed, guard.channel.clone())
+    };
+
+    if words_changed {
+        let _ = bridge.hearing_set_hotwords(words).await;
+    }
+    if profile_changed || force_hotwords {
+        let _ = bridge
+            .state_patch(json!({
+                "activeProfile": profile_id,
+                "channel": channels_snapshot,
+            }))
+            .await;
+    }
+    true
+}
+
+// ---------------------------------------------------------------- 游戏方案管理工具（仅页面）
+
+async fn profiles_list_tool(
+    ctx: Context,
+    _args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let all = load_profiles(ctx.bridge());
+    let active = match ctx.bridge().window_foreground().await {
+        Ok(fg) => {
+            let proc_name = (!fg.is_kotone && !fg.is_desktop)
+                .then_some(fg.process.as_deref())
+                .flatten();
+            let (p, _) = profiles::match_process(&all, proc_name);
+            p.id
+        }
+        Err(_) => runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .active_profile
+            .clone()
+            .unwrap_or_else(|| GENERIC_ID.to_string()),
+    };
+    Ok(ToolOutput::json(json!({
+        "profiles": all,
+        "activeProfile": active,
+    })))
+}
+
+async fn profiles_save_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let dir = require_data_dir(&ctx)?;
+    let input: SaveProfile =
+        serde_json::from_value(args).map_err(|e| ToolError::new(format!("方案参数不对：{e}")))?;
+    let saved = profiles::save_in(&dir, input).map_err(ToolError::new)?;
+    let _ = sync_foreground_once(ctx.bridge(), &runtime, true).await;
+    Ok(ToolOutput::json(json!({ "profile": saved })))
+}
+
+async fn profiles_delete_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let dir = require_data_dir(&ctx)?;
+    let id = args["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::new("要给方案 id"))?
+        .to_string();
+    profiles::delete_in(&dir, &id).map_err(ToolError::new)?;
+    {
+        let mut guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        guard.channel.remove(&id);
+    }
+    let _ = sync_foreground_once(ctx.bridge(), &runtime, true).await;
+    Ok(ToolOutput::json(json!({ "deleted": true, "id": id })))
+}
+
+async fn profiles_reset_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let dir = require_data_dir(&ctx)?;
+    let id = args["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::new("要给方案 id"))?
+        .to_string();
+    let restored = profiles::reset_in(&dir, &id).map_err(ToolError::new)?;
+    {
+        let mut guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        guard.channel.remove(&id);
+    }
+    let _ = sync_foreground_once(ctx.bridge(), &runtime, true).await;
+    Ok(ToolOutput::json(json!({ "profile": restored })))
+}
+
+// ---------------------------------------------------------------- 频道切换与查询
+
+async fn resolve_target_profile(
+    ctx: &Context,
+    args: &Value,
+    runtime: &Arc<Mutex<RuntimeState>>,
+) -> Result<InputProfile, ToolError> {
+    let all = load_profiles(ctx.bridge());
+    if let Some(id) = args["profile"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return all
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ToolError::new(format!("找不到游戏方案 {id}")));
+    }
+    match ctx.bridge().window_foreground().await {
+        Ok(fg) => {
+            let proc_name = (!fg.is_kotone && !fg.is_desktop)
+                .then_some(fg.process.as_deref())
+                .flatten();
+            let (profile, _) = profiles::match_process(&all, proc_name);
+            Ok(profile)
+        }
+        Err(_) => {
+            let cached = runtime
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .active_profile
+                .clone();
+            if let Some(id) = cached {
+                if let Some(found) = all.iter().find(|p| p.id == id) {
+                    return Ok(found.clone());
+                }
+            }
+            Ok(profiles::match_process(&all, None).0)
+        }
+    }
+}
+
+async fn channel_next_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let profile = resolve_target_profile(&ctx, &args, &runtime).await?;
+    let effective = profile.effective_channels();
+    if effective.len() < 2 {
+        return Ok(ToolOutput::json(json!({
+            "profile": profile.id,
+            "switched": false,
+            "reason": "这个游戏只有一个频道",
+        })));
+    }
+    let (next, channels_snapshot) = {
+        let mut guard = runtime.lock().unwrap_or_else(|p| p.into_inner());
+        let cur = guard.channel.get(&profile.id).cloned();
+        let next = profile
+            .next_channel(cur.as_deref())
+            .expect("频道数 >= 2 必有下一个频道");
+        guard.channel.insert(profile.id.clone(), next.id.clone());
+        guard.active_profile = Some(profile.id.clone());
+        (next, guard.channel.clone())
+    };
+    let _ = ctx
+        .bridge()
+        .state_patch(json!({
+            "activeProfile": profile.id,
+            "channel": channels_snapshot,
+        }))
+        .await;
+    Ok(ToolOutput::json(json!({
+        "profile": profile.id,
+        "switched": true,
+        "channel": next.id,
+        "label": next.label,
+    })))
+}
+
+async fn channel_current_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let profile = resolve_target_profile(&ctx, &args, &runtime).await?;
+    let chosen_id = runtime
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .channel
+        .get(&profile.id)
+        .cloned();
+    let ch = chosen_id
+        .as_deref()
+        .and_then(|id| {
+            profile
+                .effective_channels()
+                .into_iter()
+                .find(|c| c.id == id)
+        })
+        .unwrap_or_else(|| profile.default_channel());
+    Ok(ToolOutput::json(json!({
+        "profile": profile.id,
+        "channel": ch.id,
+        "label": ch.label,
+    })))
+}
+
+// ---------------------------------------------------------------- 发送游戏聊天与重发
+
+fn split_chat_lines(text: &str, send: bool) -> Result<Vec<String>, String> {
+    let lines: Vec<String> = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    if lines.is_empty() {
+        return Err("要发的话是空的".into());
+    }
+    if lines.len() > MAX_CHAT_SEQUENCE_LINES {
+        return Err(format!(
+            "一次最多发 {MAX_CHAT_SEQUENCE_LINES} 行，这次有 {} 行",
+            lines.len()
+        ));
+    }
+    if let Some(i) = lines
+        .iter()
+        .position(|l| l.chars().count() > MAX_CHAT_SEQUENCE_LINE_CHARS)
+    {
+        return Err(format!(
+            "第 {} 行超过 {MAX_CHAT_SEQUENCE_LINE_CHARS} 字",
+            i + 1
+        ));
+    }
+    if !send && lines.len() > 1 {
+        return Err("只打进聊天框、不发送时只能一行".into());
+    }
+    Ok(lines)
+}
+
+fn failed_receipt(
+    profile: &InputProfile,
+    channel_id: &str,
+    channel_name: &str,
+    lines: usize,
+    window: Option<u64>,
+    reason: impl Into<String>,
+) -> Value {
+    let mut out = json!({
+        "ok": false,
+        "game": { "id": profile.id, "name": profile.name },
+        "channel": { "id": channel_id, "name": channel_name },
+        "route": "keys",
+        "lines": lines,
+        "sentLines": 0,
+        "reason": reason.into(),
+    });
+    if let Some(w) = window {
+        out["window"] = json!(w);
+    }
+    out
+}
+
+fn foreground_is_desktop(fg: &ForegroundWindowResult) -> bool {
+    if fg.is_desktop {
+        return true;
+    }
+    let proc_name = fg.process.as_deref().unwrap_or("").trim();
+    proc_name.is_empty() || proc_name.eq_ignore_ascii_case("explorer.exe")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_send(
+    ctx: &Context,
+    profile: &InputProfile,
+    lines: &[String],
+    channel_arg: Option<&str>,
+    send: bool,
+    window: Option<u64>,
+    strict_target: bool,
+    deadline_ms: Option<u64>,
+) -> Result<Value, ToolError> {
+    let ch = match profile.resolve_channel(channel_arg) {
+        Ok(ch) => ch,
+        Err(reason) => {
+            let def = profile.default_channel();
+            return Ok(failed_receipt(
+                profile,
+                &def.id,
+                &def.label,
+                lines.len(),
+                window,
+                reason,
+            ));
+        }
+    };
+
+    let mut prefixed_lines = Vec::with_capacity(lines.len());
+    for (idx, line) in lines.iter().enumerate() {
+        let full = format!("{}{line}", ch.text_prefix);
+        if full.chars().count() > MAX_CHAT_SEQUENCE_LINE_CHARS {
+            return Ok(failed_receipt(
+                profile,
+                &ch.id,
+                &ch.label,
+                lines.len(),
+                window,
+                format!(
+                    "第 {} 行加上频道前缀后超过 {MAX_CHAT_SEQUENCE_LINE_CHARS} 字",
+                    idx + 1
+                ),
+            ));
+        }
+        prefixed_lines.push(full);
+    }
+
+    let params = SendChatSequenceParams {
+        lines: prefixed_lines,
+        open_key: ch.open_key.clone(),
+        send_key: if send {
+            profile.send_key.clone()
+        } else {
+            String::new()
+        },
+        pre_open_ms: profile.pre_open_ms,
+        pre_paste_ms: profile.pre_paste_ms,
+        pre_send_ms: profile.pre_send_ms,
+        prefer_clipboard_paste: profile.prefer_clipboard_paste,
+        restore_window: window,
+        strict_target,
+        deadline_ms,
+    };
+
+    let res = ctx
+        .bridge()
+        .input_send_chat(params)
+        .await
+        .map_err(|e| ToolError::new(e.message))?;
+
+    let mut out = json!({
+        "ok": res.ok,
+        "game": { "id": profile.id, "name": profile.name },
+        "channel": { "id": ch.id, "name": ch.label },
+        "route": "keys",
+        "lines": lines.len(),
+        "sentLines": res.sent_lines,
+    });
+    if let Some(w) = res.window.or(window) {
+        out["window"] = json!(w);
+    }
+    if let Some(reason) = res.reason {
+        out["reason"] = json!(reason);
+    }
+    Ok(out)
+}
+
+async fn send_tool(
+    ctx: Context,
+    args: Value,
+    runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
+    let text = args["text"].as_str().unwrap_or_default();
+    let channel = args["channel"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let send = args["send"].as_bool().unwrap_or(true);
+    let window = args["window"].as_u64();
+    let as_player = args["asPlayer"].as_bool().unwrap_or(false);
+    let deadline_ms = args["deadlineMs"].as_u64();
+
+    let all = load_profiles(ctx.bridge());
+    let generic = profiles::match_process(&all, None).0;
+    let lines = match split_chat_lines(text, send) {
+        Ok(lines) => lines,
+        Err(reason) => {
+            let def = generic.default_channel();
+            return Ok(ToolOutput::json(failed_receipt(
+                &generic, &def.id, &def.label, 0, window, reason,
+            )));
+        }
+    };
+
+    let fg = ctx.bridge().window_foreground().await.unwrap_or_default();
+
+    let (profile, strict_target) = if as_player {
+        let proc_name = (!fg.is_kotone && !fg.is_desktop)
+            .then_some(fg.process.as_deref())
+            .flatten();
+        let (p, _) = profiles::match_process(&all, proc_name);
+        (p, false)
+    } else {
+        // 非玩家发起（伙伴 / 自动化 / 外部 Agent）：严格安全边界
+        const SWITCH: &str = "请先切到游戏，再让我替你发言";
+        let fg_matches_target = window.is_none() || fg.handle == window;
+        if fg_matches_target {
+            if fg.handle.is_none() && fg.process.is_none() {
+                let def = generic.default_channel();
+                return Ok(ToolOutput::json(failed_receipt(
+                    &generic,
+                    &def.id,
+                    &def.label,
+                    lines.len(),
+                    window,
+                    format!("当前没有前台窗口：{SWITCH}"),
+                )));
+            }
+            if fg.is_kotone {
+                let def = generic.default_channel();
+                return Ok(ToolOutput::json(failed_receipt(
+                    &generic,
+                    &def.id,
+                    &def.label,
+                    lines.len(),
+                    window,
+                    format!("前台是 Kotone 自己的窗口：{SWITCH}"),
+                )));
+            }
+            if foreground_is_desktop(&fg) {
+                let def = generic.default_channel();
+                return Ok(ToolOutput::json(failed_receipt(
+                    &generic,
+                    &def.id,
+                    &def.label,
+                    lines.len(),
+                    window,
+                    format!("前台是桌面或文件夹，不是游戏：{SWITCH}"),
+                )));
+            }
+            let (matched_profile, is_known) = profiles::match_process(&all, fg.process.as_deref());
+            if !is_known {
+                let proc_name = fg.process.as_deref().unwrap_or("未知程序");
+                let def = generic.default_channel();
+                return Ok(ToolOutput::json(failed_receipt(
+                    &generic,
+                    &def.id,
+                    &def.label,
+                    lines.len(),
+                    window,
+                    format!(
+                        "前台是 {proc_name}，不在已知游戏方案中：{SWITCH}，或在「语音输入 → 游戏方案」里添加这个游戏"
+                    ),
+                )));
+            }
+            (matched_profile, window.is_some())
+        } else {
+            // 指定了非当前前台的目标窗口（如绑定窗口）：由底层 strict_target 切回并核验非 Kotone / 桌面
+            let cached_id = runtime
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .active_profile
+                .clone();
+            let chosen = cached_id
+                .as_deref()
+                .and_then(|id| all.iter().find(|p| p.id == id).cloned())
+                .unwrap_or(generic);
+            (chosen, true)
+        }
+    };
+
+    let receipt = execute_send(
+        &ctx,
+        &profile,
+        &lines,
+        channel,
+        send,
+        window,
+        strict_target,
+        deadline_ms,
+    )
+    .await?;
+    Ok(ToolOutput::json(receipt))
+}
+
+/// 重发（ADR 070 第 2 期 / 阶段 3B）：复用 `voice-input` 自己的发送逻辑（经 `kotone/input.send_chat`），
+/// 不再走旧 `kotone/game_chat.send`。记录记着窗口就只发回那个窗口，否则使用当前非 Kotone/非桌面的前台窗口。
+async fn resend_tool(
+    ctx: Context,
+    args: Value,
+    _runtime: Arc<Mutex<RuntimeState>>,
+) -> Result<ToolOutput, ToolError> {
     let dir = records_dir(&ctx)?;
     let wanted = args["record"].as_str().filter(|s| !s.is_empty());
     let list = records::list_in(&dir).map_err(ToolError::new)?;
@@ -609,15 +1245,67 @@ async fn resend_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError>
     if text.is_empty() {
         return Err(ToolError::new("这条识别记录没有字，没什么可发"));
     }
-    let receipt = ctx
-        .bridge()
-        .game_chat_send(kotone_plugin::bridge::GameChatSendParams {
-            text: text.clone(),
-            channel: record.channel.as_ref().map(|c| c.id.clone()),
-            window: record.window,
-        })
-        .await
-        .map_err(|e| ToolError::new(e.message))?;
+
+    let fg = ctx.bridge().window_foreground().await.unwrap_or_default();
+    let target_window = record.window.or_else(|| {
+        (!fg.is_kotone && !foreground_is_desktop(&fg))
+            .then_some(fg.handle)
+            .flatten()
+    });
+
+    let Some(target_window) = target_window else {
+        let _ = records::update_in(&dir, &record.session_id, |r| {
+            r.outcome = Outcome::Error;
+            r.error = Some(NO_WINDOW_TO_RESEND.to_string());
+        });
+        return Ok(ToolOutput::json(json!({
+            "record": record.session_id,
+            "text": text,
+            "ok": false,
+            "reason": NO_WINDOW_TO_RESEND,
+        })));
+    };
+
+    let all = load_profiles(ctx.bridge());
+    let profile = record
+        .game
+        .as_ref()
+        .and_then(|g| all.iter().find(|p| p.id == g.id).cloned())
+        .unwrap_or_else(|| {
+            let proc_name = (!fg.is_kotone && !fg.is_desktop)
+                .then_some(fg.process.as_deref())
+                .flatten();
+            profiles::match_process(&all, proc_name).0
+        });
+
+    let lines = match split_chat_lines(&text, true) {
+        Ok(lines) => lines,
+        Err(reason) => {
+            let _ = records::update_in(&dir, &record.session_id, |r| {
+                r.outcome = Outcome::Error;
+                r.error = Some(reason.clone());
+            });
+            return Ok(ToolOutput::json(json!({
+                "record": record.session_id,
+                "text": text,
+                "ok": false,
+                "reason": reason,
+            })));
+        }
+    };
+
+    let receipt = execute_send(
+        &ctx,
+        &profile,
+        &lines,
+        record.channel.as_ref().map(|c| c.id.as_str()),
+        true,
+        Some(target_window),
+        true,
+        None,
+    )
+    .await?;
+
     let ok = receipt["ok"].as_bool() == Some(true);
     let _ = records::update_in(&dir, &record.session_id, |r| {
         r.outcome = if ok { Outcome::Sent } else { Outcome::Error };
@@ -634,7 +1322,6 @@ async fn resend_tool(ctx: Context, args: Value) -> Result<ToolOutput, ToolError>
         if let Some(channel) = receipt.get("channel").and_then(place) {
             r.channel = Some(channel);
         }
-        // 记下这次发去的窗口（没记着窗口时宿主发回在玩的那个游戏的窗口）：下次重发还发回它
         if let Some(window) = receipt.get("window").and_then(Value::as_u64) {
             r.window = Some(window);
         }

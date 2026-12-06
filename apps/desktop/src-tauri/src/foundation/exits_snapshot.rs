@@ -1662,6 +1662,97 @@ fn as_before_069_4_removed(mut current: Value) -> Value {
     current
 }
 
+/// 阶段 3B 有意的变化：语音输入插件新增游戏方案管理（只给页面）、切换频道、查询当前频道、发送游戏聊天：
+/// - `voice-input.profiles.{list,save,delete,reset}` 只给页面：哪个出口都没有；
+/// - `voice-input.channel.next`：她（不在主会话）、外部 Agent（local、`writes-profiles`）、程序（Confirm "会修改游戏配置"）；
+/// - `voice-input.channel.current`：她（不在主会话）、程序（Ready）；不给外部 Agent；
+/// - `voice-input.send`：她（不在主会话）、外部 Agent（external、`input`）、程序里调不了（用 `chat()`）。
+fn as_before_3b(mut current: Value) -> Value {
+    for page_only in [
+        "voice-input.profiles.list",
+        "voice-input.profiles.save",
+        "voice-input.profiles.delete",
+        "voice-input.profiles.reset",
+    ] {
+        for exit in ["companion", "external"] {
+            assert!(
+                current[exit]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != page_only),
+                "{page_only} 只给页面，{exit} 里不该有"
+            );
+        }
+        assert!(
+            current["automation"].get(page_only).is_none(),
+            "{page_only}"
+        );
+    }
+
+    // voice-input.channel.next
+    const CH_NEXT: &str = "voice-input.channel.next";
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, CH_NEXT));
+    assert_eq!(entry["main"], false, "{entry}");
+    let external = current["external"].as_array_mut().unwrap();
+    let entry = external.remove(position(external, CH_NEXT));
+    assert_eq!(entry["effect"], json!("local"), "{entry}");
+    assert_eq!(entry["dataEgress"], json!("none"), "{entry}");
+    assert_eq!(entry["sideEffects"], json!(["writes-profiles"]), "{entry}");
+    let program = current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .remove(CH_NEXT)
+        .expect("程序里能查 voice-input.channel.next");
+    assert_eq!(
+        program,
+        json!({
+            "saved": "Confirm(\"会修改游戏配置\")",
+            "adhoc": "Blocked(\"会修改游戏配置：临时程序只能调不用确认的工具，先存成自动化，让玩家在「自动化」页允许\")"
+        })
+    );
+
+    // voice-input.channel.current
+    const CH_CURRENT: &str = "voice-input.channel.current";
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, CH_CURRENT));
+    assert_eq!(entry["main"], false, "{entry}");
+    assert!(
+        current["external"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != CH_CURRENT),
+        "{CH_CURRENT} 不给外部 Agent"
+    );
+    let program = current["automation"]
+        .as_object_mut()
+        .unwrap()
+        .remove(CH_CURRENT)
+        .expect("程序里能查 voice-input.channel.current");
+    assert_eq!(program, json!({"saved": "Ready", "adhoc": "Ready"}));
+
+    // voice-input.send
+    const SEND: &str = "voice-input.send";
+    let her = current["companion"].as_array_mut().unwrap();
+    let entry = her.remove(position(her, SEND));
+    assert_eq!(entry["main"], false, "{entry}");
+    let external = current["external"].as_array_mut().unwrap();
+    let entry = external.remove(position(external, SEND));
+    assert_eq!(entry["effect"], json!("external"), "{entry}");
+    assert_eq!(entry["dataEgress"], json!("none"), "{entry}");
+    assert_eq!(entry["sideEffects"], json!(["input"]), "{entry}");
+    let program = current["automation"].as_object_mut().unwrap().remove(SEND);
+    let refused = json!("Blocked(\"voice-input.send 不给自动化用，程序里调不了\")");
+    assert_eq!(
+        program,
+        Some(json!({"saved": refused, "adhoc": refused})),
+        "程序里调不了 voice-input.send"
+    );
+    current
+}
+
 /// ADR 070 第 2 期有意的变化：
 /// - 语音输入插件多了重发（`voice-input.resend`，替玩家往游戏聊天里打字，标记 `input`）：她（不在主会话里）、外部 Agent（对外，
 ///   不外发给服务商）有，程序里调不了（清单 `visible_to` 不给自动化，程序用 `chat()`）；
@@ -1754,14 +1845,29 @@ fn as_before_070_1(mut current: Value) -> Value {
         );
     }
     let manifest = kotone_plugin::Manifest::from_toml(kotone_plugin_voice_input::MANIFEST).unwrap();
-    let page_only = ["voice-input.audio", "voice-input.blocklist"];
+    let page_only = [
+        "voice-input.audio",
+        "voice-input.blocklist",
+        "voice-input.profiles.list",
+        "voice-input.profiles.save",
+        "voice-input.profiles.delete",
+        "voice-input.profiles.reset",
+    ];
     let opened: Vec<&str> = manifest
         .tools
         .iter()
         .map(|t| t.name.as_str())
         .filter(|name| !page_only.contains(name))
-        // 第 2 期加的重发已经由 [`as_before_070_2`] 查过、拿掉了
-        .filter(|name| *name != "voice-input.resend")
+        // 第 2 期加的重发、阶段 3B 加的切频道/查频道/发送已经由 [`as_before_070_2`] 和 [`as_before_3b`] 查过、拿掉了
+        .filter(|name| {
+            !matches!(
+                *name,
+                "voice-input.resend"
+                    | "voice-input.channel.next"
+                    | "voice-input.channel.current"
+                    | "voice-input.send"
+            )
+        })
         .collect();
     assert_eq!(opened.len(), 10, "{opened:?}");
     for name in page_only {
@@ -2257,8 +2363,9 @@ fn the_four_exits_list_what_they_listed_before_the_catalog() {
         ),
         &before,
     );
-    let current =
-        as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_068_3b(current))));
+    let current = as_before_069_4_removed(as_before_070_1(as_before_070_2(as_before_3b(
+        as_before_068_3b(current),
+    ))));
     let current = as_before_062_3(as_before_062_2(as_before_074_2(as_before_067_2(
         as_before_073_2(as_before_075_1(as_before_075_3(as_before_069_1(
             as_before_069_2(as_before_069_3(as_before_069_4(current), &before), &before),

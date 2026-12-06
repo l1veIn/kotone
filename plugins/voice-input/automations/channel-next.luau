@@ -1,7 +1,7 @@
 --[[kotone
 id = "channel-next"
 name = "切换频道"
-description = "把“语音输入”发到的频道切到下一个（队伍 → 所有人 → 队伍……），照现在在玩的游戏：游戏有自己的插件就由它切，没有的由游戏库切。只有一个频道的游戏不切。"
+description = "把“语音输入”发到的频道切到下一个（队伍 → 所有人 → 队伍……），照现在前台匹配的游戏方案。只有一个频道的游戏不切。"
 hotkey = { press = "tap" }
 default_enabled = true
 ]]
@@ -14,8 +14,8 @@ local function clip(text)
   end
   return s
 end
--- 规则（可以改）：地基照现在的游戏找到发聊天的那个插件，让它切频道（game_chat.channel_next）；切到哪个写在卡片上。
-local r, why = tool("game_chat.channel_next")
+-- 规则（可以改）：调用语音输入插件的 voice-input.channel.next 切到下一个频道；切到哪个写在卡片上。
+local r, why = tool("voice-input.channel.next")
 if r == nil then
   card{ summary = clip("没切成：" .. tostring(why or "")), key = "voice-input.channel" }
 elseif r.switched then

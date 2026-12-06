@@ -102,13 +102,6 @@ export const lolManifest: PluginManifest = {
     description: lolZh.plugin_lol_source_control_desc,
     enabledByDefault: false,
     risk: lolZh.plugin_lol_source_control_risk,
-  }, {
-    // 在客户端里发聊天（ADR 041 第 2 期）：选英雄、房间里经客户端的聊天接口发，不按键；默认开，风险提示带出处
-    id: "chat",
-    name: lolZh.plugin_lol_source_chat_name,
-    description: lolZh.plugin_lol_source_chat_desc,
-    enabledByDefault: true,
-    risk: lolZh.plugin_lol_source_chat_risk,
   }],
   // 页面、卡片是插件自己的 MCP App（`bridge.pages` / `bridge.cards`，第 4 步 8d-2b 起），合成的老清单里不再列页面（和桌面端一样）
   pages: [],

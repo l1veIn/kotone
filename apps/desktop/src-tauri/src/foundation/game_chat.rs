@@ -23,10 +23,12 @@ use kotone_core::inject::{CancelToken, FocusBackend, InjectError, Injector, Targ
 use kotone_core::input_lock::{
     InputBusy, InputHolder, InputLock, InputUse, LockError, INPUT_LOCK_WAIT,
 };
+#[cfg(test)]
+use kotone_core::output::game_chat::SendRoute;
 use kotone_core::output::game_chat::{
     estimate_line, strict_front, wait_modifiers_with, ChatFailure, ChatOutcome, ChatRequest,
-    ChatTarget, Clock, GameChat, KeyPorts, KeysMethod, RealClock, SendRoute, SendToGame,
-    DEFAULT_DEADLINE, LINE_INTERVAL,
+    ChatTarget, Clock, GameChat, KeyPorts, KeysMethod, RealClock, SendToGame, DEFAULT_DEADLINE,
+    LINE_INTERVAL,
 };
 use kotone_core::process_log::EventData;
 use serde_json::{json, Value};
@@ -38,24 +40,62 @@ use crate::SharedState;
 const SERVICE_MARGIN: Duration = Duration::from_millis(300);
 /// 截止时间之后阻塞线程还没回来，再等这么久就不等了（只有系统调用被挂住时才会走到）。
 const WATCHDOG_GRACE: Duration = Duration::from_secs(2);
+/// 转发到语音输入插件时轮询取消标记的间隔。
+const FORWARD_CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// 阶段 3B：薄转发壳调用的语音输入插件工具名。
+const VOICE_INPUT_SEND: &str = "voice-input.send";
+const VOICE_INPUT_CHANNEL_NEXT: &str = "voice-input.channel.next";
+const VOICE_INPUT_CHANNEL_CURRENT: &str = "voice-input.channel.current";
+
+/// 语音输入插件未开启时的可读错误。
+pub const VOICE_INPUT_DISABLED: &str = "语音输入插件未开启，无法发送游戏聊天";
+/// 语音输入插件未开启时切频道的可读错误。
+pub const VOICE_INPUT_CHANNEL_DISABLED: &str = "语音输入插件未开启，无法切换频道";
 
 /// 宿主那一份入口。
 pub fn entry(app: &AppHandle) -> Arc<GameChat> {
     app.state::<SharedState>().game_chat.clone()
 }
 
-/// 切换频道（地基的 `game_chat.channel_next`，ADR 070 第 2 期）：入口照现在的游戏挑出聊天发法、拿它声明的切频道工具
-/// （[`GameChat::channel_next_target`]），这里照调用方调那个插件工具（`{game}`），交回它的结果。本体不写插件名、游戏 id。
+fn voice_input_enabled(app: &AppHandle) -> bool {
+    app.state::<SharedState>()
+        .settings
+        .read()
+        .unwrap()
+        .plugin_enabled(kotone_plugin_voice_input::ID, true)
+}
+
+/// 切换频道（地基的 `game_chat.channel_next`，阶段 3B）：薄转发到 `voice-input.channel.next`。
 pub async fn channel_next(
     app: &AppHandle,
-    caller: &kotone_core::catalog::Caller,
+    _caller: &kotone_core::catalog::Caller,
 ) -> Result<Value, String> {
-    let (tool, args) = channel_next_call(&entry(app), caller)?;
-    let result = crate::plugins::plugins::call(app, &tool, &args, caller.clone()).await?;
+    if !voice_input_enabled(app) {
+        return Err(VOICE_INPUT_CHANNEL_DISABLED.into());
+    }
+    let result = crate::plugins::plugins::call(
+        app,
+        VOICE_INPUT_CHANNEL_NEXT,
+        &json!({}),
+        kotone_core::catalog::Caller::Kotone,
+    )
+    .await
+    .map_err(|err| {
+        if err.contains(kotone_plugin::host::NOT_RUNNING) {
+            format!("语音输入插件未运行，无法切换频道（{err}）")
+        } else {
+            err
+        }
+    })?;
+    if result.content.get("status").and_then(Value::as_str) == Some("disabled") {
+        return Err(VOICE_INPUT_CHANNEL_DISABLED.into());
+    }
     Ok(result.structured_content.unwrap_or(result.content))
 }
 
-/// 切换频道要调的那个插件工具和参数（`{game}`，[`GameChat::channel_next_target`]；不接 [`AppHandle`]，测试直接用）。
+/// 切换频道要调的那个插件工具和参数（`{game}`，[`GameChat::channel_next_target`]；3C 清理前保留兼容）。
+#[allow(dead_code)]
 pub fn channel_next_call(
     entry: &GameChat,
     caller: &kotone_core::catalog::Caller,
@@ -64,10 +104,8 @@ pub fn channel_next_call(
     Ok((tool, json!({ "game": game })))
 }
 
-/// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（ADR 070 第 2 期）：`{ok, game: {id, name}, channel: {id, name},
-/// route, lines, sentLines, window?, reason?}`。`ok` 是每一行都发出去了；停在半路的 `reason` 写后面几行为什么没发。`window`
-/// 是这次发去的窗口（程序里是这次运行绑定的游戏窗口，玩家自己的语音输入是开始听时前台那个；语音输入记在识别记录上，
-/// “重发”只发回这个窗口）。
+/// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（ADR 070 第 2 期，3C 清理前保留兼容）。
+#[allow(dead_code)]
 pub fn chat_receipt(outcome: &ChatOutcome, window: Option<usize>) -> Value {
     let mut value = json!({
         "ok": outcome.sent && outcome.stopped.is_none(),
@@ -90,6 +128,192 @@ pub fn chat_receipt(outcome: &ChatOutcome, window: Option<usize>) -> Value {
     value
 }
 
+/// 阶段 3B 薄转发核心：保持入口权限/记录/看门狗/取消/发送音效不变，实际执行转发给 `voice-input.send`。
+async fn forward_send(
+    app: &AppHandle,
+    from: &str,
+    caller: &kotone_core::catalog::Caller,
+    args: Value,
+    send: bool,
+    deadline: Option<Instant>,
+    cancel: &CancelToken,
+) -> Result<Value, String> {
+    if !voice_input_enabled(app) {
+        return Err(VOICE_INPUT_DISABLED.into());
+    }
+    if cancel.is_cancelled() {
+        return Err(ChatFailure::Cancelled.to_string());
+    }
+    let _sending = Sending::start(cancel);
+    let wait = deadline
+        .map(|d| d.saturating_duration_since(Instant::now()))
+        .unwrap_or(DEFAULT_DEADLINE)
+        + WATCHDOG_GRACE;
+    let call_fut = crate::plugins::plugins::call(
+        app,
+        VOICE_INPUT_SEND,
+        &args,
+        kotone_core::catalog::Caller::Kotone,
+    );
+    let cancelled = async {
+        while !cancel.is_cancelled() {
+            tokio::time::sleep(FORWARD_CANCEL_POLL).await;
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = cancelled => return Err(ChatFailure::Cancelled.to_string()),
+        timed = tokio::time::timeout(wait, call_fut) => match timed {
+            Ok(Ok(res)) => res,
+            Ok(Err(err)) => {
+                if err.contains(kotone_plugin::host::NOT_RUNNING) {
+                    return Err(format!("语音输入插件未运行，无法发送游戏聊天（{err}）"));
+                }
+                return Err(err);
+            }
+            Err(_) => {
+                cancel.cancel();
+                return Err(
+                    "打字没有按时结束：模拟输入可能被安全软件或游戏拦住了，聊天框里可能已经有一部分字，请先看一眼"
+                        .into(),
+                );
+            }
+        },
+    };
+    if result.content.get("status").and_then(Value::as_str) == Some("disabled") {
+        return Err(VOICE_INPUT_DISABLED.into());
+    }
+    let receipt = result.structured_content.unwrap_or(result.content);
+    let ok = receipt["ok"].as_bool().unwrap_or(false);
+    let sent_lines = receipt["sentLines"].as_u64().unwrap_or(0) as usize;
+    let total_lines = receipt["lines"].as_u64().unwrap_or(0) as usize;
+    if send && sent_lines > 0 {
+        crate::foundation::bus::play_send_sound(app);
+    }
+    kotone_core::log::log(&format!(
+        "game_chat: {from} {} route={} game={} channel={} lines={sent_lines}/{total_lines} ok={ok}",
+        caller.label(),
+        receipt["route"].as_str().unwrap_or("keys"),
+        receipt["game"]["id"].as_str().unwrap_or("*"),
+        receipt["channel"]["id"].as_str().unwrap_or("default"),
+    ));
+    Ok(receipt)
+}
+
+/// 自动化 Lua `chat()` 的薄转发入口（阶段 3B）：转发到 `voice-input.send`，回执全成功返回 `Ok(receipt)`，否则返回 `Err(reason)`。
+pub async fn forward_automation_chat(
+    app: &AppHandle,
+    caller: &kotone_core::catalog::Caller,
+    text: &str,
+    channel: Option<&str>,
+    window: Option<u64>,
+    players_voice: bool,
+    cancel: &CancelToken,
+) -> Result<Value, String> {
+    let resolved_channel = match channel.map(str::trim).filter(|c| !c.is_empty()) {
+        // 兼容旧自动化脚本残留的 "chosen"：从 voice-input.channel.current 解析实际频道 id
+        Some("chosen") => {
+            if voice_input_enabled(app) {
+                crate::plugins::plugins::call(
+                    app,
+                    VOICE_INPUT_CHANNEL_CURRENT,
+                    &json!({}),
+                    kotone_core::catalog::Caller::Kotone,
+                )
+                .await
+                .ok()
+                .and_then(|res| {
+                    let body = res.structured_content.unwrap_or(res.content);
+                    body["channel"].as_str().map(str::to_string)
+                })
+            } else {
+                None
+            }
+        }
+        Some(other) => Some(other.to_string()),
+        None => None,
+    };
+
+    let mut args = json!({
+        "text": text,
+        "send": true,
+        "asPlayer": players_voice,
+    });
+    if let Some(ch) = resolved_channel {
+        args["channel"] = json!(ch);
+    }
+    if let Some(w) = window {
+        args["window"] = json!(w);
+    }
+
+    let receipt = forward_send(app, "automation", caller, args, true, None, cancel).await?;
+    if receipt["ok"].as_bool() == Some(true) {
+        Ok(receipt)
+    } else {
+        Err(receipt["reason"]
+            .as_str()
+            .unwrap_or("发送游戏聊天失败")
+            .to_string())
+    }
+}
+
+/// 将 `voice-input.send` 回执转换为 `game_chat.send` 兼容返回格式（保留 `typed`/`sent`/`profile`/`receipt` 等字段）。
+fn forwarded_result_json(receipt: &Value, text: &str, send: bool) -> Result<Value, String> {
+    let ok = receipt["ok"].as_bool().unwrap_or(false);
+    let sent_lines = receipt["sentLines"].as_u64().unwrap_or(0) as usize;
+    let total_lines = receipt["lines"].as_u64().unwrap_or(0) as usize;
+    if !ok && sent_lines == 0 {
+        return Err(receipt["reason"]
+            .as_str()
+            .unwrap_or("发送游戏聊天失败")
+            .to_string());
+    }
+    let game_id = receipt["game"]["id"].as_str().unwrap_or("*");
+    let game_name = receipt["game"]["name"].as_str().unwrap_or(game_id);
+    let channel_id = receipt["channel"]["id"].as_str().unwrap_or("default");
+    let channel_name = receipt["channel"]["name"].as_str().unwrap_or(channel_id);
+    let route = receipt["route"].as_str().unwrap_or("keys");
+    let typed = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let receipt_text = if !send {
+        format!(
+            "已打进聊天框，未按发送键（{sent_lines}/{total_lines} 行）；只证明本机按键已执行，不证明服务器已收到"
+        )
+    } else {
+        format!(
+            "已按发送键发到{channel_name}（{sent_lines}/{total_lines} 行）；只证明本机按键已执行，不证明服务器已收到"
+        )
+    };
+    let mut out = json!({
+        "typed": typed,
+        "sent": send && ok,
+        "profile": game_id,
+        "receipt": receipt_text,
+        "route": route,
+        "game": game_id,
+        "gameName": game_name,
+        "channel": channel_id,
+        "channelName": channel_name,
+        "lines": total_lines,
+        "sentLines": sent_lines,
+    });
+    if let Some(w) = receipt.get("window").and_then(Value::as_u64) {
+        out["window"] = json!(w);
+    }
+    if !ok {
+        if let Some(reason) = receipt.get("reason").and_then(Value::as_str) {
+            out["stopped"] = json!({ "reason": reason });
+        }
+    }
+    Ok(out)
+}
+
 /// “重发”不知道发回哪个窗口、在玩的游戏也找不到窗口时的说法（卡片上照它写）。
 pub const NO_WINDOW_TO_RESEND: &str =
     "不知道发回哪个窗口（游戏没开着，或者找不到它的窗口）：先打开游戏、切回游戏再点“重发”";
@@ -108,37 +332,52 @@ fn playing_window(app: &AppHandle) -> Option<u64> {
         .map(|w| w.identity.handle)
 }
 
-/// 插件经桥发到游戏聊天（`kotone/game_chat.send`，只给内置插件、只在副作用有 `input` 的工具调用里：语音输入的“重发”）。
-/// 调用方记成这个插件；只发回 `window` 那个窗口，没给时发回在玩的那个游戏的窗口（[`playing_window`]）——都切不回去不发
-/// （点卡片上的按钮时前台是 Kotone 自己，不退回“发到现在的前台”）；两个都没有不发（[`NO_WINDOW_TO_RESEND`]）。没发出去也回
-/// 回执（`ok = false`、`reason`）。
+/// 插件经桥发到游戏聊天（`kotone/game_chat.send`，阶段 3B 薄转发到 `voice-input.send`）。
+/// 只发回 `window` 那个窗口，没给时发回在玩的那个游戏的窗口（[`playing_window`]）；两个都没有不发（[`NO_WINDOW_TO_RESEND`]）。
 pub async fn plugin_send(
     app: &AppHandle,
     plugin: &str,
     params: kotone_plugin::bridge::GameChatSendParams,
     cancel: kotone_plugin::host::CancellationToken,
 ) -> Value {
-    let (request, window) = match plugin_request(plugin, params, || playing_window(app)) {
-        Ok(ready) => ready,
-        Err(refused) => return refused,
+    let Some(window) = params.window.or_else(|| playing_window(app)) else {
+        return json!({ "ok": false, "reason": NO_WINDOW_TO_RESEND });
     };
-    let stop = request.cancel.clone();
+    let mut args = json!({
+        "text": params.text.trim(),
+        "send": true,
+        "window": window,
+        "asPlayer": false,
+    });
+    if let Some(ch) = params.channel.filter(|c| !c.is_empty()) {
+        args["channel"] = json!(ch);
+    }
+    let stop = CancelToken::default();
+    let stop_relay = stop.clone();
     let watcher = tokio::spawn(async move {
         cancel.cancelled().await;
-        stop.cancel();
+        stop_relay.cancel();
     });
-    let _sending = Sending::start(&request.cancel);
-    let result = send_logged(app, &format!("plugin:{plugin}"), request).await;
+    let caller = kotone_core::catalog::Caller::plugin(plugin);
+    let result = forward_send(
+        app,
+        &format!("plugin:{plugin}"),
+        &caller,
+        args,
+        true,
+        None,
+        &stop,
+    )
+    .await;
     watcher.abort();
     match result {
-        Ok(outcome) => chat_receipt(&outcome, Some(window as usize)),
-        Err(failure) => json!({ "ok": false, "reason": failure.to_string(), "window": window }),
+        Ok(receipt) => receipt,
+        Err(reason) => json!({ "ok": false, "reason": reason, "window": window }),
     }
 }
 
-/// [`plugin_send`] 要交给入口的那一次（不接 [`AppHandle`]，测试直接用）：调用方记成这个插件；只发回 `window` 那个窗口，没给时
-/// 发回在玩的那个游戏的窗口（`playing`）——`strict_target`，切不回去不发；两个都没有交回“没发出去”的回执
-/// （[`NO_WINDOW_TO_RESEND`]）。
+/// [`plugin_send`] 要交给入口的那一次（3C 清理前保留兼容）。
+#[allow(dead_code)]
 pub fn plugin_request(
     plugin: &str,
     params: kotone_plugin::bridge::GameChatSendParams,
@@ -421,7 +660,8 @@ pub fn service_deadline(deadline: Instant) -> Instant {
         .max(Instant::now())
 }
 
-/// 在阻塞线程里经入口发。截止时间之后再等 2 秒线程还没回来，就说卡住了（聊天框里可能有一部分字）。
+/// 在阻塞线程里经入口发（3C 清理前保留兼容）。
+#[allow(dead_code)]
 pub async fn send(app: &AppHandle, request: ChatRequest) -> Result<ChatOutcome, ChatFailure> {
     let entry = entry(app);
     let deadline = request
@@ -442,7 +682,8 @@ pub async fn send(app: &AppHandle, request: ChatRequest) -> Result<ChatOutcome, 
     }
 }
 
-/// 回执：按键的只证明本机按键已执行（ADR 041 D6）。
+/// 回执：按键的只证明本机按键已执行（ADR 041 D6，3C 清理前保留给单测）。
+#[cfg(test)]
 fn receipt(outcome: &ChatOutcome, send: bool) -> String {
     let (n, total) = (outcome.sent_lines, outcome.lines.len());
     match (outcome.route, send) {
@@ -530,26 +771,50 @@ pub fn stop_sends() -> usize {
     list.len()
 }
 
-/// 经入口发（`game_chat.send`、插件的一键喊话）。没发出去返回原因（一个键都没按，或者卡住了）；
-/// 发了一部分照实说哪几行没发。“停下”能停掉还没发的行（[`stop_sends`]）。`session` 是发起方，只写进日志。
-///
-/// 不写执行记录（2026-11-27 玩家：那不是自动化）：她发了什么在那段聊天里她的工具调用上看。
+/// 经薄转发壳发到游戏聊天（`game_chat.send`，阶段 3B 转发给 `voice-input.send`）。没发出去返回原因；
+/// “停下”能停掉还没发的行（[`stop_sends`]）。`session` 是发起方，只写进日志。
 pub async fn send_to_game_chat(
     app: &AppHandle,
     session: &str,
     request: ChatRequest,
 ) -> Result<Value, String> {
-    let send = request.send;
-    let _sending = Sending::start(&request.cancel);
-    let outcome = send_logged(app, session, request)
-        .await
-        .map_err(|failure| failure.to_string())?;
-    Ok(result_json(&outcome, send))
+    let mut args = json!({
+        "text": request.text,
+        "send": request.send,
+        "asPlayer": request.players_voice,
+    });
+    if let Some(ch) = request
+        .channel
+        .as_ref()
+        .map(|c| c.id.as_str())
+        .filter(|c| !c.is_empty())
+    {
+        args["channel"] = json!(ch);
+    }
+    if let Some(restore) = &request.restore {
+        args["window"] = json!(restore.window.0 as u64);
+    }
+    if let Some(deadline) = request.deadline {
+        let ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        args["deadlineMs"] = json!(ms.max(1));
+    }
+    let receipt = forward_send(
+        app,
+        session,
+        &request.caller,
+        args,
+        request.send,
+        request.deadline,
+        &request.cancel,
+    )
+    .await?;
+    forwarded_result_json(&receipt, &request.text, request.send)
 }
 
-/// 给她 / 外部 Agent 的结果：以前的 `{typed, sent, profile, receipt}` 照旧（外部 Agent、脚本认这几个字段），
-/// 再加上入口的 `route`、`channel`、`lines`、`sentLines`、`stopped`……（只加不改）。`sent` 照旧是“按了发送键”：
-/// 只打进聊天框（`send = false`）时是 false；多行时要每一行都发了才是 true。
+/// 给她 / 外部 Agent 的结果（3C 清理前保留给 `record.rs` 和单测）。
+#[cfg(test)]
 fn result_json(outcome: &ChatOutcome, send: bool) -> Value {
     let mut value = outcome.to_json();
     value["typed"] = json!(outcome.lines.join("\n"));
@@ -557,32 +822,6 @@ fn result_json(outcome: &ChatOutcome, send: bool) -> Value {
     value["profile"] = json!(outcome.game);
     value["receipt"] = json!(receipt(outcome, send));
     value
-}
-
-/// 发，并把结果记进日志（不记文字）。`from` 是发起方（`agent:<对话 id>`、`tool-service`、`hotkey`、`plugin:<id>`……）。
-async fn send_logged(
-    app: &AppHandle,
-    from: &str,
-    request: ChatRequest,
-) -> Result<ChatOutcome, ChatFailure> {
-    let speaker = request.caller.label();
-    let result = send(app, request).await;
-    match &result {
-        Ok(o) => kotone_core::log::log(&format!(
-            "game_chat: {from} {speaker} route={} game={} channel={} lines={}/{} stopped={:?}",
-            o.route.as_str(),
-            o.game,
-            o.channel,
-            o.sent_lines,
-            o.lines.len(),
-            o.stopped.as_ref().map(ChatFailure::code)
-        )),
-        Err(failure) => kotone_core::log::log(&format!(
-            "game_chat: {from} {speaker} not sent ({})",
-            failure.code()
-        )),
-    }
-    result
 }
 
 #[cfg(test)]

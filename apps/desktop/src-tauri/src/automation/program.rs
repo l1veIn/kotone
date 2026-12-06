@@ -7,7 +7,8 @@ use kotone_agent::catalog::ToolEntry;
 use kotone_core::cancel::CancellationToken;
 use kotone_core::catalog::{Author, Caller};
 use kotone_core::input_lock::{InputGuard, InputHolder, InputLock, InputUse, ProgramPresence};
-use kotone_core::output::game_chat::{ChannelPick, ChatRequest, SendToGame};
+#[cfg(test)]
+use kotone_core::output::game_chat::{ChannelPick, ChatRequest};
 use kotone_core::output::DeliveryKind;
 use kotone_script::runs::{program_failure, program_view, ProgramAction, Run, StartedFrom};
 use kotone_script::{
@@ -38,12 +39,12 @@ const STOPPED: &str = "已停下";
 const NO_WINDOW: &str = "这次运行没有绑定游戏窗口（安排时没看出程序要操作游戏）：\
     按键、打字、鼠标、看屏幕、发到游戏聊天都用不了";
 
-/// 程序 `chat(text, {channel = "chosen"})`：照这个游戏选的频道（“切换频道”切到的，ADR 070 第 2 期）。
+/// 程序 `chat(text, {channel = "chosen"})`：兼容旧脚本的频道标记（3B 起 `talk.luau` 直接调 `voice-input.channel.current`）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const CHOSEN_CHANNEL: &str = "chosen";
 
-/// 程序 `chat()` 发到游戏聊天的那一次：取消用程序自己的（ADR 062 第 7 件）——程序被停下，还没发的几行跟着停（以前用的是
-/// 一个没人会取消的默认标记，“停下”停不到它）。频道写 [`CHOSEN_CHANNEL`] 的才跟着这个游戏选的频道
-/// （[`ChatRequest::follow_chosen`]）；不写的照旧是默认频道。
+/// 程序 `chat()` 发到游戏聊天的那一次（3C 清理前保留给单测）。
+#[cfg(test)]
 pub(crate) fn chat_request(
     text: &str,
     channel: Option<&str>,
@@ -835,34 +836,22 @@ impl ScriptHost for DesktopHost {
         if !self.players_voice {
             self.win.require_window()?;
         }
-        let mut request = chat_request(text, channel, self.caller.clone(), &self.cancel);
         let window = self.chat_window();
-        if self.players_voice {
-            request.players_voice = true;
-            request.restore = window.map(|w| kotone_core::output::game_chat::RestoreFocus {
-                window: kotone_core::inject::TargetWindow(w as usize),
-                settle: Duration::from_millis(120),
-            });
-        }
-        let window = window.map(|w| w as usize);
         let who = self.shows_progress();
         if let Some(who) = &who {
             crate::bubble::sending(&self.app, who, text);
         }
-        let result = crate::foundation::game_chat::entry(&self.app)
-            .send(request)
-            .map_err(|failure| failure.to_string())
-            .and_then(|outcome| {
-                let receipt = crate::foundation::game_chat::chat_receipt(&outcome, window);
-                match outcome.stopped {
-                    None => Ok(receipt),
-                    Some(stopped) => Err(format!(
-                        "发了 {} 行，后面 {} 行没发：{stopped}",
-                        outcome.sent_lines,
-                        outcome.lines.len() - outcome.sent_lines
-                    )),
-                }
-            });
+        let cancel = self.cancel.token();
+        let result =
+            tauri::async_runtime::block_on(crate::foundation::game_chat::forward_automation_chat(
+                &self.app,
+                &self.caller,
+                text,
+                channel,
+                window,
+                self.players_voice,
+                &cancel,
+            ));
         if let Some(who) = &who {
             match &result {
                 Ok(_) => crate::bubble::sent(&self.app, who, true, text),

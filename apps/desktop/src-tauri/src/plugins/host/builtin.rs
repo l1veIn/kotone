@@ -275,6 +275,12 @@ pub const BUILTINS: &[Builtin] = &[
             ("voice-input.records.clear", &["deletes-history"]),
             // 重发（ADR 070 第 2 期）：替玩家往游戏聊天里打字，和地基的 game_chat.send 一样（程序里调不了，自动化用 chat()）
             ("voice-input.resend", &["input"]),
+            // 阶段 3B：游戏方案管理（只给页面）、切换频道、发送游戏聊天
+            ("voice-input.profiles.save", &["writes-profiles"]),
+            ("voice-input.profiles.delete", &["writes-profiles"]),
+            ("voice-input.profiles.reset", &["writes-profiles"]),
+            ("voice-input.channel.next", &["writes-profiles"]),
+            ("voice-input.send", &["input"]),
         ],
         // 润色、翻译（单做一步，和开着它们时的处理一句、试一试）把玩家的话发给伙伴那条连接的服务商：对外（以前本体的
         // postprocess.test 也是 connection-dependent、对外）；询问 / 允许的格子和以前一样（不加标记）
@@ -297,6 +303,9 @@ pub const BUILTINS: &[Builtin] = &[
             "voice-input.records.delete",
             "voice-input.records.clear",
             "voice-input.resend",
+            "voice-input.channel.next",
+            "voice-input.channel.current",
+            "voice-input.send",
         ],
         untrusted: &[],
         enabled_by_default: true,
@@ -1179,15 +1188,18 @@ mod tests {
         assert_eq!(events_section("# 没有事件\n## 页面\n"), None);
     }
 
-    /// 插件经桥发到游戏聊天只在副作用标了 `input` 的工具调用里（ADR 070 第 2 期审查后）：语音输入只有重发是；处理一句、记下
-    /// 发没发出去、看识别记录都不是。
+    /// 插件经桥发到游戏聊天只在副作用标了 `input` 的工具调用里（ADR 070 第 2 期审查后 / 阶段 3B）：语音输入的重发与发送是；
+    /// 处理一句、记下发没发出去、看识别记录、切频道都不是。
     #[test]
     fn only_tools_marked_input_may_type_into_games() {
         assert!(types_into_games("voice-input.resend"));
+        assert!(types_into_games("voice-input.send"));
         for tool in [
             "voice-input.process",
             "voice-input.mark",
             "voice-input.records",
+            "voice-input.channel.next",
+            "voice-input.channel.current",
             "game-library.channel.next",
             "nope.resend",
         ] {
@@ -1442,18 +1454,47 @@ mod tests {
                 "voice-input.records.delete",
                 "voice-input.records.clear",
                 "voice-input.audio",
-                "voice-input.blocklist"
+                "voice-input.blocklist",
+                "voice-input.profiles.list",
+                "voice-input.profiles.save",
+                "voice-input.profiles.delete",
+                "voice-input.profiles.reset",
+                "voice-input.channel.next",
+                "voice-input.channel.current",
+                "voice-input.send",
             ]
         );
-        let page_only = ["voice-input.audio", "voice-input.blocklist"];
+        let page_only = [
+            "voice-input.audio",
+            "voice-input.blocklist",
+            "voice-input.profiles.list",
+            "voice-input.profiles.save",
+            "voice-input.profiles.delete",
+            "voice-input.profiles.reset",
+        ];
         let not_on_page = ["voice-input.process", "voice-input.mark"];
         for tool in &tools {
             let name = tool.name.as_str();
-            // 重发（第 2 期）：替玩家打字，她、外部 Agent、“没发出去”卡片上的按钮能调，自动化的程序里不给（用 chat()）
-            if name == "voice-input.resend" {
-                assert!(tool.for_model() && tool.for_app() && !tool.instant);
-                assert!(!audiences().sees(name, Audience::Automation));
+            // 重发、发送（第 2 期 / 阶段 3B）：替玩家打字，她、外部 Agent、页面能调，自动化的程序里不给（用 chat()）
+            if matches!(name, "voice-input.resend" | "voice-input.send") {
+                assert!(
+                    tool.for_model() && tool.for_app() && !tool.instant,
+                    "{name}"
+                );
+                assert!(!audiences().sees(name, Audience::Automation), "{name}");
                 for audience in [Audience::Companion, Audience::External, Audience::Page] {
+                    assert!(audiences().sees(name, audience), "{name}");
+                }
+                continue;
+            }
+            // 查询当前频道（阶段 3B）：给自动化、伙伴、页面，不给外部 Agent
+            if name == "voice-input.channel.current" {
+                assert!(
+                    tool.for_model() && tool.for_app() && !tool.instant,
+                    "{name}"
+                );
+                assert!(!audiences().sees(name, Audience::External), "{name}");
+                for audience in [Audience::Companion, Audience::Automation, Audience::Page] {
                     assert!(audiences().sees(name, audience), "{name}");
                 }
                 continue;
@@ -1496,6 +1537,11 @@ mod tests {
         assert_eq!(effects("voice-input.process"), ["records-run"]);
         assert_eq!(effects("voice-input.mark"), ["records-run"]);
         assert_eq!(effects("voice-input.resend"), ["input"]);
+        assert_eq!(effects("voice-input.send"), ["input"]);
+        assert_eq!(effects("voice-input.channel.next"), ["writes-profiles"]);
+        assert_eq!(effects("voice-input.profiles.save"), ["writes-profiles"]);
+        assert_eq!(effects("voice-input.profiles.delete"), ["writes-profiles"]);
+        assert_eq!(effects("voice-input.profiles.reset"), ["writes-profiles"]);
         for name in [
             "voice-input.filter",
             "voice-input.polish",
@@ -1503,6 +1549,8 @@ mod tests {
             "voice-input.try",
             "voice-input.status",
             "voice-input.records",
+            "voice-input.profiles.list",
+            "voice-input.channel.current",
         ] {
             assert!(effects(name).is_empty(), "{name}");
         }
@@ -1534,8 +1582,8 @@ mod tests {
             (hers, automation, external)
         };
         let mut settings = kotone_core::settings::Settings::default();
-        // 第 2 期加了重发（voice-input.resend）：她、外部 Agent 有，自动化的程序里没有（替玩家打字，程序用 chat()）
-        assert_eq!(count(&settings), (11, 10, 11), "默认开着");
+        // 第 2 期加了重发（voice-input.resend），阶段 3B 加了 channel.next（全三方）、channel.current（她+自动化）、send（她+外部）
+        assert_eq!(count(&settings), (14, 12, 13), "默认开着");
         settings
             .plugins
             .entry("voice-input".into())
@@ -1692,14 +1740,15 @@ mod tests {
             json!([{"uri": "ui://game-library/main", "title": "游戏库"}])
         );
         assert_eq!(library["library"], true);
-        // 语音输入的两页（识别记录、文字处理）；不是游戏库
+        // 语音输入的三页（识别记录、文字处理、游戏方案）；不是游戏库
         let voice = describe(find("voice-input").unwrap());
         assert_eq!(voice["i18n"]["messages"]["en"]["语音输入"], "Voice input");
         assert_eq!(
             voice["pages"],
             json!([
                 {"uri": "ui://voice-input/records", "title": "识别记录"},
-                {"uri": "ui://voice-input/processing", "title": "文字处理"}
+                {"uri": "ui://voice-input/processing", "title": "文字处理"},
+                {"uri": "ui://voice-input/profiles", "title": "游戏方案"}
             ])
         );
         assert_eq!(voice["library"], false);
@@ -1897,7 +1946,7 @@ mod tests {
         );
         assert_eq!(
             describe(find("voice-input").unwrap())["typesIntoGames"],
-            json!(["voice-input.resend"])
+            json!(["voice-input.resend", "voice-input.send"])
         );
     }
 

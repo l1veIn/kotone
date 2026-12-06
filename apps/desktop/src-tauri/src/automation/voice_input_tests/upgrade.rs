@@ -582,7 +582,9 @@ fn migrated_companions_count_as_confirmed() {
         &started.migrated,
     );
     let names: Vec<&str> = tools.iter().map(|(t, _)| t.as_str()).collect();
-    assert_eq!(names, ["game_chat.channel_next", "config.set"]);
+    // 阶段 3B：channel-next 改为调用本插件的 voice-input.channel.next（自带插件声明的自身工具免额外确认），
+    // 只有开关文字处理的 config.set 仍需写入确认。
+    assert_eq!(names, ["config.set"]);
     let mut granted = table();
     let row = granted.plugin_automations.get_mut(vi::ID).unwrap();
     for (tool, side_effects) in &tools {
@@ -669,7 +671,7 @@ fn forbidden_companions_keep_the_confirm_first_half() {
         .unwrap();
     assert!(
         matches!(
-            rules.state("game_chat.channel_next", Some(&automation.confirmed)),
+            rules.state("voice-input.channel.next", Some(&automation.confirmed)),
             crate::automation::ToolState::Blocked(_)
         ),
         "前提：禁止了就是调不了"

@@ -445,22 +445,16 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
         None,
         "搬过了"
     );
-    // 说话键、频道切换两笔，和搬过来键的附带自动化替玩家确认过的一笔（第 10b 期起链上接了真的权限表和
-    // `voice_input::migrated_confirmations`，启动时一直有这一笔，以前的链测试没走到）
+    // 阶段 3B：“切换频道”改为调用语音输入自己的 `voice-input.channel.next`（自带插件声明的自身工具默认就绪、
+    // 不需要再在插件页额外确认），因此 0.1.13 只有说话键与频道切换两笔，且不再带“第一次按之前要去确认一次”的后半句
     assert_eq!(
         booted.notes.len(),
-        3,
-        "只有说话键、频道切换、确认过三笔：{:#?}",
+        2,
+        "只有说话键、频道切换两笔：{:#?}",
         booted.notes
     );
-    assert_eq!(
-        booted.notes[2],
-        kotone_plugin_voice_input::upgrade::notes::KEYS_CONFIRMED
-    );
-    // 替你确认过了，前面那一笔就不再说“第一次按之前要去确认一次”（第 4 步 10c，两句不打架）
     assert!(
-        booted.notes.iter().all(|n| !n.contains("确认一次")
-            || *n == kotone_plugin_voice_input::upgrade::notes::KEYS_CONFIRMED),
+        booted.notes.iter().all(|n| !n.contains("确认一次")),
         "{:#?}",
         booted.notes
     );
@@ -474,19 +468,14 @@ fn a_0_1_13_voice_only_player_holds_capslock_and_talks_into_game_chat_after_the_
         &[
             ("说话键 CapsLock（按住说话）照旧", Kind::Carried),
             ("「频道切换热键」Shift+CapsLock 照旧", Kind::Carried),
-            (
-                kotone_plugin_voice_input::upgrade::notes::KEYS_CONFIRMED,
-                Kind::Carried,
-            ),
         ],
     );
-    // 确认过的工具记在 KOTONE_HOME 的权限表语音输入那一行
     let table = booted.table();
     let row = table
         .plugin_automations
         .get(kotone_plugin_voice_input::ID)
         .unwrap();
-    assert!(row.builtin && !row.tools.is_empty(), "{row:?}");
+    assert!(row.builtin, "{row:?}");
     let lol = booted.games.chat(kotone_plugin_lol::ID).unwrap();
     assert_eq!(
         lol.keys,

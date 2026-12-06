@@ -459,10 +459,14 @@ fn without_a_key_listen_filter_and_send() {
         matches!(&did[1], Did::Tool(name, a) if name == "voice-input.process" && a["text"] == "傻逼别送了"),
         "{did:?}"
     );
+    assert!(
+        matches!(&did[2], Did::Tool(name, _) if name == "voice-input.channel.current"),
+        "照选的频道：先调 voice-input.channel.current 拿具体频道 id，{did:?}"
+    );
     assert_eq!(program.chats(), ["**别送了"]);
     assert!(
-        matches!(&did[2], Did::Chat(_, Some(c)) if c == "chosen"),
-        "照选的频道：明写 chosen（不写的照默认频道）"
+        matches!(&did[3], Did::Chat(_, None)),
+        "不再传地基魔法值 chosen（通用方案 default 走省略 channel 的默认路径），{did:?}"
     );
     let records = program.records();
     assert_eq!(records[0]["outcome"], "sent");
@@ -560,7 +564,10 @@ fn continuous_mode_stops_on_the_next_press() {
     let continuous = args(&talk, json!({"mode": "一直听", "process": false}));
     assert_eq!(program.run(&talk, &continuous), Outcome::Finished);
     assert_eq!(program.chats(), ["一", "二"], "第二句以后按了一下：停");
-    assert!(program.did().iter().all(|d| !matches!(d, Did::Tool(..))));
+    assert!(program
+        .did()
+        .iter()
+        .all(|d| !matches!(d, Did::Tool(name, _) if name == "voice-input.process" || name == "voice-input.mark")));
     assert!(program.records().is_empty());
     tauri::async_runtime::block_on(host.shutdown());
 }
@@ -703,11 +710,10 @@ fn which_voice_input_automations_need_a_confirmation_first() {
         let automation = library.get(&format!("{}.{id}", vi::ID)).unwrap();
         super::hotkeys::automation_state_in(&rules, &automation)
     };
-    for id in ["talk", "resend-last"] {
+    for id in ["talk", "resend-last", "channel-next"] {
         assert_eq!(state(id), CustomState::Ready, "{id}");
     }
     for (id, tool) in [
-        ("channel-next", "game_chat.channel_next"),
         ("toggle-processing", "config.set"),
         ("cycle-processing", "config.set"),
     ] {
@@ -721,12 +727,12 @@ fn which_voice_input_automations_need_a_confirmation_first() {
 
 // ---------- 第 2b 期审查后 ----------
 
-/// 外壳给插件的服务里“发到游戏聊天”那一条照真的拼请求（[`crate::foundation::game_chat::plugin_request`]：只发回给的窗口，没给时
-/// 发回在玩的那个游戏的窗口，`strict_target`），不真的按键：记下要交给入口的那一次（切回哪个窗口、strict、记成谁）。
+/// 外壳给插件的服务（阶段 3B）：重发经 `kotone/window.foreground` 找前台窗口、经 `kotone/input.send_chat` 执行物理按键。
+/// 不真的按键：记下发给底层的 `(restore_window, strict_target, plugin)`。
 struct Resender {
-    /// 在玩的那个游戏的窗口（None = 没有在玩的、找不到它的窗口）。
+    /// 前台游戏的窗口（None = 当前前台是 Kotone 自己 / 找不到游戏窗口）。
     playing: Option<u64>,
-    seen: Mutex<Vec<(Option<usize>, bool, Caller)>>,
+    seen: Mutex<Vec<(Option<u64>, bool, String)>>,
 }
 
 impl Services for Resender {
@@ -734,34 +740,52 @@ impl Services for Resender {
         crate::plugins::host::builtin::types_into_games(tool)
     }
 
-    fn game_chat_send(
+    fn window_foreground(&self, _plugin: &str) -> kotone_plugin::bridge::ForegroundWindowResult {
+        match self.playing {
+            Some(hwnd) => kotone_plugin::bridge::ForegroundWindowResult {
+                handle: Some(hwnd),
+                process: Some("League of Legends.exe".into()),
+                title: Some("League of Legends".into()),
+                is_kotone: false,
+                is_desktop: false,
+            },
+            None => kotone_plugin::bridge::ForegroundWindowResult {
+                handle: Some(1),
+                process: Some("kotone.exe".into()),
+                title: Some("Kotone".into()),
+                is_kotone: true,
+                is_desktop: false,
+            },
+        }
+    }
+
+    fn input_send_chat(
         &self,
         plugin: &str,
-        params: kotone_plugin::bridge::GameChatSendParams,
+        params: kotone_plugin::bridge::SendChatSequenceParams,
         _cancel: kotone_plugin::host::CancellationToken,
-    ) -> kotone_plugin::sdk::BoxFuture<Result<Value, String>> {
-        let out =
-            match crate::foundation::game_chat::plugin_request(plugin, params, || self.playing) {
-                Ok((request, window)) => {
-                    self.seen.lock().unwrap().push((
-                        request.restore.map(|r| r.window.0),
-                        request.strict_target,
-                        request.caller.clone(),
-                    ));
-                    json!({
-                        "ok": true, "game": {"id": "lol", "name": "英雄联盟"},
-                        "channel": {"id": "team", "name": "队伍"}, "window": window
-                    })
-                }
-                Err(refused) => refused,
-            };
-        Box::pin(async move { Ok(out) })
+    ) -> kotone_plugin::sdk::BoxFuture<Result<kotone_plugin::bridge::SendChatSequenceResult, String>>
+    {
+        self.seen.lock().unwrap().push((
+            params.restore_window,
+            params.strict_target,
+            plugin.to_string(),
+        ));
+        let sent_lines = params.lines.len();
+        let window = params.restore_window;
+        Box::pin(async move {
+            Ok(kotone_plugin::bridge::SendChatSequenceResult {
+                ok: true,
+                sent_lines,
+                window,
+                reason: None,
+            })
+        })
     }
 }
 
-/// 审查 1：没发出去的回执不带窗口（例如开始听时前台是 Kotone 自己）、玩家点卡片上的“重发”时前台是 Kotone 自己——重发发回在玩的
-/// 那个游戏的窗口（strict：切不回去就不发，不会打进 Kotone 自己的输入框；切回去、前台核对见 kotone-core 的
-/// `a_strict_resend_never_types_into_kotone_or_another_window`）；两个都没有就不发、说清楚先切回游戏。带着窗口的回执照它记下。
+/// 审查 1（阶段 3B）：没发出去的回执不带窗口时，重发使用当前非 Kotone/非桌面的前台游戏窗口（`strict_target = true`）；
+/// 前台是 Kotone 自己且记录没有窗口时，不发、返回 `NO_WINDOW_TO_RESEND`。
 #[test]
 fn a_resend_without_a_window_goes_back_to_the_game_being_played() {
     for playing in [Some(77u64), None] {
@@ -801,9 +825,9 @@ fn a_resend_without_a_window_goes_back_to_the_game_being_played() {
             Some(window) => {
                 assert_eq!(out["ok"], true, "{out}");
                 assert_eq!(seen.len(), 1);
-                assert_eq!(seen[0].0, Some(window as usize), "切回在玩的那个游戏的窗口");
+                assert_eq!(seen[0].0, Some(window), "切回在玩的那个游戏的窗口");
                 assert!(seen[0].1, "strict：切不回去不发");
-                assert_eq!(seen[0].2, Caller::Plugin { id: vi::ID.into() });
+                assert_eq!(seen[0].2, vi::ID);
                 let records = program.records();
                 assert_eq!(records[0]["outcome"], "sent");
                 assert_eq!(records[0]["window"], window, "记下发去的窗口，下次还发回它");
@@ -815,7 +839,7 @@ fn a_resend_without_a_window_goes_back_to_the_game_being_played() {
                     crate::foundation::game_chat::NO_WINDOW_TO_RESEND
                 );
                 assert!(out["reason"].as_str().unwrap().contains("切回游戏"));
-                assert!(seen.is_empty(), "不交给入口");
+                assert!(seen.is_empty(), "不交给底层发送");
             }
         }
         tauri::async_runtime::block_on(host.shutdown());
@@ -1140,79 +1164,37 @@ fn the_processing_toggles_really_change_the_talk_params() {
     tauri::async_runtime::block_on(rig.host.shutdown());
 }
 
-/// 前台是英雄联盟（假的，不看真的窗口）。
-struct LolInFront;
-
-impl kotone_core::inject::FocusBackend for LolInFront {
-    fn foreground_window(&self) -> Option<kotone_core::inject::TargetWindow> {
-        Some(kotone_core::inject::TargetWindow(7))
-    }
-    fn restore(&self, _: kotone_core::inject::TargetWindow) -> bool {
-        true
-    }
-    fn foreground_process_name(&self) -> Option<String> {
-        Some("League of Legends.exe".into())
-    }
-}
-
-/// 审查 11：真的跑“切换频道”——`game_chat.channel_next` 由入口照前台的游戏挑出发聊天的方法（游戏库登记的那个），调它声明的切
-/// 频道工具（真的游戏库插件的 `game-library.channel.next`），切到哪个写在卡片上。本体不写游戏库的工具名：从方法里来。
+/// 阶段 3B：真的跑“切换频道”——`channel-next.luau` 直接调语音输入自己的 `voice-input.channel.next`，
+/// 根据前台游戏方案切到下一个频道、更新状态表，并把切到的频道写在卡片上。
 #[test]
 fn channel_next_really_reaches_the_method_s_tool() {
-    use kotone_core::output::game_chat::{ChatTarget, GameChat};
     let home = tempfile::tempdir().unwrap();
-    let (host, _) = talk(home.path());
+    let services = Arc::new(Resender {
+        playing: Some(7),
+        seen: Mutex::default(),
+    });
+    let host = Arc::new(host_with(home.path(), services));
     tauri::async_runtime::block_on(async {
         let _games = host.start(Vec::new).await;
     });
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
     synced(&library, &host, &Settings::default());
     let next = library.get("voice-input.channel-next").unwrap();
-    let live = host.clone();
-    let chat = Arc::new(
-        GameChat::new(
-            Arc::new(kotone_core::inject::StubInjector),
-            Arc::new(LolInFront),
-            kotone_core::input_lock::InputLock::new(),
-            Arc::new(std::sync::RwLock::new(Settings::default())),
-        )
-        .with_targets(|| {
-            vec![ChatTarget::plain(
-                "lol",
-                "英雄联盟",
-                &["League of Legends.exe"],
-            )]
-        })
-        .with_live_methods(move || live.methods()),
-    );
-    let called = Arc::new(Mutex::new(Vec::new()));
-    let extra: Extra = {
-        let (chat, host, called) = (chat.clone(), host.clone(), called.clone());
-        let caller = Caller::automation(&next.id, Author::Plugin { id: vi::ID.into() });
-        Arc::new(move |name, _args| {
-            (name == "game_chat.channel_next").then(|| {
-                let (tool, args) = crate::foundation::game_chat::channel_next_call(&chat, &caller)?;
-                called.lock().unwrap().push((tool.clone(), args.clone()));
-                let out = tauri::async_runtime::block_on(host.call_tool(&tool, args))
-                    .map_err(|e| e.to_string())?;
-                if out.is_error {
-                    return Err(out.text);
-                }
-                Ok(out.structured.unwrap_or(Value::Null))
-            })
-        })
-    };
-    let table = confirmed(&["game_chat.channel_next"]);
-    let program = run_companion(&host, &next, &table, extra);
-    let called = called.lock().unwrap().clone();
-    assert_eq!(called.len(), 1, "{:?}", program.did());
-    assert_eq!(called[0].0, "game-library.channel.next");
-    assert_eq!(called[0].1, json!({"game": "lol"}));
-    let cards = program.cards();
+    let extra: Extra = Arc::new(|_, _| None);
+    let program = run_companion(&host, &next, &table(), extra);
+    let did = program.did();
     assert!(
-        cards[0].summary.starts_with("语音输入发到："),
-        "{:?}",
-        cards
+        did.iter()
+            .any(|d| matches!(d, Did::Tool(name, _) if name == "voice-input.channel.next")),
+        "{did:?}"
     );
+    let cards = program.cards();
+    assert_eq!(cards[0].summary, "语音输入发到：所有人", "{cards:?}");
+    let cur =
+        tauri::async_runtime::block_on(host.call_tool("voice-input.channel.current", json!({})))
+            .unwrap()
+            .structured
+            .unwrap();
+    assert_eq!(cur["channel"], "all");
     tauri::async_runtime::block_on(host.shutdown());
 }

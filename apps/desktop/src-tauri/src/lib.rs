@@ -166,6 +166,13 @@ pub fn run() {
             // 认游戏、启动、图标、自己加的游戏只认游戏库的（ADR 069 第 2 期）：第一次从旧的游戏配置搬一次（旧目录不删）；登记
             // 游戏库关着时的数据退路（待玩家定）。内置的游戏配置不再落盘（ADR 069 第 4 期删了）
             plugins::game_library::library::init();
+            // 阶段 3B（ADR 072）：把 0.1.x 旧 profiles/*.json 里的聊天键、频道与自定义热词迁入语音输入插件（只迁一次，旧目录不删）
+            {
+                let home = kotone_core::settings::kotone_dir();
+                startup::upgrade::guarded(&home, startup::upgrade::STEP_GAME_LIBRARY, || {
+                    startup::upgrade::voice_input_profiles(&home)
+                });
+            }
             // 她的游戏记忆：旧的游戏配置里玩家写的陪玩说明搬一次（ADR 072，伙伴那一块）
             companion::game_notes::upgrade();
             // 识别时的热词经桥向插件要（ADR 069 第 2 期下半）

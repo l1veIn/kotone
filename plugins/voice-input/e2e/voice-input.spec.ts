@@ -10,9 +10,10 @@ test.use({ launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"
 
 const RECORDS = "ui://voice-input/records";
 const PROCESSING = "ui://voice-input/processing";
+const PROFILES = "ui://voice-input/profiles";
 
 /** 一页的那一层 iframe（沙盒代理页里面，地址是 /<密钥>/app/voice-input/<页面>）。 */
-async function appFrame(page: Page, name: "records" | "processing"): Promise<Frame> {
+async function appFrame(page: Page, name: "records" | "processing" | "profiles"): Promise<Frame> {
   const pattern = new RegExp(`/app/voice-input/${name}$`);
   await expect.poll(() => page.frames().filter((f) => pattern.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
   return page.frames().find((f) => pattern.test(f.url()))!;
@@ -32,8 +33,8 @@ const calls = (page: Page) => page.evaluate(() => (window as unknown as { __koto
 
 test("the records page lists, deletes and clears recognition records; 改 opens the plugin's settings", async ({ page }, testInfo) => {
   await openVoiceInput(page);
-  // 两页，打开是「识别记录」
-  await expect(page.getByTestId("bridge-plugin-tab")).toHaveText(["识别记录", "文字处理"]);
+  // 三页，打开是「识别记录」
+  await expect(page.getByTestId("bridge-plugin-tab")).toHaveText(["识别记录", "文字处理", "游戏方案"]);
   await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", RECORDS);
   const app = await appFrame(page, "records");
   await expect(app.locator("#title")).toHaveText("识别记录");
@@ -171,4 +172,17 @@ test("the settings' hotkey row shows the bound key and points to 设置 → 热�
   await row.getByTestId("plugin-hotkey-bind").click();
   await expect(page.getByTestId("hotkeys-page")).toBeVisible();
   await expect(page.getByTestId("hotkeys-row-custom.vi-talk")).toBeVisible();
+});
+
+test("the profiles page lists built-in profiles and saves custom edits", async ({ page }) => {
+  await openVoiceInput(page);
+  await page.getByTestId("bridge-plugin-tab").filter({ hasText: "游戏方案" }).click();
+  await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", PROFILES);
+  const app = await appFrame(page, "profiles");
+  await expect(app.locator("#title")).toHaveText("游戏方案");
+  await expect(app.getByTestId("profile-item")).toHaveCount(6);
+  await app.getByTestId("profile-item").filter({ hasText: "League of Legends" }).click();
+  await expect(app.getByTestId("profile-open-key")).toHaveValue("Enter");
+  await app.getByTestId("profile-save").click();
+  await expect(app.getByTestId("profiles-toast")).toHaveText("已保存");
 });
