@@ -107,7 +107,7 @@
   </section>
 
   <SettingsSection title={m.system_about_update_section()}>
-    <SettingsRow label={m.system_about_check_updates()}>
+    <SettingsRow label={m.system_about_check_updates()} inlineDescription>
       {#snippet description()}
         <div aria-live="polite">
           {#if checkingUpdate}

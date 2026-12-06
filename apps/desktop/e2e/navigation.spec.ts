@@ -159,3 +159,62 @@ test("old settings addresses for wake-up, interaction and usage land on her page
       .toEqual({ page: "assistant", section: "chat", anchor: "chat-model" });
   }
 });
+
+test("settings descriptions collapse into ⓘ HelpTip popovers (hover, click-pin, focus, Esc) while live status stays inline", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/#/settings?onboarding=never");
+  await openSettingsTab(page, "sound");
+
+  // SettingsSection 说明默认收进 ⓘ 气泡，不直接平铺占用页面
+  const sectionHelp = page.getByTestId("sound-microphone-help");
+  const sectionTip = page.getByTestId("sound-microphone-help-content");
+  await expect(sectionHelp).toBeVisible();
+  await expect(sectionHelp).toHaveAttribute("aria-expanded", "false");
+  await expect(sectionTip).toHaveCount(0);
+  await expect(page.getByText("呼叫和唤醒词共用。")).toHaveCount(0);
+
+  // Hover 展开，移进气泡内不会闪烁关闭
+  await sectionHelp.hover();
+  await expect(sectionHelp).toHaveAttribute("aria-expanded", "true");
+  await expect(sectionTip).toBeVisible();
+  await expect(sectionTip).toContainText("呼叫和唤醒词共用。");
+  await sectionTip.hover();
+  await page.waitForTimeout(220);
+  await expect(sectionTip).toBeVisible();
+
+  // 按 Esc 立即关闭
+  await page.keyboard.press("Escape");
+  await expect(sectionTip).toHaveCount(0);
+  await expect(sectionHelp).toHaveAttribute("aria-expanded", "false");
+
+  // 点击切换固定，移开鼠标保持展开，点外部关闭
+  await sectionHelp.click();
+  await expect(sectionTip).toBeVisible();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(220);
+  await expect(sectionTip).toBeVisible();
+  // 防视口裁切：气泡位于可视区域内
+  const tipBox = await sectionTip.boundingBox();
+  expect(tipBox).not.toBeNull();
+  expect(tipBox!.x).toBeGreaterThanOrEqual(0);
+  expect(tipBox!.y).toBeGreaterThanOrEqual(0);
+  expect(tipBox!.x + tipBox!.width).toBeLessThanOrEqual(1280);
+  expect(tipBox!.y + tipBox!.height).toBeLessThanOrEqual(860);
+  await page.mouse.click(10, 10);
+  await expect(sectionTip).toHaveCount(0);
+
+  // 键盘 Focus 展开，按 Esc 关闭（也验证 ToggleField 透传 SettingsRow 的 ⓘ 气泡）
+  const duckHelp = page.locator("label", { hasText: "录音时降低扬声器音量" }).locator("..").locator('[data-slot="help-tip-trigger"]');
+  await expect(duckHelp).toBeVisible();
+  await duckHelp.focus();
+  const duckTip = page.locator('[data-slot="help-tip-content"]');
+  await expect(duckTip).toBeVisible();
+  await expect(duckTip).toContainText("她在听你说话时暂时降低扬声器音量，结束后恢复。");
+  await page.keyboard.press("Escape");
+  await expect(duckTip).toHaveCount(0);
+
+  // 高优先级运行状态保留直出（inlineDescription）：系统页的“当前进程权限”
+  await openSettingsTab(page, "system");
+  await expect(page.getByText("当前进程权限")).toBeVisible();
+  await expect(page.getByText(/^(普通用户|管理员|检测中…)$/)).toBeVisible();
+});

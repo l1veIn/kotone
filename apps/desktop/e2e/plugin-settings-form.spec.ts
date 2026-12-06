@@ -66,7 +66,28 @@ test("the plugin page draws hello's form from its manifest, on top of the old se
   await expect(form.locator('[data-field="greeting"]')).toHaveAttribute("data-kind", "string");
   await expect(form.locator('[data-field="tone"]')).toHaveAttribute("data-kind", "enum");
   await expect(form.locator('[data-field="token"]')).toHaveAttribute("data-kind", "secret");
-  await expect(form.getByTestId("plugin-setting-tone-description")).toContainText("句末用句号");
+  // 默认状态下长说明收进 ⓘ 气泡，不平铺占用页面；hover / click 展开完整说明，按 Esc 关闭
+  const toneHelp = form.getByTestId("plugin-setting-tone-help");
+  const toneTip = form.getByTestId("plugin-setting-tone-help-content");
+  await expect(toneHelp).toBeVisible();
+  await expect(toneHelp).toHaveAttribute("aria-expanded", "false");
+  await expect(toneTip).toHaveCount(0);
+  await expect(form.getByText(/句末用句号/)).toHaveCount(0);
+  await toneHelp.hover();
+  await expect(toneHelp).toHaveAttribute("aria-expanded", "true");
+  await expect(toneTip).toBeVisible();
+  await expect(toneTip).toContainText("句末用句号");
+  await page.keyboard.press("Escape");
+  await expect(toneTip).toHaveCount(0);
+  await expect(toneHelp).toHaveAttribute("aria-expanded", "false");
+  // 点击固定，移开鼠标不关闭，按 Esc 关闭
+  await toneHelp.click();
+  await expect(toneTip).toBeVisible();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(220);
+  await expect(toneTip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(toneTip).toHaveCount(0);
   await expect(form.getByTestId("plugin-setting-tone")).toHaveAttribute("data-value", "随意");
   await expect(form.getByTestId("plugin-setting-greeting")).toHaveValue("你好");
   // secret 在分组“账号”里、遮住（密码框），只说没填
@@ -157,7 +178,11 @@ test("show_if, required, numbers and the 'more' fold", async ({ page }) => {
   await expect(form.locator('[data-field="minutes"]')).toHaveCount(0);
   await form.getByTestId("plugin-settings-more").click();
   await expect(form.locator('[data-field="minutes"]')).toBeVisible();
+  await expect(form.locator('[data-field="minutes"]')).toContainText("范围 0 到 60");
   await expect(form.getByTestId("plugin-setting-minutes")).toHaveAttribute("max", "60");
+  await form.getByTestId("plugin-setting-minutes-help").hover();
+  await expect(form.getByTestId("plugin-setting-minutes-help-content")).toContainText("调大了提醒得早");
+  await page.keyboard.press("Escape");
   // 换成账号：登录信息出来了，必填，没填存不上
   await form.getByTestId("plugin-setting-mode").click();
   await page.getByRole("option", { name: "account" }).click();

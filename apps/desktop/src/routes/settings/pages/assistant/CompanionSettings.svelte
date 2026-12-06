@@ -47,7 +47,7 @@
     </SettingsSection>
 
     <!-- 快捷指令在「设置 → 热键」里加、改（ADR 040 第 3 期 D3、D5）：这里只说一句、给“去加” -->
-    <SettingsSection title={m.companion_quick_title()} id="companion-quick-title" description={m.companion_quick_moved()}>
+    <SettingsSection title={m.companion_quick_title()} id="companion-quick-title" description={m.companion_quick_moved()} inlineDescription>
       {#snippet actions()}
         <Button variant="outline" size="sm" data-testid="companion-quick-goto"
           onclick={() => openTarget({ page: "advanced", tab: "hotkeys", anchor: "hotkeys-add-say" })}><Plus class="size-3.5" />{m.companion_quick_goto()}</Button>

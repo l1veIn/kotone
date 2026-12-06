@@ -68,7 +68,11 @@ test("hello's automation shows up grouped by plugin and on the plugin page; it t
   await item.getByTestId("plugin-automation-params-toggle").click();
   const params = item.getByTestId("plugin-automation-params");
   await expect(params.locator('[data-field="how"]')).toHaveAttribute("data-kind", "enum");
-  await expect(params.getByTestId("plugin-setting-how-description")).toContainText("只在聊天里记一行");
+  await expect(params.getByTestId("plugin-setting-how-help-content")).toHaveCount(0);
+  await params.getByTestId("plugin-setting-how-help").hover();
+  await expect(params.getByTestId("plugin-setting-how-help-content")).toContainText("只在聊天里记一行");
+  await page.keyboard.press("Escape");
+  await expect(params.getByTestId("plugin-setting-how-help-content")).toHaveCount(0);
   await params.getByTestId("plugin-setting-how").click();
   await page.getByRole("option", { name: "line" }).click();
   await params.getByTestId("plugin-settings-save").click();
@@ -160,7 +164,9 @@ test("a plugin that is off greys its automations out; {名字} in a param become
   await expect(item.getByTestId("plugin-automation-blocked")).toContainText("插件关着，它带的自动化不跑");
   await item.getByTestId("plugin-automation-params-toggle").click();
   const params = item.getByTestId("plugin-automation-params");
-  await expect(params.getByTestId("plugin-setting-how-description")).toHaveText("开着：卡片上那一句也告诉琴音"); // i18n-ignore
+  await params.getByTestId("plugin-setting-how-help").click();
+  await expect(params.getByTestId("plugin-setting-how-help-content")).toHaveText("开着：卡片上那一句也告诉琴音"); // i18n-ignore
+  await page.keyboard.press("Escape");
 });
 
 test("removing the plugin asks whether to keep the copies, keeping them by default", async ({ page }) => {

@@ -1,5 +1,6 @@
 <script lang="ts">
   // 按入参声明填运行时的值：没填的用缺省值；没有缺省值的是必填。
+  import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import type { ParamSpec } from "../../../../lib/automation";
   import ParamInput from "./ParamInput.svelte";
   import { m } from "$lib/paraglide/messages.js";
@@ -30,14 +31,22 @@
   <div class="flex flex-col gap-2">
     {#each params as spec (spec.name)}
       {@const required = spec.default === undefined || spec.default === null}
-      <div class="flex flex-wrap items-center gap-3">
-        <span class="w-28 shrink-0 text-[13px] text-foreground">{spec.label || spec.name}{#if required}<span class="text-brand-pink"> *</span>{/if}</span>
-        <ParamInput {spec} {disabled} label={`${prefix}${spec.label || spec.name}`}
+      {@const displayLabel = spec.label || spec.name}
+      <div class="flex flex-wrap items-center gap-3" data-testid="auto-arg-row" data-param={spec.name}>
+        <span class="flex w-28 shrink-0 items-center gap-1 text-[13px] text-foreground">
+          <span class="truncate">{displayLabel}{#if required}<span class="text-brand-pink"> *</span>{/if}</span>
+          {#if spec.description}
+            <HelpTip
+              content={spec.description}
+              testid={`auto-arg-${spec.name}-help`}
+            />
+          {/if}
+        </span>
+        <ParamInput {spec} {disabled} label={`${prefix}${displayLabel}`}
           value={values[spec.name]} onchange={(value) => set(spec.name, value)} />
         {#if !required && values[spec.name] === undefined}
           <span class="text-xs text-muted-foreground/80">{m.auto_args_default({ value: describe(spec.default) })}</span>
         {/if}
-        {#if spec.description}<span class="text-xs text-muted-foreground">{spec.description}</span>{/if}
       </div>
     {/each}
   </div>

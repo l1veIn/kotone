@@ -20,6 +20,8 @@
   import { Input } from "$lib/components/ui/input";
   import { Switch } from "$lib/components/ui/switch";
   import SelectField from "$lib/components/settings/SelectField.svelte";
+  import SettingsRow from "$lib/components/settings/SettingsRow.svelte";
+  import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import { isTauri } from "$lib/ipc";
   import { notePluginClick, pluginCall } from "$lib/plugins";
   import { toast } from "$lib/stores/ui";
@@ -154,7 +156,7 @@
   }
 </script>
 
-{#snippet control(field: FieldSpec)}
+{#snippet fieldControl(field: FieldSpec)}
   {@const short = shortName(field.key)}
   {@const inputId = `plugin-setting-${id}-${short}`}
   {@const testid = `plugin-setting-${short}`}
@@ -199,24 +201,34 @@
 
 {#snippet row(field: FieldSpec)}
   {@const short = shortName(field.key)}
+  {@const rangeHint = field.kind === "number" && (field.min !== undefined || field.max !== undefined)
+    ? m.system_plugin_settings_range({ min: field.min ?? "-∞", max: field.max ?? "+∞" })
+    : ""}
+  {#snippet requiredBadge()}
+    <span class="text-[11px] font-normal text-muted-foreground" data-testid={`plugin-setting-${short}-required`}>{m.system_plugin_settings_required()}</span>
+  {/snippet}
+  {#snippet errorLine()}
+    <p class="m-0 text-xs text-destructive" data-testid={`plugin-setting-${short}-error`}>{failure?.message}</p>
+  {/snippet}
   {#if visible(field) && (field.common || showMore)}
-    <div class="py-3" data-testid="plugin-setting-row" data-field={short} data-kind={field.kind} data-required={field.required}>
-      <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
-        <div class="min-w-0 max-w-md flex-1">
-          <label for={`plugin-setting-${id}-${short}`} class="block text-[13px] font-medium text-foreground">
-            {field.label}{#if field.required}<span class="ml-1 text-[11px] font-normal text-muted-foreground" data-testid={`plugin-setting-${short}-required`}>{m.system_plugin_settings_required()}</span>{/if}
-          </label>
-          <p class="mt-0.5 mb-0 text-xs leading-relaxed text-muted-foreground" data-testid={`plugin-setting-${short}-description`}>{field.description}</p>
-          {#if field.kind === "number" && (field.min !== undefined || field.max !== undefined)}
-            <p class="mt-0.5 mb-0 text-[11px] text-muted-foreground">{m.system_plugin_settings_range({ min: field.min ?? "-∞", max: field.max ?? "+∞" })}</p>
-          {/if}
-        </div>
-        <div class="min-w-0 shrink-0">{@render control(field)}</div>
-      </div>
-      {#if failure?.field === short}
-        <p class="mt-1.5 mb-0 text-xs text-destructive" data-testid={`plugin-setting-${short}-error`}>{failure.message}</p>
-      {/if}
-    </div>
+    <SettingsRow
+      class="py-3"
+      label={field.label}
+      for={`plugin-setting-${id}-${short}`}
+      description={field.description ?? ""}
+      hint={rangeHint}
+      labelSuffix={field.required ? requiredBadge : undefined}
+      children={failure?.field === short ? errorLine : undefined}
+      testid="plugin-setting-row"
+      helpTestid={`plugin-setting-${short}-help`}
+      data-field={short}
+      data-kind={field.kind}
+      data-required={field.required}
+    >
+      {#snippet control()}
+        {@render fieldControl(field)}
+      {/snippet}
+    </SettingsRow>
   {/if}
 {/snippet}
 
@@ -260,8 +272,15 @@
     {@const inGroup = fields.filter((f) => f.group === group.id)}
     {#if inGroup.some((f) => visible(f) && (f.common || showMore))}
       <div class="pt-2" data-testid="plugin-settings-group" data-group={group.id}>
-        <h3 class="m-0 text-[13px] font-semibold text-foreground">{group.label}</h3>
-        {#if group.description}<p class="mt-0.5 mb-0 text-xs text-muted-foreground">{group.description}</p>{/if}
+        <div class="flex items-center gap-1.5">
+          <h3 class="m-0 text-[13px] font-semibold text-foreground">{group.label}</h3>
+          {#if group.description}
+            <HelpTip
+              content={group.description}
+              testid={`plugin-settings-group-${group.id}-help`}
+            />
+          {/if}
+        </div>
         <div class="divide-y divide-hairline">
           {#each inGroup as field (field.key)}{@render row(field)}{/each}
         </div>

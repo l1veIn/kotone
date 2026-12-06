@@ -1,6 +1,8 @@
 <script lang="ts">
-  // 一个入参的输入控件（运行时填值、编辑器里填缺省值共用）。
+  // 一个入参的输入控件（运行时填值、编辑器里填缺省值共用），与设置页和插件设置表单统一控件风格。
   import SelectField from "$lib/components/settings/SelectField.svelte";
+  import { Input } from "$lib/components/ui/input";
+  import { Switch } from "$lib/components/ui/switch";
   import type { Color, ParamSpec, Region } from "../../../../lib/automation";
   import { m } from "$lib/paraglide/messages.js";
 
@@ -26,53 +28,86 @@
 </script>
 
 {#if spec.type === "number"}
-  <input class="field w-32" type="number" aria-label={label} {disabled}
-    min={spec.min ?? undefined} max={spec.max ?? undefined} step={spec.integer ? 1 : "any"}
-    value={typeof value === "number" ? value : ""}
+  <Input
+    class="w-32 bg-background/60 text-[13px]"
+    type="number"
+    aria-label={label}
+    {disabled}
+    min={spec.min ?? undefined}
+    max={spec.max ?? undefined}
+    step={spec.integer ? 1 : "any"}
+    value={typeof value === "number" ? String(value) : ""}
     onchange={(event) => {
       const raw = event.currentTarget.value;
       onchange(raw === "" ? undefined : Number(raw));
-    }} />
+    }}
+  />
 {:else if spec.type === "text"}
-  <input class="field w-60 max-w-full" aria-label={label} {disabled} maxlength={spec.maxLength ?? 200}
+  <Input
+    class="w-60 max-w-full bg-background/60 text-[13px]"
+    aria-label={label}
+    {disabled}
+    maxlength={spec.maxLength ?? 200}
     value={typeof value === "string" ? value : ""}
-    onchange={(event) => onchange(event.currentTarget.value === "" ? undefined : event.currentTarget.value)} />
+    onchange={(event) => onchange(event.currentTarget.value === "" ? undefined : event.currentTarget.value)}
+  />
 {:else if spec.type === "key"}
-  <input class="field w-32" aria-label={label} {disabled} maxlength="32" placeholder={m.auto_param_key_placeholder()}
+  <Input
+    class="w-32 bg-background/60 text-[13px]"
+    aria-label={label}
+    {disabled}
+    maxlength={32}
+    placeholder={m.auto_param_key_placeholder()}
     value={typeof value === "string" ? value : ""}
-    onchange={(event) => onchange(event.currentTarget.value.trim() === "" ? undefined : event.currentTarget.value.trim())} />
+    onchange={(event) => onchange(event.currentTarget.value.trim() === "" ? undefined : event.currentTarget.value.trim())}
+  />
 {:else if spec.type === "boolean"}
-  <input type="checkbox" class="size-4 accent-[var(--color-primary)]" aria-label={label} {disabled} checked={value === true}
-    onchange={(event) => onchange(event.currentTarget.checked)} />
+  <Switch
+    aria-label={label}
+    {disabled}
+    bind:checked={() => value === true, (next) => onchange(next)}
+  />
 {:else if spec.type === "choice"}
   <div class="w-48">
-    <SelectField ariaLabel={label} {disabled} value={typeof value === "string" ? value : ""}
+    <SelectField
+      ariaLabel={label}
+      {disabled}
+      value={typeof value === "string" ? value : ""}
       options={[{ value: "", label: m.auto_param_choice_unselected() }, ...(spec.options ?? []).map((o) => ({ value: o, label: o }))]}
-      onchange={(next) => onchange(next === "" ? undefined : next)} />
+      onchange={(next) => onchange(next === "" ? undefined : next)}
+    />
   </div>
 {:else if spec.type === "region"}
   <div class="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground" role="group" aria-label={label}>
     {#each [["x", m.auto_param_region_x()], ["y", m.auto_param_region_y()], ["w", m.auto_param_region_w()], ["h", m.auto_param_region_h()]] as [key, name]}
-      <label class="flex items-center gap-1">{name}
-        <input class="field w-16" type="number" min="0" max="1" step="0.01" {disabled} aria-label={`${label} ${name}`}
-          value={value ? region[key as keyof Region] : ""}
-          onchange={(event) => setRegion(key as keyof Region, event.currentTarget.value)} />
+      <label class="flex items-center gap-1">
+        {name}
+        <Input
+          class="w-16 bg-background/60 text-[13px]"
+          type="number"
+          min={0}
+          max={1}
+          step={0.01}
+          {disabled}
+          aria-label={`${label} ${name}`}
+          value={value ? String(region[key as keyof Region]) : ""}
+          onchange={(event) => setRegion(key as keyof Region, event.currentTarget.value)}
+        />
       </label>
     {/each}
     <span class="text-muted-foreground/75">{m.auto_param_region_hint()}</span>
   </div>
 {:else if spec.type === "color"}
-  <input type="color" class="h-8 w-12 cursor-pointer rounded-lg border border-input bg-transparent p-0.5" aria-label={label} {disabled} value={hex}
-    onchange={(event) => onchange(fromHex(event.currentTarget.value))} />
+  <input
+    type="color"
+    class="h-8 w-12 cursor-pointer rounded-lg border border-input bg-transparent p-0.5"
+    aria-label={label}
+    {disabled}
+    value={hex}
+    onchange={(event) => onchange(fromHex(event.currentTarget.value))}
+  />
 {:else}
   <span class="text-xs text-muted-foreground">
     {value && typeof value === "object" && "image" in value ? m.auto_param_image_set() : m.auto_param_image_unset()}
   </span>
 {/if}
-
-<style>
-  .field { height: 2rem; border-radius: .5rem; border: 1px solid var(--color-input); background: color-mix(in oklab, var(--color-background) 60%, transparent); color: var(--color-foreground); padding: 0 .6rem; font-size: 13px; outline: none; transition: border-color 120ms, box-shadow 120ms; }
-  .field::placeholder { color: var(--color-muted-foreground); }
-  .field:focus { border-color: var(--color-ring); box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-ring) 30%, transparent); }
-  .field:disabled { opacity: .5; }
-</style>

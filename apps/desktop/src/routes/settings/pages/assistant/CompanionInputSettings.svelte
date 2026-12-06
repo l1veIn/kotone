@@ -85,6 +85,7 @@
         <ToggleField checked={echoCancellation} label={m.companion_call_echo_label()}
           desc={m.companion_call_echo_desc({ name })}
           testid="call-echo-cancellation"
+          class="py-3.5"
           onchange={(on) => void patchSettings({ assistant: { echoCancellation: on } }, on ? m.companion_call_echo_on() : m.companion_call_echo_off())} />
       {/if}
     </SettingsSection>

@@ -194,7 +194,11 @@
         />
       {/snippet}
     </SettingsRow>
-    <SettingsRow label={m.system_compat_elevation()} description={elevation === null ? m.system_compat_elevation_checking() : elevation.elevated ? m.system_compat_elevation_admin() : m.system_compat_elevation_user()}>
+    <SettingsRow
+      label={m.system_compat_elevation()}
+      description={elevation === null ? m.system_compat_elevation_checking() : elevation.elevated ? m.system_compat_elevation_admin() : m.system_compat_elevation_user()}
+      inlineDescription
+    >
       {#snippet control()}
         {#if elevation && !elevation.elevated}
           <Button variant="outline" size="sm" disabled={restartingAsAdmin} onclick={() => void onRestartAsAdmin()}>
@@ -222,6 +226,7 @@
   </SettingsSection>
 
   <SettingsSection
+    id="system-diagnostics"
     title={m.system_diagnostics_title()}
     description={m.system_diagnostics_description()}
   >

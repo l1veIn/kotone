@@ -20,7 +20,9 @@ test("voice wake can be enabled, its model downloaded and the phrase changed", a
 
   await page.getByLabel("唤醒词").click();
   await page.getByRole("option", { name: "你好琴音" }).click();
-  await expect(page.getByTestId("settings-call")).toContainText("说“你好琴音”叫醒琴音，接着说要做的事。");
+  await page.getByTestId("wake-settings-help").hover();
+  await expect(page.getByTestId("wake-settings-help-content")).toContainText("说“你好琴音”叫醒琴音，接着说要做的事。");
+  await page.keyboard.press("Escape");
   await page.getByTestId("wake-enabled").scrollIntoViewIfNeeded();
   await screenshot(page, { path: testInfo.outputPath("wake-settings.png") });
 

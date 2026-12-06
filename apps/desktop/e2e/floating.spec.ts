@@ -979,8 +979,17 @@ test("settings 设置 → 聊天: chat stream fold + floating window (cardMode, 
 
   const section = page.locator("#bubble-settings");
   await expect(section).toContainText("悬浮窗");
-  // 说明照新的样子：头像旁边是气泡或聊天小窗
-  await expect(page.getByText(/角上是她的头像.*聊天小窗/)).toBeVisible();
+  // 说明收进分组标题旁的 ⓘ 气泡：默认不平铺占用页面，hover 展开后显示完整说明，按 Esc 关闭
+  await expect(page.getByText(/角上是她的头像.*聊天小窗/)).toHaveCount(0);
+  const bubbleHelp = page.getByTestId("bubble-settings-help");
+  const bubbleTip = page.getByTestId("bubble-settings-help-content");
+  await expect(bubbleHelp).toBeVisible();
+  await expect(bubbleHelp).toHaveAttribute("aria-expanded", "false");
+  await bubbleHelp.hover();
+  await expect(bubbleTip).toBeVisible();
+  await expect(bubbleTip).toContainText(/角上是她的头像.*聊天小窗/);
+  await page.keyboard.press("Escape");
+  await expect(bubbleTip).toHaveCount(0);
   await expect(section).not.toContainText("对话气泡");
   await expect(section).not.toContainText("消息提示");
   await expect(page.getByTestId("push-settings")).toHaveCount(0);

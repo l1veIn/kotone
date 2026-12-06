@@ -9,6 +9,7 @@
   import { untrack, onMount } from "svelte";
   import { AlarmClock, BellRing, Code, Hand, Keyboard, ListOrdered, MessageSquareText, MousePointerClick, Pipette, ScanText, Sparkles, Volume2 } from "@lucide/svelte";
   import SelectField from "$lib/components/settings/SelectField.svelte";
+  import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import { Button } from "$lib/components/ui/button";
   import {
     ASKS_PER_MATCH, isStateTrigger, PARAM_TYPES, programTools, saveAutomation, type Automation, type AutomationTemplate, type EventTrigger, type ParamSpec, type ParamType,
@@ -369,7 +370,17 @@
     {#if showSource}
       <div data-testid="automation-program">
         <div class="mb-1.5 flex items-center justify-between gap-2">
-          <label class="block text-xs font-medium text-muted-foreground" for="automation-source">{m.auto_editor_source_label()}</label>
+          <div class="flex items-center gap-1.5">
+            <label class="block text-xs font-medium text-muted-foreground" for="automation-source">{m.auto_editor_source_label()}</label>
+            <HelpTip
+              testid="automation-source-help"
+              popoverClass="max-w-96"
+            >
+              {#snippet content()}
+                {m.auto_editor_source_help()} <code>{m.auto_editor_source_help_args()}</code>{m.auto_editor_source_help_tail()}
+              {/snippet}
+            </HelpTip>
+          </div>
           {#if params.length}
             <button type="button" class="text-xs text-primary hover:underline" onclick={() => { showSource = false; }} data-testid="automation-source-toggle">{m.auto_editor_source_hide()}</button>
           {/if}
@@ -377,9 +388,6 @@
         <textarea id="automation-source" bind:value={source} rows="8" maxlength="8000" spellcheck="false" data-testid="automation-source"
           placeholder={'every(args.interval, function() key(args.key) end, { times = args.times })'}
           class="w-full resize-y rounded-xl border border-input bg-background/60 px-3 py-2.5 font-mono text-xs leading-5 text-foreground outline-none transition-colors focus:border-ring focus:ring-3 focus:ring-ring/30"></textarea>
-        <p class="mt-1.5 mb-0 text-[11px] leading-relaxed text-muted-foreground">
-          {m.auto_editor_source_help()} <code>{m.auto_editor_source_help_args()}</code>{m.auto_editor_source_help_tail()}
-        </p>
       </div>
 
       <ProgramTools editor tools={tools.tools} error={tools.error} />
@@ -399,10 +407,15 @@
     {/if}
 
     <div class="rounded-xl border border-hairline bg-muted/30 p-3" data-testid="automation-schedule">
-      <label class="flex items-center gap-2 text-[13px] font-medium">
-        <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={scheduled} data-testid="automation-schedule-enabled" />{m.auto_editor_schedule_enabled()}
-        <span class="font-normal text-xs text-muted-foreground">{m.auto_editor_schedule_hint()}</span>
-      </label>
+      <div class="flex items-center gap-1.5">
+        <label class="flex items-center gap-2 text-[13px] font-medium">
+          <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={scheduled} data-testid="automation-schedule-enabled" />{m.auto_editor_schedule_enabled()}
+        </label>
+        <HelpTip
+          content={m.auto_editor_schedule_hint()}
+          testid="automation-schedule-help"
+        />
+      </div>
       {#if scheduled}
         <div class="mt-2.5 flex flex-wrap items-center gap-2 text-[13px]">
           <div class="w-40"><SelectField ariaLabel={m.auto_editor_schedule_kind_aria()} value={presetKind}
@@ -428,18 +441,28 @@
 
     {#if initialState}
     <div class="rounded-xl border border-hairline bg-muted/30 p-3" data-testid="automation-state-trigger">
-      <label class="flex items-center gap-2 text-[13px] font-medium">
-        <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-state-trigger-enabled" />{m.auto_editor_on_state_enabled()}
-        <span class="font-normal text-xs text-muted-foreground">{m.auto_editor_on_state_hint()}</span>
-      </label>
+      <div class="flex items-center gap-1.5">
+        <label class="flex items-center gap-2 text-[13px] font-medium">
+          <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-state-trigger-enabled" />{m.auto_editor_on_state_enabled()}
+        </label>
+        <HelpTip
+          content={m.auto_editor_on_state_hint()}
+          testid="automation-state-trigger-help"
+        />
+      </div>
       <p class="m-0 mt-2 break-all font-mono text-xs text-muted-foreground" data-testid="automation-state-trigger-rule">{describeStateTrigger(initialState)}</p>
     </div>
     {:else}
     <div class="rounded-xl border border-hairline bg-muted/30 p-3" data-testid="automation-trigger">
-      <label class="flex items-center gap-2 text-[13px] font-medium">
-        <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-trigger-enabled" />{m.auto_editor_on_enabled()}
-        <span class="font-normal text-xs text-muted-foreground">{m.auto_editor_on_hint()}</span>
-      </label>
+      <div class="flex items-center gap-1.5">
+        <label class="flex items-center gap-2 text-[13px] font-medium">
+          <input type="checkbox" class="size-4 accent-[var(--color-primary)]" bind:checked={triggered} data-testid="automation-trigger-enabled" />{m.auto_editor_on_enabled()}
+        </label>
+        <HelpTip
+          content={m.auto_editor_on_hint()}
+          testid="automation-trigger-help"
+        />
+      </div>
       {#if triggered}
         <div class="mt-2.5 flex flex-col gap-2 text-[13px]">
           <div class="row"><span>{m.auto_editor_on_game()}</span>
