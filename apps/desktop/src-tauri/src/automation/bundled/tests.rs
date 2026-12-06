@@ -227,7 +227,9 @@ fn upgrading_hello_keeps_what_the_player_set() {
     )
     .unwrap();
     let file = folder.path().join("automations/greet-aloud.luau");
-    let v1 = std::fs::read_to_string(&file).unwrap();
+    let v1 = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\r\n", "\n");
     let v2 = v1
         .replace(
             "default = \"say\"\n]]",

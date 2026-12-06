@@ -1561,20 +1561,26 @@ fn every_real_entry_tells_plugins_their_switches() {
             .find(signature)
             .unwrap_or_else(|| panic!("找不到 {signature}"));
         let rest = &source[start + signature.len()..];
-        let end = ["\n    fn ", "\nfn ", "\npub fn ", "\npub(crate) fn "]
-            .iter()
-            .filter_map(|next| rest.find(next))
-            .min()
-            .unwrap_or(rest.len());
+        let end = [
+            "\n    fn ",
+            "\nfn ",
+            "\npub fn ",
+            "\npub(crate) fn ",
+            "\npub(super) fn ",
+        ]
+        .iter()
+        .filter_map(|next| rest.find(next))
+        .min()
+        .unwrap_or(rest.len());
         &rest[..end]
     }
-    let automation = code_only(include_str!("mod.rs"));
+    let automation = code_only(include_str!("saved.rs"));
     let automation = automation.as_str();
     for signature in [
         "\npub fn set_instance(",
-        "\nfn store(",
+        "\npub(super) fn store(",
         "\npub fn delete(",
-        "\nfn confirm_tools(",
+        "\npub(super) fn confirm_tools(",
         "\npub fn forget_confirmations(",
         "\npub(crate) fn plugin_removed(",
     ] {

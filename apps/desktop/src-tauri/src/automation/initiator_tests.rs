@@ -676,7 +676,7 @@ fn the_real_host_checks_the_initiators_at_every_entry() {
             && ask.contains("output::ASK"),
         "ask_checked 不过发起方那一道了"
     );
-    let schedule = body(include_str!("mod.rs"), "\nfn schedule(");
+    let schedule = body(include_str!("dispatch.rs"), "\nfn schedule(");
     assert!(
         schedule.contains("initiators_checked("),
         "schedule 安排前不查发起方了"

@@ -37,7 +37,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "Kotone 带的第三方插件预设 presets/zzz-onedragon.json；预设挪出 crates/ 那一期删",
     ),
     (
-        "crates/kotone-script/src/library.rs",
+        "crates/kotone-script/src/library/templates.rs",
         2,
         "“一条龙跑完放一行字”模板（要绝区零一条龙的预设）；同上",
     ),
@@ -78,7 +78,11 @@ const OLD_NAMES_ALLOWED: &[(&str, &str)] = &[
         "升级时丢掉的旧设置 activeProfileId（DROPPED_SETTINGS）",
     ),
     (
-        "crates/kotone-core/src/settings.rs",
+        "crates/kotone-core/src/settings/storage.rs",
+        "读旧设置时记住原 activeProfileId 的注释（实际键名在 upgrade::ACTIVE_PROFILE）",
+    ),
+    (
+        "crates/kotone-core/src/settings/tests.rs",
         "读旧设置的测试里老用户的设置文件带着 activeProfileId",
     ),
     // ADR 072 的升级夹具：0.1.13 / rc.17 自己读、存出来的配置文件原样（那时的设置里有 activeProfileId），不改

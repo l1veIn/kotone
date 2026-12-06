@@ -48,7 +48,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "升级测试：0.1 的热键旧键名 togglePostProcessingHotkey / cyclePostProcessingHotkey",
     ),
     (
-        "crates/kotone-core/src/settings.rs",
+        "crates/kotone-core/src/settings/tests.rs",
         "升级：读配置时把 0.1 的 postProcessing / history 原样挪进插件的设置（RETIRED_VOICE_INPUT_IN_PLUGIN）的测试（函数第 4 步 10b 挪进了 upgrade_old_config.rs）",
     ),
     (

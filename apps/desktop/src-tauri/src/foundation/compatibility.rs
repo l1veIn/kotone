@@ -120,16 +120,20 @@ fn notify_elevation_needed(app: &AppHandle, reason: &'static str) {
     }
 }
 
-/// 这个程序的窗口是不是要提示的游戏的：标了 `needs_elevated_input` 的游戏的进程，或者插件登记了要往里打字的窗口（英雄联盟客户端）。
+/// 这个程序的窗口是不是要提示的游戏的：标了 `needs_elevated_input` 的游戏的进程，或者插件清单 `[[methods]]` 登记了要往里打字的窗口。
 fn is_game_window(process: &str) -> bool {
-    needs_elevated_input(&games(), process)
-        || method_windows()
+    is_game_window_in(&games(), method_windows(), process)
+}
+
+fn is_game_window_in(games: &[KnownGame], method_windows: &[String], process: &str) -> bool {
+    needs_elevated_input(games, process)
+        || method_windows
             .iter()
             .any(|w| w.eq_ignore_ascii_case(process))
 }
 
-/// 内置插件清单 `[[methods]]` 登记的窗口（选人阶段经客户端发聊天的那种，第 4 步 8c）。以前看老插件表清单的
-/// `[[send_to_game]]`；8d-2b 英雄联盟搬上插件桥以后老插件表里没人登记了，这里一直是空的（客户端被拦时不提示），8d-3 改看这里。
+/// 内置插件清单 `[[methods]]` 登记的窗口（插件声明要在特定客户端窗口里发聊天时使用）。
+/// 英雄联盟选人阶段客户端发聊天已移除，目前没有内置插件声明窗口；保留此检查以兼容后续声明 `windows` 的插件。
 fn method_windows() -> &'static [String] {
     static WINDOWS: OnceLock<Vec<String>> = OnceLock::new();
     WINDOWS.get_or_init(|| {
@@ -222,14 +226,27 @@ mod tests {
         }
     }
 
-    /// 英雄联盟客户端（插件清单 `[[methods]]` 登记的窗口）被拦时照旧提示（第 4 步 8d-3：8d-2b 以后漏了）；别的程序不算。
+    /// 内置插件清单 `[[methods]]` 登记的窗口会被识别为游戏窗口（忽略大小写）；
+    /// 英雄联盟选人阶段客户端发聊天已移除，当前没有内置插件声明客户端窗口，无关进程也不算。
     #[test]
-    fn the_lol_client_window_is_still_a_game_window() {
-        assert!(method_windows()
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case(kotone_plugin_lol::client::CLIENT_PROCESS)));
-        assert!(is_game_window(
+    fn method_windows_are_recognized_as_game_windows() {
+        assert!(method_windows().is_empty());
+        let games = vec![game("lol", "League of Legends.exe", true, true)];
+        let client_windows = vec![kotone_plugin_lol::client::CLIENT_PROCESS.to_string()];
+        assert!(is_game_window_in(
+            &games,
+            &client_windows,
+            "league of legends.exe"
+        ));
+        assert!(is_game_window_in(
+            &games,
+            &client_windows,
             &kotone_plugin_lol::client::CLIENT_PROCESS.to_ascii_lowercase()
+        ));
+        assert!(!is_game_window_in(
+            &games,
+            &[],
+            kotone_plugin_lol::client::CLIENT_PROCESS
         ));
         assert!(!is_game_window("notepad.exe"));
     }
