@@ -6,6 +6,7 @@ import { isTauri } from "./ipc";
 import * as marketMock from "./ipc/pluginMarketMock";
 import { loadMcpStatus } from "./mcpServers";
 import { listPlugins } from "./plugins";
+import { previewPluginRemoved } from "./automation";
 
 export const MARKET_PROGRESS_EVENT = "kotone://plugin-market-progress";
 export const DEFAULT_NPM_REGISTRY = "https://registry.npmmirror.com";
@@ -135,7 +136,10 @@ export async function installPluginFromMarket(params: {
 
 export async function uninstallMarketPlugin(id: string, keepCopies = true): Promise<void> {
   if (isTauri) await invoke("plugin_market_uninstall", { id, keepCopies });
-  else await marketMock.uninstallPlugin(id, keepCopies);
+  else {
+    await marketMock.uninstallPlugin(id, keepCopies);
+    previewPluginRemoved(id, keepCopies);
+  }
   await Promise.all([listPlugins(), loadMcpStatus()]);
   let currentRegistry: string | undefined;
   marketStore.update((cur) => {

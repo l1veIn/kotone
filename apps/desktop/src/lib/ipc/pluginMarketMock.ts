@@ -10,7 +10,6 @@ import type {
   MarketPluginItem,
   MarketProgress,
 } from "../pluginMarket";
-import { previewPluginRemoved } from "../automation";
 import { installedServerVersion, remove as removeMcpServer, upsertMarketServer } from "./mcpServersMock";
 
 interface SeedState {
@@ -299,9 +298,8 @@ export async function installPlugin(params: {
   };
 }
 
-export async function uninstallPlugin(id: string, keepCopies = true): Promise<void> {
+export async function uninstallPlugin(id: string, _keepCopies = true): Promise<void> {
   await removeMcpServer(id);
-  previewPluginRemoved(id, keepCopies);
   const list = ensureCatalog();
   for (const item of list) {
     if (item.id === id) {
