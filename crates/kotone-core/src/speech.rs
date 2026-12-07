@@ -94,6 +94,15 @@ pub trait SpeechOutput: Send + Sync {
         request: SpeechRequest,
         expected_generation: u64,
     ) -> Result<(), String>;
+    /// 与 [`Self::speak_if_current`] 相同，额外支持把声音同步镜像到指定的播放设备（如虚拟声卡）。
+    fn speak_if_current_with_mirror(
+        &self,
+        request: SpeechRequest,
+        expected_generation: u64,
+        _mirror_device: Option<&str>,
+    ) -> Result<(), String> {
+        self.speak_if_current(request, expected_generation)
+    }
     /// 取消当前及已经排队的播报。识别开始前调用，避免把播报录回麦克风。
     fn cancel(&self) -> Result<(), String>;
     /// 先在后台合成并缓存、不播放（例如唤醒应答“嗯？/我在”，用时立刻出声）。

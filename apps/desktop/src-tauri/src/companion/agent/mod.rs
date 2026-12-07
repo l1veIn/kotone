@@ -109,6 +109,13 @@ struct Child {
     carried: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelShareTurn {
+    pub processes: Vec<String>,
+    pub permission_mode: kotone_core::assistant::ChannelSharePermissionMode,
+    pub mirror_device: Option<String>,
+}
+
 #[derive(Default)]
 struct Inner {
     running: Option<Running>,
@@ -133,6 +140,8 @@ struct Inner {
     spoken_asks: Vec<SpokenAsk>,
     /// 执行记录 id → 发起它的对话。
     run_owners: HashMap<String, String>,
+    /// 频道共享唤醒发出的那一轮（按 `Message::User.at_ms` 关联权限档位与镜像输出设备）。
+    channel_shares: HashMap<u64, ChannelShareTurn>,
 }
 
 pub struct AgentRuntime {

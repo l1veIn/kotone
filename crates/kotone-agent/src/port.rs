@@ -131,6 +131,15 @@ pub trait BuiltinHost: Send + Sync {
         _outcome: ToolOutcome,
     ) {
     }
+
+    /// 这一轮（例如开黑频道安全档）是否允许执行指定工具；返回 `Err(原因)` 时在权限判断之前拦截。
+    fn allow_tool(
+        &self,
+        _entry: &crate::catalog::ToolEntry,
+        _arguments: &Value,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 工具服务调用的期限（毫秒）：多数用服务的默认值，一边看一边操作的要更久。
@@ -760,6 +769,9 @@ impl<H: BuiltinHost + 'static, A: Asker> ToolPort for KotonePort<H, A> {
             if self.run.asks_her(id).await {
                 return ToolOutcome::error(format!("没有执行：{ASKS_HER_REFUSAL}"));
             }
+        }
+        if let Err(reason) = self.run.host.allow_tool(entry, &arguments) {
+            return ToolOutcome::error(format!("没有执行：{reason}"));
         }
         // 只有一处判断：权限表（ADR 059）。后台的事是另一行（这一期规则和她一样）；落在某个游戏 / 网站里的换上那里的规则
         let caller = self.run.caller.clone();

@@ -182,6 +182,8 @@ pub struct Fake {
     /// 插件带的每条自动化开没开（文件名 → 开着；收尾小修 11f）：有的话像 Kotone 一样，接上以后先发一份
     /// `notifications/kotone/automations`（全量）；之后用 [`FakeHost::set_automations`] 改。默认 None（不发：宿主还不知道）。
     pub automations: Option<BTreeMap<String, bool>>,
+    /// 假 `kotone` 共享状态（`kotone/state.get` 读 `"kotone"` 时返回）。
+    pub kotone_state: Option<Value>,
 }
 
 impl Default for Fake {
@@ -223,6 +225,7 @@ impl Default for Fake {
             local_ocr_download: Err("假宿主不下载文字识别模型".into()),
             model_download_busy: false,
             automations: None,
+            kotone_state: None,
         }
     }
 }
@@ -719,6 +722,24 @@ impl FakeClient {
             method::STATE_PATCH => {
                 let p: StatePatchParams = params(&request)?;
                 self.write_state(p.namespace.as_deref(), Write::Patch(p.patch))
+            }
+            method::STATE_GET => {
+                let p: bridge::StateGetParams = params(&request)?;
+                if p.namespace != self.shared.manifest.id && p.namespace != "kotone" {
+                    return Err(refuse(ErrorKind::NotYours, "只能读自己的状态或 kotone"));
+                }
+                if p.namespace == "kotone" && !fake.builtin {
+                    return Err(refuse(
+                        ErrorKind::Denied,
+                        "读取 kotone 共享状态只给内置插件",
+                    ));
+                }
+                let value = if p.namespace == "kotone" {
+                    fake.kotone_state.clone().unwrap_or(Value::Null)
+                } else {
+                    self.shared.lock().state.clone().unwrap_or(Value::Null)
+                };
+                reply(value)
             }
             method::SOURCE_STATUS => {
                 let p: SourceStatusParams = params(&request)?;

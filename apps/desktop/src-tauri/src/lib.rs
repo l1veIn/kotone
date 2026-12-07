@@ -245,6 +245,8 @@ pub fn run() {
                 Arc::new(foundation::hearing::wake::WakeAudioBackend {
                     inner: Arc::new(platform_audio::CpalBackend),
                     handoff: wake_runtime.handoff(),
+                    pending_origin: wake_runtime.pending_origin(),
+                    active_origin: wake_runtime.active_origin(),
                 });
             app.manage(wake_runtime);
             app.manage(companion::voice_ask::VoiceAsk::default());
@@ -507,6 +509,7 @@ pub fn run() {
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,
             foundation::hearing::wake::wake_status,
+            foundation::hearing::wake::wake_channel_share_options,
             bubble::bubble_snapshot,
             bubble::bubble_preview,
             foundation::overlay::floating::floating_current,

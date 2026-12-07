@@ -67,7 +67,8 @@ use crate::bridge::{
     MigrateResult, ModelChatParams, ModelReply, ModelStatus, SecretName, SecretSetParams,
     SecretValue, SendChatSequenceParams, SendChatSequenceResult, SetHotwordsParams,
     SetHotwordsResult, SettingsChanged, SettingsInvalidParams, SettingsTestMeta, SettingsValues,
-    SourceStatusParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized,
+    SourceStatusParams, StateGetParams, StatePatchParams, StatePutParams, SynthesizeParams,
+    Synthesized,
     VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
     WindowFocusParams,
 };
@@ -1341,6 +1342,17 @@ impl Bridge {
         )
         .await
         .map(drop)
+    }
+
+    /// 读地基共享状态表里的某个命名空间（如 `"kotone"` 或自己的 id）；还没有状态时返回 `null`。
+    pub async fn state_get(&self, namespace: &str) -> Result<Value, BridgeError> {
+        self.call(
+            method::STATE_GET,
+            StateGetParams {
+                namespace: namespace.to_string(),
+            },
+        )
+        .await
     }
 
     /// 报一个数据源能不能用（进 `kotone.state`；不能用时宿主清空你的状态）。

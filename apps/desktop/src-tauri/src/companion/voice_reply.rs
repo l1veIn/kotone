@@ -121,6 +121,7 @@ pub struct VoiceTurn {
     bubble: bool,
     /// 弹幕也显示（关了气泡，或开了“回答同时用弹幕”）。
     danmaku: bool,
+    mirror_device: Option<String>,
     /// 准备好的下一路（还没开始念，不占播报）。
     next: Mutex<Option<SpeechStream>>,
     /// 这一步里的工具调用（按序号）。
@@ -132,6 +133,16 @@ pub struct VoiceTurn {
 impl VoiceTurn {
     /// 回复方式里有语音、流式语音准备得起来才边生成边念；否则 None（`say` 执行时整段念）。
     pub fn new(app: &AppHandle, conversation: &str, owner: Option<Owner>) -> Option<Arc<Self>> {
+        Self::new_mirrored(app, conversation, owner, None)
+    }
+
+    /// 同 [`new`](Self::new)，但允许为当前这一轮指定同步镜像输出设备（如频道共享唤醒到虚拟声卡）。
+    pub fn new_mirrored(
+        app: &AppHandle,
+        conversation: &str,
+        owner: Option<Owner>,
+        mirror_device: Option<String>,
+    ) -> Option<Arc<Self>> {
         let (wanted, also_danmaku) = {
             let settings = app.state::<crate::SharedState>();
             let settings = settings.settings.read().unwrap();
@@ -150,6 +161,7 @@ impl VoiceTurn {
             owner,
             bubble,
             danmaku: wanted.contains(&DeliveryKind::Danmaku) && (!bubble || also_danmaku),
+            mirror_device,
             next: Mutex::new(None),
             slots: Mutex::default(),
             started: Mutex::default(),
@@ -167,6 +179,7 @@ impl VoiceTurn {
     fn prepare(&self) -> Result<SpeechStream, String> {
         let (engine, mut options) = crate::foundation::output::voice::stream_engine(&self.app)?;
         options.held = true;
+        options.mirror_device = self.mirror_device.clone();
         // 合成费用记到这一轮；轮中插了话就记到插话那一轮。
         options.owner = kotone_core::usage::current_turn()
             .filter(|t| t.conversation == self.conversation)

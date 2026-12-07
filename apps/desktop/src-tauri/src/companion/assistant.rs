@@ -59,15 +59,31 @@ impl AssistantHandler for RoutingHandler {
                 if cancel.is_cancelled() {
                     return Err("助手指令已取消".into());
                 }
-                let message = super::agent::submit_from_assistant(
-                    &self.app,
-                    request.text,
-                    match request_source(&request.session_id) {
-                        "tool" => "tool",
-                        "wake" => "wake-voice",
-                        _ => "voice",
+                let message = match request_source(&request.session_id) {
+                    "tool" => super::agent::submit_from_assistant(&self.app, request.text, "tool")?,
+                    "wake" => match crate::foundation::hearing::wake::take_active_origin(&self.app)
+                    {
+                        crate::foundation::hearing::wake::WakeOrigin::PlayerMic => {
+                            super::agent::submit_from_assistant(
+                                &self.app,
+                                request.text,
+                                "wake-voice",
+                            )?
+                        }
+                        crate::foundation::hearing::wake::WakeOrigin::ChannelShare {
+                            processes,
+                            permission_mode,
+                            mirror_device,
+                        } => super::agent::submit_channel_share_from_assistant(
+                            &self.app,
+                            request.text,
+                            processes,
+                            permission_mode,
+                            mirror_device,
+                        )?,
                     },
-                )?;
+                    _ => super::agent::submit_from_assistant(&self.app, request.text, "voice")?,
+                };
                 Ok(AssistantPlan {
                     message,
                     reminders: vec![],

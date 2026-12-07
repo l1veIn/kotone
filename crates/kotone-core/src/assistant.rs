@@ -151,6 +151,59 @@ pub enum WakeAck {
     Voice,
 }
 
+/// 频道共享唤醒后队友能用哪些能力。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChannelSharePermissionMode {
+    /// 安全档：仅对话查询，不操作电脑、不发游戏聊天。
+    ChatOnly,
+    /// 全权模式：照玩家的正常权限回答与执行（默认）。
+    #[default]
+    #[serde(other)]
+    Full,
+}
+
+pub const MAX_CHANNEL_SHARE_PROCESSES: usize = 16;
+
+/// 频道共享唤醒配置（`assistant.wake.channelShare`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ChannelShareWakeConfig {
+    /// 开启后按进程回环监听所选语音软件里的唤醒词（默认关）。
+    pub enabled: bool,
+    /// 要监听的语音软件进程名列表（如 `KOOK.exe`、`Discord.exe`）。
+    pub processes: Vec<String>,
+    /// 镜像输出播放设备：空 = 自动优先挑选 `CABLE Input`（未安装则仅自己耳机）；`"none"` = 仅自己耳机；或指定设备名。
+    pub mirror_output_device: String,
+    /// 队友呼叫后的权限档位。
+    pub permission_mode: ChannelSharePermissionMode,
+}
+
+impl ChannelShareWakeConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.processes.len() > MAX_CHANNEL_SHARE_PROCESSES {
+            return Err(format!(
+                "频道共享监听的程序最多 {MAX_CHANNEL_SHARE_PROCESSES} 个"
+            ));
+        }
+        for proc in &self.processes {
+            let trimmed = proc.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 128
+                || trimmed.contains(['/', '\\', '\0'])
+            {
+                return Err(
+                    "频道共享的程序名无效（应为不含路径的可执行文件名，如 Discord.exe）".into(),
+                );
+            }
+        }
+        if self.mirror_output_device.len() > 256 || self.mirror_output_device.contains('\0') {
+            return Err("频道共享镜像输出设备名称无效".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WakeConfig {
@@ -161,6 +214,17 @@ pub struct WakeConfig {
     pub ack: WakeAck,
     /// 唤醒后一直不说话多久就结束（毫秒）。
     pub no_speech_timeout_ms: u32,
+    /// 频道共享唤醒（让开黑队友也能喊琴音）。
+    pub channel_share: ChannelShareWakeConfig,
+}
+
+impl WakeConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if !WAKE_NO_SPEECH_RANGE_MS.contains(&self.no_speech_timeout_ms) {
+            return Err("唤醒后等待说话的时间必须在 2 到 15 秒之间".into());
+        }
+        self.channel_share.validate()
+    }
 }
 
 pub const WAKE_NO_SPEECH_RANGE_MS: std::ops::RangeInclusive<u32> = 2_000..=15_000;
@@ -182,6 +246,7 @@ impl Default for WakeConfig {
             sensitivity: WakeSensitivity::default(),
             ack: WakeAck::default(),
             no_speech_timeout_ms: 5_000,
+            channel_share: ChannelShareWakeConfig::default(),
         }
     }
 }
@@ -437,9 +502,7 @@ impl AssistantConfig {
         ) {
             return Err("在线语音合成模型无效".into());
         }
-        if !WAKE_NO_SPEECH_RANGE_MS.contains(&self.wake.no_speech_timeout_ms) {
-            return Err("唤醒后等待说话的时间必须在 2 到 15 秒之间".into());
-        }
+        self.wake.validate()?;
         if !FOLLOW_UP_RANGE_SECONDS.contains(&self.follow_up_seconds) {
             return Err("她问了一句以后再听几秒，必须在 0 到 30 秒之间".into());
         }
@@ -846,5 +909,54 @@ mod tests {
             // 连续（一直听）只有独奏预设；策略本身的检查在 kotone-stt::hearing::interaction 的测试里
             assert_ne!(InteractionMode::from(mode), InteractionMode::Solo);
         }
+    }
+
+    #[test]
+    fn channel_share_wake_config_defaults_serde_and_validation() {
+        let default = WakeConfig::default();
+        assert!(!default.channel_share.enabled);
+        assert!(default.channel_share.processes.is_empty());
+        assert_eq!(default.channel_share.mirror_output_device, "");
+        assert_eq!(
+            default.channel_share.permission_mode,
+            ChannelSharePermissionMode::Full
+        );
+        default.validate().unwrap();
+
+        let parsed: WakeConfig = serde_json::from_value(serde_json::json!({
+            "channelShare": {
+                "enabled": true,
+                "processes": ["KOOK.exe", "Discord.exe"],
+                "mirrorOutputDevice": "CABLE Input (VB-Audio Virtual Cable)",
+                "permissionMode": "chat-only"
+            }
+        }))
+        .unwrap();
+        assert!(parsed.channel_share.enabled);
+        assert_eq!(
+            parsed.channel_share.processes,
+            vec!["KOOK.exe", "Discord.exe"]
+        );
+        assert_eq!(
+            parsed.channel_share.mirror_output_device,
+            "CABLE Input (VB-Audio Virtual Cable)"
+        );
+        assert_eq!(
+            parsed.channel_share.permission_mode,
+            ChannelSharePermissionMode::ChatOnly
+        );
+        parsed.validate().unwrap();
+        let value = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(value["channelShare"]["permissionMode"], "chat-only");
+
+        let mut empty_proc = parsed.clone();
+        empty_proc.channel_share.processes = vec!["   ".into()];
+        assert!(empty_proc.validate().is_err());
+
+        let mut too_many = parsed.clone();
+        too_many.channel_share.processes = (0..=MAX_CHANNEL_SHARE_PROCESSES)
+            .map(|i| format!("app{i}.exe"))
+            .collect();
+        assert!(too_many.validate().is_err());
     }
 }

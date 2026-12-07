@@ -152,6 +152,15 @@ function status(prefs: Prefs): Record<string, unknown> {
     micLevel: changer.micLevel,
     companionDucking: false,
     changer,
+    wakeModelReady: true,
+    channelShare: {
+      enabled: false,
+      active: false,
+      listeningProcesses: [],
+      mirrorDevice: preview.installed ? CABLE_INPUT : null,
+      mirrorReady: preview.installed,
+      permissionMode: "full",
+    },
     attribution: ATTRIBUTION,
   };
 }

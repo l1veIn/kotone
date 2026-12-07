@@ -9,13 +9,15 @@
 //!   说完再收音（不把应答录进去）。
 //! - 只在本机处理；音频不落盘。设置 `assistant.wake.enabled` 与语音运行时同时开着才监听。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kotone_core::assistant::{WakeAck, WakeConfig};
+use kotone_core::assistant::{
+    ChannelSharePermissionMode, ChannelShareWakeConfig, WakeAck, WakeConfig,
+};
 use kotone_core::log;
 use kotone_stt::hearing::audio::{AudioBackend, AudioHandle};
 use kotone_stt::hearing::orchestrator::OrchestratorState;
@@ -34,6 +36,64 @@ const HANDOFF_CAPACITY: usize = 120;
 const NOISE_WINDOW: usize = 40;
 /// 唤醒应答（也在 [`crate::companion::fillers`] 里预先合成）。
 pub(crate) const ACKS: &[&str] = &["嗯？", "我在"];
+/// 频道共享监听多久重新扫一次目标语音进程（方便先开软件后开语音软件时自动挂上）。
+const CHANNEL_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+
+const CHANNEL_PRESET_APPS: &[(&str, &str)] = &[
+    ("KOOK.exe", "KOOK"),
+    ("Discord.exe", "Discord"),
+    ("YY.exe", "YY"),
+    ("ts3client_win64.exe", "TeamSpeak 3"),
+    ("TeamSpeak.exe", "TeamSpeak 5"),
+    ("OOPZ.exe", "OOPZ"),
+    ("KaiHeiLa.exe", "开黑啦"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeOrigin {
+    PlayerMic,
+    ChannelShare {
+        processes: Vec<String>,
+        permission_mode: ChannelSharePermissionMode,
+        mirror_device: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelShareStatus {
+    pub enabled: bool,
+    pub active: bool,
+    pub listening_processes: Vec<String>,
+    pub mirror_device: Option<String>,
+    pub mirror_ready: bool,
+    pub permission_mode: ChannelSharePermissionMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelShareOutputOption {
+    pub name: String,
+    pub is_default: bool,
+    pub is_virtual_cable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSharePresetApp {
+    pub process: String,
+    pub label: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelShareOptions {
+    pub outputs: Vec<ChannelShareOutputOption>,
+    pub preset_apps: Vec<ChannelSharePresetApp>,
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase", tag = "state")]
@@ -59,6 +119,7 @@ pub struct WakeStatus {
     pub downloading: bool,
     /// 本次启动以来唤醒了几次（诊断误唤醒用）。
     pub detections: u64,
+    pub channel_share: ChannelShareStatus,
 }
 
 struct Worker {
@@ -72,6 +133,30 @@ struct Worker {
     /// 这一路麦克风做回声消除（ADR 033 第三节）。
     echo: bool,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct ChannelWorker {
+    stop: Arc<AtomicBool>,
+    config: ChannelShareWakeConfig,
+    wake_config: WakeConfig,
+    keywords: String,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ChannelWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ChannelRuntimeState {
+    active: bool,
+    listening_processes: Vec<String>,
+    error: Option<String>,
 }
 
 /// 这一路麦克风怎么开、听什么。
@@ -95,23 +180,50 @@ impl Drop for Worker {
 #[derive(Default)]
 pub struct WakeRuntime {
     worker: Mutex<Option<Worker>>,
+    channel_worker: Mutex<Option<ChannelWorker>>,
     state: Mutex<Option<WakeState>>,
+    channel_state: Mutex<ChannelRuntimeState>,
     downloading: AtomicBool,
     detections: std::sync::atomic::AtomicU64,
     /// 唤醒线程交给下一次会话的音频（由 [`WakeAudioBackend::start`] 取走）。
     handoff: Arc<Mutex<Option<Receiver<Vec<f32>>>>>,
+    /// 随 `handoff` 一起交接的唤醒来源（由 [`WakeAudioBackend::start`] 原子转入 `active_origin`）。
+    pending_origin: Arc<Mutex<Option<WakeOrigin>>>,
+    /// 已经由会话取走音频但还没进入主对话的那一次唤醒来源。
+    active_origin: Arc<Mutex<Option<WakeOrigin>>>,
+    /// 玩家麦克风唤醒或通话是否正在占着交接状态机。
+    mic_busy: Arc<AtomicBool>,
+    /// 互斥锁：确保玩家麦唤醒和频道共享唤醒不会同时往 `handoff` 写入。
+    wake_claim: Arc<AtomicBool>,
 }
 
 impl WakeRuntime {
     pub fn handoff(&self) -> Arc<Mutex<Option<Receiver<Vec<f32>>>>> {
         self.handoff.clone()
     }
+
+    pub fn pending_origin(&self) -> Arc<Mutex<Option<WakeOrigin>>> {
+        self.pending_origin.clone()
+    }
+
+    pub fn active_origin(&self) -> Arc<Mutex<Option<WakeOrigin>>> {
+        self.active_origin.clone()
+    }
+}
+
+/// 取出这一次唤醒会话的来源（`RoutingHandler` 收到 `"assistant-wake-*"` 时调用）。
+pub fn take_active_origin(app: &AppHandle) -> WakeOrigin {
+    runtime(app)
+        .and_then(|rt| rt.active_origin.lock().unwrap().take())
+        .unwrap_or(WakeOrigin::PlayerMic)
 }
 
 /// 录音会话用的音频后端：有唤醒交接时用唤醒线程转来的音频，否则照常开麦克风。
 pub struct WakeAudioBackend {
     pub inner: Arc<dyn AudioBackend>,
     pub handoff: Arc<Mutex<Option<Receiver<Vec<f32>>>>>,
+    pub pending_origin: Arc<Mutex<Option<WakeOrigin>>>,
+    pub active_origin: Arc<Mutex<Option<WakeOrigin>>>,
 }
 
 impl AudioBackend for WakeAudioBackend {
@@ -119,6 +231,13 @@ impl AudioBackend for WakeAudioBackend {
         let Some(rx) = self.handoff.lock().unwrap().take() else {
             return self.inner.start(device_id);
         };
+        let origin = self
+            .pending_origin
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(WakeOrigin::PlayerMic);
+        *self.active_origin.lock().unwrap() = Some(origin);
         let (pcm_tx, pcm_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
         let (level_tx, level_rx) = tokio::sync::mpsc::unbounded_channel::<f32>();
         let (err_tx, err_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -235,16 +354,57 @@ fn set_state(app: &AppHandle, state: WakeState) {
     }
 }
 
+fn set_channel_state(
+    app: &AppHandle,
+    active: bool,
+    listening_processes: Vec<String>,
+    error: Option<String>,
+) {
+    if let Some(rt) = runtime(app) {
+        let next = ChannelRuntimeState {
+            active,
+            listening_processes,
+            error,
+        };
+        let mut guard = rt.channel_state.lock().unwrap();
+        if *guard != next {
+            *guard = next;
+            drop(guard);
+            let _ = app.emit("kotone://wake-status", status(app));
+            crate::foundation::catalog::live_changed();
+        }
+    }
+}
+
+pub(crate) fn resolve_configured_mirror_device(config: &ChannelShareWakeConfig) -> Option<String> {
+    let available = kotone_tts::list_output_device_names();
+    kotone_tts::resolve_mirror_device(&config.mirror_output_device, &available)
+}
+
+pub(crate) fn channel_wake_suppressed(
+    she_audible: bool,
+    last_audible: Option<Instant>,
+    now: Instant,
+    orchestrator_busy: bool,
+    mic_wake_busy: bool,
+) -> bool {
+    she_audible
+        || orchestrator_busy
+        || mic_wake_busy
+        || last_audible.is_some_and(|at| now.saturating_duration_since(at) < COOLDOWN)
+}
+
 pub fn status(app: &AppHandle) -> WakeStatus {
     let rt = runtime(app);
-    let enabled = app
+    let wake_cfg = app
         .state::<SharedState>()
         .settings
         .read()
         .unwrap()
         .assistant
         .wake
-        .enabled;
+        .clone();
+    let enabled = wake_cfg.enabled;
     let state = rt
         .as_ref()
         .and_then(|rt| rt.state.lock().unwrap().clone())
@@ -253,6 +413,12 @@ pub fn status(app: &AppHandle) -> WakeStatus {
         } else {
             WakeState::Off
         });
+    let ch = rt
+        .as_ref()
+        .map(|rt| rt.channel_state.lock().unwrap().clone())
+        .unwrap_or_default();
+    let mirror_device = resolve_configured_mirror_device(&wake_cfg.channel_share);
+    let mirror_ready = mirror_device.is_some();
     WakeStatus {
         state,
         model_ready: kotone_stt::wake::kws_model_ready(),
@@ -263,6 +429,15 @@ pub fn status(app: &AppHandle) -> WakeStatus {
             .as_ref()
             .map(|rt| rt.detections.load(Ordering::SeqCst))
             .unwrap_or(0),
+        channel_share: ChannelShareStatus {
+            enabled: wake_cfg.channel_share.enabled,
+            active: ch.active,
+            listening_processes: ch.listening_processes,
+            mirror_device,
+            mirror_ready,
+            permission_mode: wake_cfg.channel_share.permission_mode,
+            error: ch.error,
+        },
     }
 }
 
@@ -285,100 +460,176 @@ pub fn sync(app: &AppHandle) {
     let echo = settings.assistant.echo_cancellation;
     let mut worker = rt.worker.lock().unwrap();
     // 唤醒词要模型；通话（ADR 033）不要，只要语音识别在运行。
-    let kws = config.enabled && kotone_stt::wake::kws_model_ready();
+    let kws_ready = kotone_stt::wake::kws_model_ready();
+    let kws = config.enabled && kws_ready;
+    let channel_kws =
+        config.channel_share.enabled && kws_ready && !config.channel_share.processes.is_empty();
     let call = crate::companion::call::active();
     let wanted = voice_running(app) && (kws || call);
+    let channel_wanted = voice_running(app) && channel_kws;
     // 没启用唤醒的旧用户不会在启动时建立角色工作区。
-    let (keywords, keyword_label, keyword_warning) = if kws {
+    let (keywords, keyword_label, keyword_warning) = if kws || channel_kws {
         crate::companion::roles::wake_keywords(app)
     } else {
         (String::new(), String::new(), None)
     };
-    if let Some(w) = worker.as_ref() {
-        if wanted
+    let mic_unchanged = worker.as_ref().is_some_and(|w| {
+        wanted
             && w.kws == kws
             && w.echo == echo
             && w.config == config
             && w.device == device
             && w.keywords == keywords
-        {
-            return;
+    });
+    if !mic_unchanged {
+        if let Some(warning) = &keyword_warning {
+            log::log(&format!("wake: {warning}"));
         }
+        // 先停旧的，再按需开新的。旧线程在后台退出（它可能正等着开始一次会话），
+        // 调用方不必等它；两路共享模式的采集短暂重叠没有问题。
+        if let Some(old) = worker.take() {
+            old.stop.store(true, Ordering::SeqCst);
+            std::thread::spawn(move || drop(old));
+        }
+        if !wanted {
+            rt.mic_busy.store(false, Ordering::SeqCst);
+        }
+        // 唤醒的状态只说唤醒词这件事；只为通话开着时唤醒仍显示“关”。
+        let wake_state = if !config.enabled {
+            Some(WakeState::Off)
+        } else if !kws_ready {
+            Some(WakeState::ModelMissing)
+        } else if !voice_running(app) {
+            Some(WakeState::WaitingRuntime)
+        } else {
+            None
+        };
+        if !wanted {
+            drop(worker);
+            set_state(app, wake_state.unwrap_or(WakeState::Off));
+        } else {
+            if let Some(state) = wake_state {
+                set_state(app, state);
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = {
+                let app = app.clone();
+                let stop = stop.clone();
+                let config = config.clone();
+                let device = device.clone();
+                let keywords = keywords.clone();
+                let keyword_label = keyword_label.clone();
+                std::thread::Builder::new()
+                    .name("kotone-wake".into())
+                    .spawn(move || {
+                        let ears = Ears {
+                            kws,
+                            echo,
+                            keywords: &keywords,
+                            phrase: &keyword_label,
+                            device: &device,
+                        };
+                        if let Err(error) = listen(&app, &config, &ears, &stop) {
+                            log::log(&format!("wake: stopped with error: {error}"));
+                            if kws {
+                                set_state(&app, WakeState::Error { message: error });
+                            }
+                            // 通话的耳朵坏了：挂断，免得玩家以为她还在听
+                            crate::companion::call::end(&app, "麦克风出错");
+                        }
+                    })
+            };
+            match thread {
+                Ok(thread) => {
+                    *worker = Some(Worker {
+                        stop,
+                        config: config.clone(),
+                        device,
+                        keywords: keywords.clone(),
+                        kws,
+                        echo,
+                        thread: Some(thread),
+                    });
+                    drop(worker);
+                }
+                Err(e) => {
+                    drop(worker);
+                    set_state(
+                        app,
+                        WakeState::Error {
+                            message: format!("无法启动唤醒线程：{e}"),
+                        },
+                    );
+                }
+            }
+        }
+    } else {
+        drop(worker);
     }
-    if let Some(warning) = &keyword_warning {
-        log::log(&format!("wake: {warning}"));
+
+    sync_channel_worker(app, &rt, channel_wanted, &config, &keywords);
+}
+
+fn sync_channel_worker(
+    app: &AppHandle,
+    rt: &WakeRuntime,
+    wanted: bool,
+    wake_config: &WakeConfig,
+    keywords: &str,
+) {
+    let mut cworker = rt.channel_worker.lock().unwrap();
+    let unchanged = cworker.as_ref().is_some_and(|w| {
+        wanted
+            && w.config == wake_config.channel_share
+            && w.wake_config.sensitivity == wake_config.sensitivity
+            && w.wake_config.ack == wake_config.ack
+            && w.wake_config.no_speech_timeout_ms == wake_config.no_speech_timeout_ms
+            && w.keywords == keywords
+    });
+    if unchanged {
+        return;
     }
-    // 先停旧的，再按需开新的。旧线程在后台退出（它可能正等着开始一次会话），
-    // 调用方不必等它；两路共享模式的采集短暂重叠没有问题。
-    if let Some(old) = worker.take() {
+    if let Some(old) = cworker.take() {
         old.stop.store(true, Ordering::SeqCst);
         std::thread::spawn(move || drop(old));
     }
-    rt.handoff.lock().unwrap().take();
-    // 唤醒的状态只说唤醒词这件事；只为通话开着时唤醒仍显示“关”。
-    let wake_state = if !config.enabled {
-        Some(WakeState::Off)
-    } else if !kotone_stt::wake::kws_model_ready() {
-        Some(WakeState::ModelMissing)
-    } else if !voice_running(app) {
-        Some(WakeState::WaitingRuntime)
-    } else {
-        None
-    };
     if !wanted {
-        drop(worker);
-        set_state(app, wake_state.unwrap_or(WakeState::Off));
+        drop(cworker);
+        set_channel_state(app, false, Vec::new(), None);
         return;
-    }
-    if let Some(state) = wake_state {
-        set_state(app, state);
     }
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
         let app = app.clone();
         let stop = stop.clone();
-        let config = config.clone();
-        let device = device.clone();
-        let keywords = keywords.clone();
+        let wake_config = wake_config.clone();
+        let keywords = keywords.to_string();
         std::thread::Builder::new()
-            .name("kotone-wake".into())
+            .name("kotone-wake-channel".into())
             .spawn(move || {
-                let ears = Ears {
-                    kws,
-                    echo,
-                    keywords: &keywords,
-                    phrase: &keyword_label,
-                    device: &device,
-                };
-                if let Err(error) = listen(&app, &config, &ears, &stop) {
-                    log::log(&format!("wake: stopped with error: {error}"));
-                    if kws {
-                        set_state(&app, WakeState::Error { message: error });
-                    }
-                    // 通话的耳朵坏了：挂断，免得玩家以为她还在听
-                    crate::companion::call::end(&app, "麦克风出错");
+                if let Err(error) = channel_listen(&app, &wake_config, &keywords, &stop) {
+                    log::log(&format!("wake(channel-share): stopped with error: {error}"));
+                    set_channel_state(&app, false, Vec::new(), Some(error));
                 }
             })
     };
     match thread {
         Ok(thread) => {
-            *worker = Some(Worker {
+            *cworker = Some(ChannelWorker {
                 stop,
-                config,
-                device,
-                keywords,
-                kws,
-                echo,
+                config: wake_config.channel_share.clone(),
+                wake_config: wake_config.clone(),
+                keywords: keywords.to_string(),
                 thread: Some(thread),
             });
         }
         Err(e) => {
-            drop(worker);
-            set_state(
+            drop(cworker);
+            set_channel_state(
                 app,
-                WakeState::Error {
-                    message: format!("无法启动唤醒线程：{e}"),
-                },
+                false,
+                Vec::new(),
+                Some(format!("无法启动频道共享唤醒线程：{e}")),
             );
         }
     }
@@ -388,7 +639,12 @@ pub fn sync(app: &AppHandle) {
 pub fn shutdown(app: &AppHandle) {
     if let Some(rt) = runtime(app) {
         drop(rt.worker.lock().unwrap().take());
+        drop(rt.channel_worker.lock().unwrap().take());
         rt.handoff.lock().unwrap().take();
+        rt.pending_origin.lock().unwrap().take();
+        rt.active_origin.lock().unwrap().take();
+        rt.mic_busy.store(false, Ordering::SeqCst);
+        rt.wake_claim.store(false, Ordering::SeqCst);
     }
 }
 
@@ -462,6 +718,10 @@ fn listen(
     let orchestrator = app.state::<SharedState>().orchestrator.clone();
     let rt = runtime(app).ok_or("唤醒状态不可用")?;
     let handoff = rt.handoff();
+    let pending_origin = rt.pending_origin();
+    let wake_claim = rt.wake_claim.clone();
+    let mic_busy = rt.mic_busy.clone();
+    let mut mic_claim_held = false;
     let mut noise: VecDeque<f32> = VecDeque::with_capacity(NOISE_WINDOW);
     let mut phase = Phase::Listening;
     // 从命中唤醒词（或通话里开口）到会话开始，在编排器上占着“呼叫要开始”的位置：这期间自动化的“听一句”不开麦，不会拿走交接
@@ -473,6 +733,10 @@ fn listen(
     while !stop.load(Ordering::SeqCst) {
         if let Some(rx) = errors.as_mut() {
             if let Ok(message) = rx.try_recv() {
+                if mic_claim_held {
+                    wake_claim.store(false, Ordering::SeqCst);
+                }
+                mic_busy.store(false, Ordering::SeqCst);
                 return Err(format!("麦克风出错：{message}"));
             }
         }
@@ -484,6 +748,10 @@ fn listen(
                 continue;
             }
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                if mic_claim_held {
+                    wake_claim.store(false, Ordering::SeqCst);
+                }
+                mic_busy.store(false, Ordering::SeqCst);
                 return Err("麦克风已关闭".into());
             }
         };
@@ -528,23 +796,48 @@ fn listen(
                         detector.reset();
                     }
                     match call.accept(app, chunk) {
-                        Some(prefill) => {
+                        Some(prefill)
+                            if wake_claim
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok() =>
+                        {
+                            mic_claim_held = true;
+                            mic_busy.store(true, Ordering::SeqCst);
                             crate::companion::call::touch();
                             reservation.get_or_insert_with(|| orchestrator.reserve_call());
-                            begin_session(app, &handoff, prefill, config)
+                            begin_session_with_origin(
+                                app,
+                                &handoff,
+                                &pending_origin,
+                                WakeOrigin::PlayerMic,
+                                prefill,
+                                config,
+                            )
                         }
-                        None => Phase::Listening,
+                        _ => Phase::Listening,
                     }
                 } else if let Some(keyword) = detector.as_mut().and_then(|d| d.accept(&chunk)) {
-                    let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
-                    log::log(&format!("wake: detected {keyword} (#{n})"));
-                    reservation.get_or_insert_with(|| orchestrator.reserve_call());
-                    crate::bubble::woke(app);
-                    // 喊唤醒词：选了通话就接通（ADR 033）；说一句就走、录音笔照说一句就走听这一句
-                    crate::companion::call::start(app);
-                    Phase::Probing {
-                        until: Instant::now() + CONTINUE_PROBE,
-                        chunks: Vec::new(),
+                    if wake_claim
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        if let Some(detector) = detector.as_mut() {
+                            detector.reset();
+                        }
+                        Phase::Listening
+                    } else {
+                        mic_claim_held = true;
+                        mic_busy.store(true, Ordering::SeqCst);
+                        let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
+                        log::log(&format!("wake: detected {keyword} (#{n})"));
+                        reservation.get_or_insert_with(|| orchestrator.reserve_call());
+                        crate::bubble::woke(app);
+                        // 喊唤醒词：选了通话就接通（ADR 033）；说一句就走、录音笔照说一句就走听这一句
+                        crate::companion::call::start(app);
+                        Phase::Probing {
+                            until: Instant::now() + CONTINUE_PROBE,
+                            chunks: Vec::new(),
+                        }
                     }
                 } else {
                     Phase::Listening
@@ -558,7 +851,14 @@ fn listen(
                     let levels: Vec<f32> = chunks.iter().map(|c| rms(c)).collect();
                     let continuing = still_speaking(&levels, median(&noise));
                     if continuing || config.ack != WakeAck::Voice {
-                        begin_session(app, &handoff, chunks, config)
+                        begin_session_with_origin(
+                            app,
+                            &handoff,
+                            &pending_origin,
+                            WakeOrigin::PlayerMic,
+                            chunks,
+                            config,
+                        )
                     } else {
                         let text = ACKS[ack_index % ACKS.len()].to_string();
                         log::log(&format!("wake: answering {text}"));
@@ -620,13 +920,27 @@ fn listen(
                     let levels: Vec<f32> = buffer.iter().map(|c| rms(c)).collect();
                     let start = speech_start(&levels, floor);
                     let prefill: Vec<Vec<f32>> = buffer.drain(start..).collect();
-                    begin_session(app, &handoff, prefill, config)
+                    begin_session_with_origin(
+                        app,
+                        &handoff,
+                        &pending_origin,
+                        WakeOrigin::PlayerMic,
+                        prefill,
+                        config,
+                    )
                 } else {
                     match done.try_recv() {
                         // 应答说完：从现在开始收音，应答本身不进会话
                         Ok(()) | Err(TryRecvError::Disconnected) => {
                             let last = buffer.pop_back().into_iter().collect();
-                            begin_session(app, &handoff, last, config)
+                            begin_session_with_origin(
+                                app,
+                                &handoff,
+                                &pending_origin,
+                                WakeOrigin::PlayerMic,
+                                last,
+                                config,
+                            )
                         }
                         Err(TryRecvError::Empty) => Phase::Acking {
                             done,
@@ -646,17 +960,26 @@ fn listen(
                 // 会话还没开始也照收：它开始后会把这些一起读走
                 let _ = tx.try_send(chunk);
                 match done.try_recv() {
-                    Ok(result) => session_started(&handoff, result, tx, started, prefilled),
-                    Err(TryRecvError::Disconnected) => session_started(
+                    Ok(result) => session_started_with_origin(
                         &handoff,
+                        &pending_origin,
+                        result,
+                        tx,
+                        started,
+                        prefilled,
+                    ),
+                    Err(TryRecvError::Disconnected) => session_started_with_origin(
+                        &handoff,
+                        &pending_origin,
                         Err("开始收音的任务意外结束".into()),
                         tx,
                         started,
                         prefilled,
                     ),
                     Err(TryRecvError::Empty) if started.elapsed() >= SESSION_START_LIMIT => {
-                        session_started(
+                        session_started_with_origin(
                             &handoff,
+                            &pending_origin,
                             Err(format!(
                                 "开始收音超过 {} 秒没有完成",
                                 SESSION_START_LIMIT.as_secs()
@@ -709,7 +1032,18 @@ fn listen(
         ) {
             reservation = None;
         }
+        if matches!(phase, Phase::Listening | Phase::Cooldown { .. }) {
+            if mic_claim_held {
+                mic_claim_held = false;
+                wake_claim.store(false, Ordering::SeqCst);
+            }
+            mic_busy.store(false, Ordering::SeqCst);
+        }
     }
+    if mic_claim_held {
+        wake_claim.store(false, Ordering::SeqCst);
+    }
+    mic_busy.store(false, Ordering::SeqCst);
     drop(handle);
     Ok(())
 }
@@ -867,9 +1201,11 @@ impl CallEars {
 
 /// 把已收集的音频交给新的唤醒会话并开始它；失败就回到冷却。
 #[cfg(feature = "engine-sherpa")]
-fn begin_session(
+fn begin_session_with_origin(
     app: &AppHandle,
     handoff: &Arc<Mutex<Option<Receiver<Vec<f32>>>>>,
+    pending_origin: &Arc<Mutex<Option<WakeOrigin>>>,
+    origin: WakeOrigin,
     prefill: Vec<Vec<f32>>,
     config: &WakeConfig,
 ) -> Phase {
@@ -883,8 +1219,9 @@ fn begin_session(
         let _ = tx.try_send(chunk);
     }
     log::log(&format!(
-        "wake: starting a session (prefill {prefilled} chunks)"
+        "wake: starting a session (prefill {prefilled} chunks, origin={origin:?})"
     ));
+    *pending_origin.lock().unwrap() = Some(origin);
     *handoff.lock().unwrap() = Some(rx);
     let orchestrator = app.state::<SharedState>().orchestrator.clone();
     let timeout = config.no_speech_timeout_ms;
@@ -902,8 +1239,9 @@ fn begin_session(
 
 /// 开始会话的结果（或超时）出来以后转到哪个阶段。
 #[cfg(feature = "engine-sherpa")]
-fn session_started(
+fn session_started_with_origin(
     handoff: &Arc<Mutex<Option<Receiver<Vec<f32>>>>>,
+    pending_origin: &Arc<Mutex<Option<WakeOrigin>>>,
     result: Result<(), String>,
     tx: SyncSender<Vec<f32>>,
     started: Instant,
@@ -918,18 +1256,450 @@ fn session_started(
         Ok(()) => {
             // 会话没有用到唤醒音频（不应发生）：收回，正常监听
             handoff.lock().unwrap().take();
+            pending_origin.lock().unwrap().take();
             Phase::Cooldown {
                 until: Instant::now() + COOLDOWN,
             }
         }
         Err(error) => {
             handoff.lock().unwrap().take();
+            pending_origin.lock().unwrap().take();
             log::log(&format!("wake: session did not start: {error}"));
             Phase::Cooldown {
                 until: Instant::now() + COOLDOWN,
             }
         }
     }
+}
+
+#[cfg(feature = "engine-sherpa")]
+type SharedChannelSink =
+    Arc<Mutex<(kotone_platform_windows::app_audio::Follower, SyncSender<Vec<f32>>)>>;
+
+#[cfg(feature = "engine-sherpa")]
+fn refresh_channel_captures(
+    processes: &[String],
+    captures: &mut HashMap<u32, (String, kotone_platform_windows::app_audio::AppCapture)>,
+    sink: &SharedChannelSink,
+    started: Instant,
+) -> Vec<String> {
+    captures.retain(|_, (_, cap)| cap.running() && cap.error().is_none());
+
+    let mut desired: Vec<(u32, String)> = Vec::new();
+    let mut seen_pids = BTreeSet::new();
+    for proc_name in processes {
+        for pid in kotone_platform_windows::app_audio::pids_by_name(proc_name) {
+            if seen_pids.insert(pid) {
+                desired.push((pid, proc_name.clone()));
+            }
+        }
+    }
+    captures.retain(|pid, _| seen_pids.contains(pid));
+
+    for (pid, proc_name) in desired {
+        if captures.contains_key(&pid) {
+            continue;
+        }
+        let shared = sink.clone();
+        match kotone_platform_windows::app_audio::AppCapture::start(
+            pid,
+            Box::new(move |chunk: &[f32]| {
+                let now = started.elapsed().as_millis() as u64;
+                let mut guard = shared.lock().unwrap();
+                let (follower, tx) = &mut *guard;
+                if follower.accept(pid, chunk, now) {
+                    let _ = tx.try_send(chunk.to_vec());
+                }
+            }),
+        ) {
+            Ok(cap) => {
+                captures.insert(pid, (proc_name, cap));
+            }
+            Err(e) => {
+                log::log(&format!(
+                    "wake(channel-share): skip {proc_name} pid={pid}: {e}"
+                ));
+            }
+        }
+    }
+
+    let mut listening = Vec::new();
+    for proc_name in processes {
+        let active = captures
+            .values()
+            .any(|(name, _)| name.eq_ignore_ascii_case(proc_name));
+        if active
+            && !listening
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(proc_name))
+        {
+            listening.push(proc_name.clone());
+        }
+    }
+    listening
+}
+
+#[cfg(feature = "engine-sherpa")]
+fn channel_listen(
+    app: &AppHandle,
+    config: &WakeConfig,
+    keywords: &str,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let sensitivity = serde_json::to_value(config.sensitivity)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let mut detector = kotone_stt::wake::WakeDetector::new(
+        &kotone_stt::wake::kws_model_dir(),
+        keywords,
+        &sensitivity,
+    )?;
+    if config.ack == WakeAck::Voice {
+        let prefetch_app = app.clone();
+        std::thread::spawn(move || crate::foundation::output::voice::prefetch(&prefetch_app, ACKS));
+    }
+
+    let orchestrator = app.state::<SharedState>().orchestrator.clone();
+    let rt = runtime(app).ok_or("唤醒状态不可用")?;
+    let handoff = rt.handoff();
+    let pending_origin = rt.pending_origin();
+    let wake_claim = rt.wake_claim.clone();
+    let mic_busy = rt.mic_busy.clone();
+    let mut channel_claim_held = false;
+
+    let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(128);
+    let sink: SharedChannelSink = Arc::new(Mutex::new((
+        kotone_platform_windows::app_audio::Follower::default(),
+        pcm_tx,
+    )));
+    let started = Instant::now();
+    let mut captures: HashMap<u32, (String, kotone_platform_windows::app_audio::AppCapture)> =
+        HashMap::new();
+    let mut listening_processes = refresh_channel_captures(
+        &config.channel_share.processes,
+        &mut captures,
+        &sink,
+        started,
+    );
+    set_channel_state(
+        app,
+        !listening_processes.is_empty(),
+        listening_processes.clone(),
+        None,
+    );
+    let mut last_scan = Instant::now();
+    let mut last_audible: Option<Instant> = None;
+    let mut noise: VecDeque<f32> = VecDeque::with_capacity(NOISE_WINDOW);
+    let mut phase = Phase::Listening;
+    let mut reservation: Option<kotone_stt::hearing::orchestrator::CallReservation> = None;
+    let mut ack_index = 0usize;
+
+    log::log(&format!(
+        "wake(channel-share): started for {:?} (active={:?})",
+        config.channel_share.processes, listening_processes
+    ));
+
+    while !stop.load(Ordering::SeqCst) {
+        if last_scan.elapsed() >= CHANNEL_SCAN_INTERVAL {
+            listening_processes = refresh_channel_captures(
+                &config.channel_share.processes,
+                &mut captures,
+                &sink,
+                started,
+            );
+            set_channel_state(
+                app,
+                !listening_processes.is_empty(),
+                listening_processes.clone(),
+                None,
+            );
+            last_scan = Instant::now();
+        }
+        let chunk = match pcm_rx.try_recv() {
+            Ok(chunk) => chunk,
+            Err(TryRecvError::Empty) => {
+                // 没有音频进来时也要让 Probing / Acking / Cooldown 到点前进。
+                let silence = vec![0.0; kotone_stt::hearing::audio::CHUNK_SAMPLES];
+                if matches!(phase, Phase::Listening) {
+                    if crate::companion::assistant::she_is_audible(app) {
+                        last_audible = Some(Instant::now());
+                        detector.reset();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                silence
+            }
+            Err(TryRecvError::Disconnected) => break,
+        };
+
+        let she_audible = crate::companion::assistant::she_is_audible(app);
+        if she_audible {
+            last_audible = Some(Instant::now());
+        }
+        let level = rms(&chunk);
+        phase = match phase {
+            Phase::Listening => {
+                if noise.len() == NOISE_WINDOW {
+                    noise.pop_front();
+                }
+                noise.push_back(level);
+                let orchestrator_busy = !matches!(
+                    orchestrator.state(),
+                    OrchestratorState::Idle | OrchestratorState::Success | OrchestratorState::Error
+                );
+                let suppressed = channel_wake_suppressed(
+                    she_audible,
+                    last_audible,
+                    Instant::now(),
+                    orchestrator_busy,
+                    mic_busy.load(Ordering::SeqCst) || wake_claim.load(Ordering::SeqCst),
+                );
+                if suppressed {
+                    detector.reset();
+                    Phase::Listening
+                } else if let Some(keyword) = detector.accept(&chunk) {
+                    if wake_claim
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                    {
+                        detector.reset();
+                        Phase::Listening
+                    } else {
+                        channel_claim_held = true;
+                        let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
+                        log::log(&format!(
+                            "wake(channel-share): detected {keyword} (#{n}) from {:?}",
+                            listening_processes
+                        ));
+                        reservation.get_or_insert_with(|| orchestrator.reserve_call());
+                        crate::bubble::woke(app);
+                        Phase::Probing {
+                            until: Instant::now() + CONTINUE_PROBE,
+                            chunks: Vec::new(),
+                        }
+                    }
+                } else {
+                    Phase::Listening
+                }
+            }
+            Phase::Probing { until, mut chunks } => {
+                chunks.push(chunk);
+                if Instant::now() < until {
+                    Phase::Probing { until, chunks }
+                } else {
+                    let levels: Vec<f32> = chunks.iter().map(|c| rms(c)).collect();
+                    let continuing = still_speaking(&levels, median(&noise));
+                    let mirror_device = resolve_configured_mirror_device(&config.channel_share);
+                    let origin = WakeOrigin::ChannelShare {
+                        processes: if listening_processes.is_empty() {
+                            config.channel_share.processes.clone()
+                        } else {
+                            listening_processes.clone()
+                        },
+                        permission_mode: config.channel_share.permission_mode,
+                        mirror_device: mirror_device.clone(),
+                    };
+                    if continuing || config.ack != WakeAck::Voice {
+                        begin_session_with_origin(
+                            app,
+                            &handoff,
+                            &pending_origin,
+                            origin,
+                            chunks,
+                            config,
+                        )
+                    } else {
+                        let text = ACKS[ack_index % ACKS.len()].to_string();
+                        log::log(&format!("wake(channel-share): answering {text}"));
+                        ack_index += 1;
+                        let (done_tx, done_rx) = mpsc::channel();
+                        let ack_app = app.clone();
+                        std::thread::spawn(move || {
+                            match crate::foundation::output::deliver::cut_in_mirrored(
+                                &ack_app,
+                                &text,
+                                mirror_device,
+                                || crate::companion::assistant::before_cut_in(&ack_app),
+                            ) {
+                                Ok(()) => {}
+                                Err(e) if e.contains("取消") => log::log(
+                                    "wake(channel-share): answer stopped because teammate spoke",
+                                ),
+                                Err(e) => {
+                                    log::log(&format!("wake(channel-share): answer failed: {e}"))
+                                }
+                            }
+                            let _ = done_tx.send(());
+                        });
+                        Phase::Acking {
+                            done: done_rx,
+                            buffer: chunks.into_iter().collect(),
+                            loud: levels
+                                .iter()
+                                .rev()
+                                .take_while(|&&r| r > speech_threshold(median(&noise)))
+                                .count(),
+                            floor: median(&noise),
+                        }
+                    }
+                }
+            }
+            Phase::Acking {
+                done,
+                mut buffer,
+                loud,
+                floor,
+            } => {
+                let mirror_device = resolve_configured_mirror_device(&config.channel_share);
+                let origin = WakeOrigin::ChannelShare {
+                    processes: if listening_processes.is_empty() {
+                        config.channel_share.processes.clone()
+                    } else {
+                        listening_processes.clone()
+                    },
+                    permission_mode: config.channel_share.permission_mode,
+                    mirror_device,
+                };
+                let loud = if level > speech_threshold(floor) {
+                    loud + 1
+                } else {
+                    0
+                };
+                if buffer.len() == ACK_BUFFER {
+                    buffer.pop_front();
+                }
+                buffer.push_back(chunk);
+                if loud >= BARGE_IN_CHUNKS {
+                    log::log("wake(channel-share): teammate spoke during answer, listening now");
+                    let silence_app = app.clone();
+                    std::thread::spawn(move || {
+                        crate::foundation::output::voice::silence(&silence_app)
+                    });
+                    let levels: Vec<f32> = buffer.iter().map(|c| rms(c)).collect();
+                    let start = speech_start(&levels, floor);
+                    let prefill: Vec<Vec<f32>> = buffer.drain(start..).collect();
+                    begin_session_with_origin(
+                        app,
+                        &handoff,
+                        &pending_origin,
+                        origin,
+                        prefill,
+                        config,
+                    )
+                } else {
+                    match done.try_recv() {
+                        Ok(()) | Err(TryRecvError::Disconnected) => {
+                            let last = buffer.pop_back().into_iter().collect();
+                            begin_session_with_origin(
+                                app,
+                                &handoff,
+                                &pending_origin,
+                                origin,
+                                last,
+                                config,
+                            )
+                        }
+                        Err(TryRecvError::Empty) => Phase::Acking {
+                            done,
+                            buffer,
+                            loud,
+                            floor,
+                        },
+                    }
+                }
+            }
+            Phase::Starting {
+                tx,
+                done,
+                started,
+                prefilled,
+            } => {
+                let _ = tx.try_send(chunk);
+                match done.try_recv() {
+                    Ok(result) => session_started_with_origin(
+                        &handoff,
+                        &pending_origin,
+                        result,
+                        tx,
+                        started,
+                        prefilled,
+                    ),
+                    Err(TryRecvError::Disconnected) => session_started_with_origin(
+                        &handoff,
+                        &pending_origin,
+                        Err("开始收音的任务意外结束".into()),
+                        tx,
+                        started,
+                        prefilled,
+                    ),
+                    Err(TryRecvError::Empty) if started.elapsed() >= SESSION_START_LIMIT => {
+                        session_started_with_origin(
+                            &handoff,
+                            &pending_origin,
+                            Err(format!(
+                                "开始收音超过 {} 秒没有完成",
+                                SESSION_START_LIMIT.as_secs()
+                            )),
+                            tx,
+                            started,
+                            prefilled,
+                        )
+                    }
+                    Err(TryRecvError::Empty) => Phase::Starting {
+                        tx,
+                        done,
+                        started,
+                        prefilled,
+                    },
+                }
+            }
+            Phase::Handoff { tx } => match tx.try_send(chunk) {
+                Ok(()) | Err(TrySendError::Full(_)) => Phase::Handoff { tx },
+                Err(TrySendError::Disconnected(_)) => {
+                    detector.reset();
+                    last_audible = Some(Instant::now());
+                    Phase::Cooldown {
+                        until: Instant::now() + COOLDOWN,
+                    }
+                }
+            },
+            Phase::Cooldown { until } => {
+                if Instant::now() >= until {
+                    detector.reset();
+                    Phase::Listening
+                } else {
+                    Phase::Cooldown { until }
+                }
+            }
+        };
+        if !matches!(
+            phase,
+            Phase::Probing { .. } | Phase::Acking { .. } | Phase::Starting { .. }
+        ) {
+            reservation = None;
+        }
+        if matches!(phase, Phase::Listening | Phase::Cooldown { .. }) && channel_claim_held {
+            channel_claim_held = false;
+            wake_claim.store(false, Ordering::SeqCst);
+        }
+    }
+    if channel_claim_held {
+        wake_claim.store(false, Ordering::SeqCst);
+    }
+    drop(captures);
+    Ok(())
+}
+
+#[cfg(not(feature = "engine-sherpa"))]
+fn channel_listen(
+    _app: &AppHandle,
+    _config: &WakeConfig,
+    _keywords: &str,
+    _stop: &AtomicBool,
+) -> Result<(), String> {
+    Err("这个版本没有编译语音唤醒".into())
 }
 
 /// 下载唤醒模型（约 33 MB 整包，只解出约 5.5 MB）。进度经总线上的 `wake.model.progress` 推送（界面经 `kotone://bus` 收）。
@@ -974,6 +1744,37 @@ pub fn wake_status(app: AppHandle) -> WakeStatus {
     status(&app)
 }
 
+#[tauri::command]
+pub fn wake_channel_share_options() -> ChannelShareOptions {
+    let default_name = kotone_tts::default_output_device_name();
+    let outputs = kotone_tts::list_output_device_names()
+        .into_iter()
+        .map(|name| {
+            let is_default = default_name
+                .as_deref()
+                .is_some_and(|def| def.eq_ignore_ascii_case(&name));
+            let is_virtual_cable = kotone_tts::is_virtual_cable_output(&name);
+            ChannelShareOutputOption {
+                name,
+                is_default,
+                is_virtual_cable,
+            }
+        })
+        .collect();
+    let preset_apps = CHANNEL_PRESET_APPS
+        .iter()
+        .map(|(process, label)| ChannelSharePresetApp {
+            process: (*process).to_string(),
+            label: (*label).to_string(),
+            running: !kotone_platform_windows::app_audio::pids_by_name(process).is_empty(),
+        })
+        .collect();
+    ChannelShareOptions {
+        outputs,
+        preset_apps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,11 +1782,28 @@ mod tests {
     #[tokio::test]
     async fn disconnected_wake_handoff_reports_an_error_before_closing_pcm() {
         let (source, receiver) = mpsc::channel();
+        let pending_origin = Arc::new(Mutex::new(Some(WakeOrigin::ChannelShare {
+            processes: vec!["KOOK.exe".into()],
+            permission_mode: ChannelSharePermissionMode::ChatOnly,
+            mirror_device: Some("CABLE Input".into()),
+        })));
+        let active_origin = Arc::new(Mutex::new(None));
         let backend = WakeAudioBackend {
             inner: Arc::new(kotone_platform_windows::audio::CpalBackend),
             handoff: Arc::new(Mutex::new(Some(receiver))),
+            pending_origin: pending_origin.clone(),
+            active_origin: active_origin.clone(),
         };
         let mut capture = backend.start("default").unwrap();
+        assert!(pending_origin.lock().unwrap().is_none());
+        assert_eq!(
+            active_origin.lock().unwrap().clone(),
+            Some(WakeOrigin::ChannelShare {
+                processes: vec!["KOOK.exe".into()],
+                permission_mode: ChannelSharePermissionMode::ChatOnly,
+                mirror_device: Some("CABLE Input".into()),
+            })
+        );
         let mut errors = capture.error_rx.take().unwrap();
         let mut pcm = capture.pcm_rx.take().unwrap();
 
@@ -1044,5 +1862,38 @@ mod tests {
         let v: VecDeque<f32> = [0.3, 0.1, 0.2].into_iter().collect();
         assert_eq!(median(&v), 0.2);
         assert_eq!(median(&VecDeque::new()), 0.0);
+    }
+
+    #[test]
+    fn channel_wake_suppressed_during_speech_and_cooldown() {
+        let t0 = Instant::now();
+        // Suppressed while she is audible
+        assert!(channel_wake_suppressed(true, None, t0, false, false));
+        // Suppressed within COOLDOWN after last audible speech
+        assert!(channel_wake_suppressed(
+            false,
+            Some(t0),
+            t0 + Duration::from_millis(500),
+            false,
+            false
+        ));
+        // Released after COOLDOWN expires
+        assert!(!channel_wake_suppressed(
+            false,
+            Some(t0),
+            t0 + COOLDOWN + Duration::from_millis(10),
+            false,
+            false
+        ));
+        // Suppressed while orchestrator or mic wake is busy
+        assert!(channel_wake_suppressed(false, None, t0, true, false));
+        assert!(channel_wake_suppressed(false, None, t0, false, true));
+    }
+
+    #[test]
+    fn channel_share_options_includes_presets() {
+        let opts = wake_channel_share_options();
+        assert!(opts.preset_apps.iter().any(|p| p.process == "KOOK.exe"));
+        assert!(opts.preset_apps.iter().any(|p| p.process == "Discord.exe"));
     }
 }

@@ -578,9 +578,15 @@ fn uses_cable(endpoint: &Option<CaptureEndpoint>) -> bool {
         .is_some_and(|e| cable::is_cable_output(&e.name))
 }
 
-/// `game-voice.status`：装没装、两个设备、开没开、转发在不在跑、Windows 默认麦克风、当前语音引擎能不能送进去、实时变声器状态。
+/// `game-voice.status`：装没装、两个设备、开没开、转发在不在跑、Windows 默认麦克风、当前语音引擎能不能送进去、实时变声器状态与频道共享唤醒状态。
 pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, String> {
     let can_speak = bridge.can_synthesize().await.unwrap_or(false);
+    let kotone_state = bridge.state_get("kotone").await.ok();
+    let hearing = kotone_state.as_ref().and_then(|v| v.get("hearing"));
+    let wake_model_ready = hearing
+        .and_then(|h| h.get("wakeModelReady"))
+        .and_then(Value::as_bool);
+    let channel_share = hearing.and_then(|h| h.get("channelShare")).cloned();
     let data = data_dir(bridge).ok();
     let me = gv.clone();
     blocking(move || {
@@ -602,6 +608,19 @@ pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, Strin
             .unwrap_or(inner.companion_ducking);
         let changer_val = changer_status_json(&inner.config.changer, mic_level, ducking);
         let mic_level_rounded = changer_val["micLevel"].clone();
+        let wake_summary = match (wake_model_ready, &channel_share) {
+            (None, None) => Value::Null,
+            (model_ready, ch) => json!({
+                "modelReady": model_ready,
+                "enabled": ch.as_ref().and_then(|v| v.get("enabled")).and_then(Value::as_bool).unwrap_or(false),
+                "active": ch.as_ref().and_then(|v| v.get("active")).and_then(Value::as_bool).unwrap_or(false),
+                "listeningProcesses": ch.as_ref().and_then(|v| v.get("listeningProcesses")).cloned().unwrap_or_else(|| json!([])),
+                "mirrorDevice": ch.as_ref().and_then(|v| v.get("mirrorDevice")).cloned().unwrap_or(Value::Null),
+                "mirrorReady": ch.as_ref().and_then(|v| v.get("mirrorReady")).and_then(Value::as_bool).unwrap_or(false),
+                "permissionMode": ch.as_ref().and_then(|v| v.get("permissionMode")).cloned().unwrap_or(Value::Null),
+                "error": ch.as_ref().and_then(|v| v.get("error")).cloned().unwrap_or(Value::Null),
+            }),
+        };
         Ok(json!({
             "driverInstalled": cable.installed(),
             "installing": inner.installing,
@@ -621,6 +640,9 @@ pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, Strin
             "micLevel": mic_level_rounded,
             "companionDucking": ducking,
             "changer": changer_val,
+            "wakeModelReady": wake_model_ready,
+            "channelShare": channel_share,
+            "wake": wake_summary,
             "attribution": ATTRIBUTION,
         }))
     })

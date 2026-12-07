@@ -40,7 +40,10 @@ use tokio::sync::watch;
 use crate::online::OnlineConfig;
 use crate::segment::{Segmenter, Sentence};
 use crate::stream::{DeepseekStream, StreamEvent, SAMPLE_RATE};
-use crate::stream_player::{AudioDevice, DefaultOutputDevice, PcmQueue, PlayEnd};
+use crate::stream_player::{
+    AudioDevice, DefaultOutputDevice, NamedOutputDevice, PcmQueue, PlayEnd,
+};
+use cpal::traits::{DeviceTrait, HostTrait};
 use crate::CANCELLED;
 
 /// 同时在合成的句子最多这么多（DeepSeek 每个账号最多 50 路并发；多合成的句子被打断就白花钱）。
@@ -84,6 +87,8 @@ pub struct StreamOptions {
     pub owner: Option<kotone_core::usage::Owner>,
     /// 没有 `owner` 时，每句合成的费用算谁的（ADR 067）。
     pub source: Option<kotone_core::catalog::Caller>,
+    /// 同步镜像输出到指定播放设备（如 `CABLE Input`）；失败时仅降级为耳机单独播放。
+    pub mirror_device: Option<String>,
 }
 
 impl Default for StreamOptions {
@@ -95,6 +100,7 @@ impl Default for StreamOptions {
             held: false,
             owner: None,
             source: None,
+            mirror_device: None,
         }
     }
 }
@@ -122,10 +128,11 @@ struct State {
 
 struct Shared {
     queue: Arc<PcmQueue>,
+    mirror_queue: Option<Arc<PcmQueue>>,
     state: Mutex<State>,
     done: Condvar,
     done_tx: watch::Sender<bool>,
-    device_open: Mutex<bool>,
+    open_devices: Mutex<usize>,
     device_closed: Condvar,
     /// 还不能出声（[`StreamOptions::held`]）。
     held: Mutex<bool>,
@@ -134,6 +141,26 @@ struct Shared {
 }
 
 impl Shared {
+    fn append_audio(&self, samples: &[f32], rate: u32) {
+        self.queue.append(samples, rate);
+        if let Some(mirror) = &self.mirror_queue {
+            mirror.append(samples, rate);
+        }
+    }
+
+    fn stop_queues(&self) {
+        self.queue.stop();
+        if let Some(mirror) = &self.mirror_queue {
+            mirror.stop();
+        }
+    }
+
+    fn finish_inputs(&self) {
+        self.queue.finish_input();
+        if let Some(mirror) = &self.mirror_queue {
+            mirror.finish_input();
+        }
+    }
     fn fail(&self, error: String) {
         let mut state = self.state.lock().unwrap();
         if state.error.is_none() && !state.cancelled {
@@ -178,9 +205,27 @@ pub struct SpeechStream {
 }
 
 impl SpeechStream {
-    /// 开始一次回答，用系统默认输出设备。
+    /// 开始一次回答，用系统默认输出设备（若设置了 `mirror_device` 且不同于默认设备，同时镜像播放）。
     pub fn start(engine: StreamEngine, options: StreamOptions) -> Result<Self, String> {
-        Self::with_device(engine, options, Arc::new(DefaultOutputDevice))
+        let default_name = cpal::default_host()
+            .default_output_device()
+            .and_then(|d| d.name().ok());
+        let mirror_device = options
+            .mirror_device
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| {
+                !name.is_empty()
+                    && !default_name
+                        .as_deref()
+                        .is_some_and(|def| def.eq_ignore_ascii_case(name))
+            })
+            .map(|name| {
+                Arc::new(NamedOutputDevice {
+                    name: name.to_string(),
+                }) as Arc<dyn AudioDevice>
+            });
+        Self::with_devices(engine, options, Arc::new(DefaultOutputDevice), mirror_device)
     }
 
     /// 同 [`start`](Self::start)，指定输出设备（测试用假设备）。
@@ -189,16 +234,30 @@ impl SpeechStream {
         options: StreamOptions,
         device: Arc<dyn AudioDevice>,
     ) -> Result<Self, String> {
+        Self::with_devices(engine, options, device, None)
+    }
+
+    /// 同 [`with_device`](Self::with_device)，额外指定同步镜像输出设备（如虚拟声卡或测试假设备）。
+    pub fn with_devices(
+        engine: StreamEngine,
+        options: StreamOptions,
+        device: Arc<dyn AudioDevice>,
+        mirror_device: Option<Arc<dyn AudioDevice>>,
+    ) -> Result<Self, String> {
         if options.volume > 100 {
             return Err("音量必须在 0 到 100 之间".into());
         }
         let (done_tx, done_rx) = watch::channel(false);
+        let mirror_queue = mirror_device
+            .as_ref()
+            .map(|_| Arc::new(PcmQueue::new(options.volume)));
         let shared = Arc::new(Shared {
             queue: Arc::new(PcmQueue::new(options.volume)),
+            mirror_queue,
             state: Mutex::new(State::default()),
             done: Condvar::new(),
             done_tx,
-            device_open: Mutex::new(false),
+            open_devices: Mutex::new(0),
             device_closed: Condvar::new(),
             held: Mutex::new(options.held),
             released: Condvar::new(),
@@ -213,8 +272,10 @@ impl SpeechStream {
             shared: shared.clone(),
             msgs: msgs.clone(),
             device,
+            mirror_device,
             options,
             playback: None,
+            mirror_playback: None,
             in_flight: VecDeque::new(),
             waiting: VecDeque::new(),
             input_done: false,
@@ -277,6 +338,9 @@ impl SpeechStream {
     /// 临时压低 / 恢复音量（0–1）。只对流式播放的声音有效（系统语音整句念的不管）。
     pub fn set_gain(&self, gain: f32) {
         self.shared.queue.set_gain(gain);
+        if let Some(mirror) = &self.shared.mirror_queue {
+            mirror.set_gain(gain);
+        }
     }
 
     /// 立刻停：不再合成、丢掉没播的声音，阻塞到输出设备关掉（最多 2 秒）。
@@ -290,15 +354,15 @@ impl SpeechStream {
             state.cancelled = true;
             state.input_closed = true;
         }
-        self.shared.queue.stop();
+        self.shared.stop_queues();
         self.shared.released.notify_all();
         let _ = self.msgs.send(Msg::Cancel);
         if let Some(output) = &self.speak_output {
             output.cancel()?;
         }
         let deadline = Instant::now() + CANCEL_TIMEOUT;
-        let mut open = self.shared.device_open.lock().unwrap();
-        while *open {
+        let mut open = self.shared.open_devices.lock().unwrap();
+        while *open > 0 {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err("语音输出尚未停止，请稍后再开始录音".into());
@@ -446,7 +510,7 @@ impl Drop for SpeechStream {
             unfinished
         };
         if unfinished {
-            self.shared.queue.stop();
+            self.shared.stop_queues();
             self.shared.released.notify_all();
             let _ = self.msgs.send(Msg::Cancel);
             if let Some(output) = &self.speak_output {
@@ -483,8 +547,10 @@ struct Coordinator {
     shared: Arc<Shared>,
     msgs: mpsc::Sender<Msg>,
     device: Arc<dyn AudioDevice>,
+    mirror_device: Option<Arc<dyn AudioDevice>>,
     options: StreamOptions,
     playback: Option<JoinHandle<()>>,
+    mirror_playback: Option<JoinHandle<()>>,
     in_flight: VecDeque<InFlight>,
     waiting: VecDeque<usize>,
     input_done: bool,
@@ -525,12 +591,15 @@ impl Coordinator {
         };
         self.close_sessions();
         if cancelled {
-            self.shared.queue.stop();
+            self.shared.stop_queues();
         } else {
-            self.shared.queue.finish_input();
+            self.shared.finish_inputs();
         }
         if let Some(playback) = self.playback.take() {
             let _ = playback.join();
+        }
+        if let Some(mirror_playback) = self.mirror_playback.take() {
+            let _ = mirror_playback.join();
         }
         let (result, sentences, first_spoken) = {
             let mut state = self.shared.state.lock().unwrap();
@@ -772,7 +841,7 @@ impl Coordinator {
         while let Some(head) = self.in_flight.front_mut() {
             if !head.audio.is_empty() && !head.failed {
                 let audio = std::mem::take(&mut head.audio);
-                self.shared.queue.append(&audio, head.rate);
+                self.shared.append_audio(&audio, head.rate);
             }
             if !head.done {
                 return;
@@ -861,24 +930,45 @@ impl Coordinator {
 
     /// 第一次有句子要合成时起播放线程（设备等有声音才打开）。
     fn ensure_playback(&mut self) {
-        if self.playback.is_some() {
-            return;
+        if self.playback.is_none() {
+            let shared = self.shared.clone();
+            let device = self.device.clone();
+            let msgs = self.msgs.clone();
+            self.playback = std::thread::Builder::new()
+                .name("kotone-speech-playback".into())
+                .spawn(move || {
+                    if let Err(error) = playback(&shared, &shared.queue, device.as_ref()) {
+                        kotone_core::log::log(&format!("speech stream: {error}"));
+                        // 协调线程可能已经在等播放线程结束：错误直接记下，再通知它别再合成。
+                        shared.fail(error.clone());
+                        shared.stop_queues();
+                        let _ = msgs.send(Msg::DeviceFailed(error));
+                    }
+                })
+                .ok();
         }
-        let shared = self.shared.clone();
-        let device = self.device.clone();
-        let msgs = self.msgs.clone();
-        self.playback = std::thread::Builder::new()
-            .name("kotone-speech-playback".into())
-            .spawn(move || {
-                if let Err(error) = playback(&shared, device.as_ref()) {
-                    kotone_core::log::log(&format!("speech stream: {error}"));
-                    // 协调线程可能已经在等播放线程结束：错误直接记下，再通知它别再合成。
-                    shared.fail(error.clone());
-                    shared.queue.stop();
-                    let _ = msgs.send(Msg::DeviceFailed(error));
-                }
-            })
-            .ok();
+        if self.mirror_playback.is_none() {
+            if let (Some(mirror_queue), Some(mirror_device)) = (
+                self.shared.mirror_queue.clone(),
+                self.mirror_device.clone(),
+            ) {
+                let shared = self.shared.clone();
+                self.mirror_playback = std::thread::Builder::new()
+                    .name("kotone-speech-mirror-playback".into())
+                    .spawn(move || {
+                        if let Err(error) =
+                            playback(&shared, &mirror_queue, mirror_device.as_ref())
+                        {
+                            // 镜像输出失败只记警告并关闭镜像队列，不影响耳机主播放。
+                            kotone_core::log::log(&format!(
+                                "speech stream mirror: {error} (continuing on headphones only)"
+                            ));
+                            mirror_queue.stop();
+                        }
+                    })
+                    .ok();
+            }
+        }
     }
 
     fn spawn_synth_worker(&self, output: Arc<dyn SpeechOutput>) -> mpsc::Sender<usize> {
@@ -950,7 +1040,11 @@ impl Coordinator {
                         // 在锁里领：`cancel` 先在锁里记下取消再停引擎，领到的一定是停之前的那张（停了就作废）
                         *ticket.get_or_insert_with(|| output.generation())
                     };
-                    let result = output.speak_if_current(request, ticket);
+                    let result = output.speak_if_current_with_mirror(
+                        request,
+                        ticket,
+                        options.mirror_device.as_deref(),
+                    );
                     if let Err(error) = &result {
                         if error != CANCELLED {
                             shared.fail(error.clone());
@@ -1013,8 +1107,7 @@ fn synthesize_with_retry(
 }
 
 /// 播放线程：有声音就开设备播，空闲久了先关设备，播完或被停就退出。
-fn playback(shared: &Shared, device: &dyn AudioDevice) -> Result<(), String> {
-    let queue = &shared.queue;
+fn playback(shared: &Shared, queue: &Arc<PcmQueue>, device: &dyn AudioDevice) -> Result<(), String> {
     // 前面还有别的话在播：先不开设备（合成照常进行）
     if !shared.wait_released() {
         return Ok(());
@@ -1024,14 +1117,17 @@ fn playback(shared: &Shared, device: &dyn AudioDevice) -> Result<(), String> {
             queue.wait(Duration::from_millis(100));
         }
         {
-            let mut open = shared.device_open.lock().unwrap();
+            let mut open = shared.open_devices.lock().unwrap();
             if queue.is_stopped() || queue.is_drained() {
                 return Ok(());
             }
-            *open = true;
+            *open += 1;
         }
         let end = device.play(queue);
-        *shared.device_open.lock().unwrap() = false;
+        {
+            let mut open = shared.open_devices.lock().unwrap();
+            *open = open.saturating_sub(1);
+        }
         shared.device_closed.notify_all();
         match end? {
             PlayEnd::Finished | PlayEnd::Stopped => return Ok(()),
@@ -1690,5 +1786,48 @@ mod tests {
             }
             assert!(first_audio.unwrap() < Duration::from_secs(3));
         }
+    }
+
+    #[test]
+    fn mirrored_playback_tees_audio_to_both_devices() {
+        let (base, _) = fake_server(Script::echo(240));
+        let primary = Arc::new(FakeDevice::new(20.0));
+        let mirror = Arc::new(FakeDevice::new(20.0));
+        let stream = SpeechStream::with_devices(
+            StreamEngine::Deepseek(config(&base)),
+            options(),
+            primary.clone(),
+            Some(mirror.clone()),
+        )
+        .unwrap();
+        stream.push_text("你好，我在。");
+        stream.finish_blocking(Duration::from_secs(10)).unwrap();
+        let p = primary.played.lock().unwrap().clone();
+        let m = mirror.played.lock().unwrap().clone();
+        assert!(!p.is_empty());
+        assert_eq!(p, m);
+    }
+
+    #[test]
+    fn mirrored_playback_continues_on_primary_when_mirror_fails() {
+        struct FailingDevice;
+        impl AudioDevice for FailingDevice {
+            fn play(&self, _queue: &Arc<PcmQueue>) -> Result<PlayEnd, String> {
+                Err("虚拟声卡未安装".into())
+            }
+        }
+        let (base, _) = fake_server(Script::echo(240));
+        let primary = Arc::new(FakeDevice::new(20.0));
+        let stream = SpeechStream::with_devices(
+            StreamEngine::Deepseek(config(&base)),
+            options(),
+            primary.clone(),
+            Some(Arc::new(FailingDevice)),
+        )
+        .unwrap();
+        stream.push_text("耳机这边照常播完。");
+        stream.finish_blocking(Duration::from_secs(10)).unwrap();
+        assert!(!primary.played.lock().unwrap().is_empty());
+        assert_eq!(stream.spoken_text(), "耳机这边照常播完。");
     }
 }

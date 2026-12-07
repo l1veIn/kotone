@@ -7,6 +7,33 @@ import { m } from "./paraglide/messages.js";
 
 export type WakeStateName = "off" | "waitingRuntime" | "modelMissing" | "listening" | "error";
 
+export interface ChannelShareStatus {
+  enabled: boolean;
+  active: boolean;
+  listeningProcesses: string[];
+  mirrorDevice: string | null;
+  mirrorReady: boolean;
+  permissionMode: "full" | "chat-only";
+  error?: string;
+}
+
+export interface ChannelShareOutputOption {
+  name: string;
+  isDefault: boolean;
+  isVirtualCable: boolean;
+}
+
+export interface ChannelSharePresetApp {
+  process: string;
+  label: string;
+  running: boolean;
+}
+
+export interface ChannelShareOptions {
+  outputs: ChannelShareOutputOption[];
+  presetApps: ChannelSharePresetApp[];
+}
+
 export interface WakeStatus {
   state: WakeStateName;
   /** state = error 时的原因 */
@@ -15,6 +42,7 @@ export interface WakeStatus {
   downloading: boolean;
   /** 本次启动以来唤醒了几次 */
   detections: number;
+  channelShare: ChannelShareStatus;
 }
 
 export interface WakeModelProgress {
@@ -42,8 +70,23 @@ export const wakeAcks = [
 ] as const;
 
 // ---------- 浏览器预览 ----------
+const defaultChannelShare: ChannelShareStatus = {
+  enabled: false,
+  active: false,
+  listeningProcesses: [],
+  mirrorDevice: null,
+  mirrorReady: false,
+  permissionMode: "full",
+};
+
 const preview: { status: WakeStatus; listeners: Set<(s: WakeStatus) => void> } = {
-  status: { state: "off", modelReady: false, downloading: false, detections: 0 },
+  status: {
+    state: "off",
+    modelReady: false,
+    downloading: false,
+    detections: 0,
+    channelShare: { ...defaultChannelShare },
+  },
   listeners: new Set(),
 };
 
@@ -55,6 +98,25 @@ function previewStatus(enabled: boolean): WakeStatus {
 
 export async function wakeStatus(enabled = false): Promise<WakeStatus> {
   return isTauri ? invoke<WakeStatus>("wake_status") : previewStatus(enabled);
+}
+
+export async function wakeChannelShareOptions(): Promise<ChannelShareOptions> {
+  if (isTauri) return invoke<ChannelShareOptions>("wake_channel_share_options");
+  return {
+    outputs: [
+      { name: "Speakers (Headset)", isDefault: true, isVirtualCable: false },
+      { name: "CABLE Input (VB-Audio Virtual Cable)", isDefault: false, isVirtualCable: true },
+    ],
+    presetApps: [
+      { process: "KOOK.exe", label: "KOOK", running: false },
+      { process: "Discord.exe", label: "Discord", running: false },
+      { process: "YY.exe", label: "YY", running: false },
+      { process: "ts3client_win64.exe", label: "TeamSpeak 3", running: false },
+      { process: "TeamSpeak.exe", label: "TeamSpeak 5", running: false },
+      { process: "OOPZ.exe", label: "OOPZ", running: false },
+      { process: "KaiHeiLa.exe", label: "KaiHeiLa", running: false },
+    ],
+  };
 }
 
 export async function wakeDownloadModel(enabled = false): Promise<WakeStatus> {

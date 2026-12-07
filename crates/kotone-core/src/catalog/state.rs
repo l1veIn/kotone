@@ -54,7 +54,9 @@ fn output_schema() -> Value {
                 "required": ["ready", "listening"],
                 "properties": {
                     "ready": {"type": "boolean"},
-                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app} / {by: automation, who} / {by: plugin, plugin, session, source: speaker|mic, apps}"}
+                    "listening": {"type": "array", "items": {"type": "object"}, "description": "谁在听：{by: wake} / {by: companion, session, app} / {by: automation, who} / {by: plugin, plugin, session, source: speaker|mic, apps} / {by: channelShare, processes}"},
+                    "wakeModelReady": {"type": "boolean", "description": "本地语音唤醒模型是否就绪"},
+                    "channelShare": {"type": "object", "description": "频道共享唤醒实时状态（enabled, active, listeningProcesses, mirrorDevice, mirrorReady, permissionMode, error）"}
                 }
             },
             "working": {"type": "array", "description": "谁在干活（ADR 064 以前是空的）"},

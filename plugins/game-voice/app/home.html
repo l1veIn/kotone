@@ -725,19 +725,40 @@
     function renderWakeCard(s) {
       var card = document.getElementById("wake-card");
       card.textContent = "";
-      var wake = (s && (s.wake || s.channelShare))
-        || (context.kotoneState && (context.kotoneState.wake || context.kotoneState.channelShare))
+      var cs = (s && s.channelShare)
+        || (context.kotoneState && context.kotoneState.hearing && context.kotoneState.hearing.channelShare)
         || null;
-      var cableReady = !!(s && s.driverInstalled && running());
-      var wakeChipText = wake
-        ? ((wake.enabled || wake.active || wake.state === "listening") ? t("唤醒已启用") : t("唤醒未开启"))
-        : t("唤醒待配置");
-      var wakeChipCls = wake && (wake.enabled || wake.active || wake.state === "listening") ? "ok" : "";
-      var modelText = wake && wake.modelReady === true
+      var wake = (s && (s.wake || cs))
+        || (context.kotoneState && (context.kotoneState.wake || cs))
+        || null;
+      var modelReady = (s && typeof s.wakeModelReady === "boolean")
+        ? s.wakeModelReady
+        : (wake && typeof wake.modelReady === "boolean" ? wake.modelReady : null);
+      var cableReady = !!(s && s.driverInstalled && (running() || (cs && cs.mirrorReady)));
+      var wakeChipText = cs && cs.error
+        ? t("监听异常")
+        : cs && cs.active
+          ? (cs.listeningProcesses && cs.listeningProcesses.length
+            ? t("监听中：{apps}", { apps: cs.listeningProcesses.join(" / ") })
+            : t("监听中"))
+          : wake && (wake.enabled || wake.active || wake.state === "listening")
+            ? t("唤醒已启用")
+            : wake
+              ? t("唤醒未开启")
+              : t("唤醒待配置");
+      var wakeChipCls = cs && cs.error
+        ? "warn"
+        : wake && (wake.enabled || wake.active || wake.state === "listening")
+          ? "ok"
+          : "";
+      var modelText = modelReady === true
         ? t("唤醒模型已就绪")
-        : wake && wake.modelReady === false
+        : modelReady === false
           ? t("唤醒模型未下载")
           : t("可在唤醒设置中确认语音唤醒模型与频道共享");
+      if (cs && cs.error) {
+        modelText = modelText + " · " + cs.error;
+      }
 
       card.appendChild(el("div", { class: "row" }, [
         el("div", { class: "grow" }, [

@@ -1080,3 +1080,40 @@ async fn changer_tools_persist_live_update_and_companion_ducks() {
     assert_eq!(restored["preset"], "radio");
     host2.close().await;
 }
+
+#[tokio::test]
+async fn status_reads_kotone_channel_share_state_from_host() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host_with(
+        system,
+        root.path(),
+        Fake {
+            kotone_state: Some(json!({
+                "hearing": {
+                    "ready": true,
+                    "wakeModelReady": true,
+                    "listening": [],
+                    "channelShare": {
+                        "enabled": true,
+                        "active": true,
+                        "listeningProcesses": ["KOOK.exe"],
+                        "mirrorDevice": CABLE_IN,
+                        "mirrorReady": true,
+                        "permissionMode": "chat-only"
+                    }
+                }
+            })),
+            ..Fake::default()
+        },
+    )
+    .await;
+    let st = call(&host, gv::TOOL_STATUS, json!({})).await;
+    assert_eq!(st["wakeModelReady"], true);
+    assert_eq!(st["channelShare"]["enabled"], true);
+    assert_eq!(st["channelShare"]["active"], true);
+    assert_eq!(st["channelShare"]["listeningProcesses"], json!(["KOOK.exe"]));
+    assert_eq!(st["channelShare"]["mirrorReady"], true);
+    assert_eq!(st["channelShare"]["permissionMode"], "chat-only");
+    host.close().await;
+}

@@ -2283,3 +2283,69 @@ fn chat_stream_fold_and_bubble_card_mode_config_ops_roundtrip() {
         ChatStreamFold::Live
     );
 }
+
+#[test]
+fn channel_share_wake_fields_work_in_config_catalog() {
+    let f = fixture();
+    let settings = f.store.settings();
+    let found = search(kotone(), &settings, "频道共享", None, false);
+    let keys: Vec<&str> = found
+        .fields
+        .iter()
+        .map(|item| item["key"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "kotone.assistant.wake.channel_share.enabled",
+        "kotone.assistant.wake.channel_share.processes",
+        "kotone.assistant.wake.channel_share.mirror_output_device",
+        "kotone.assistant.wake.channel_share.permission_mode",
+    ] {
+        assert!(keys.contains(&expected), "missing {expected} in {keys:?}");
+        let entry = kotone().get(expected).unwrap();
+        let shown = describe(kotone(), entry, &settings);
+        assert_eq!(shown["settable"], false, "{expected}");
+    }
+
+    // 高风险开关和权限必须经过玩家确认（settings.update），config.set 直接拒绝
+    let refused = set(
+        kotone(),
+        &f.store,
+        &f.history,
+        &Caller::companion(),
+        &[change("kotone.assistant.wake.channel_share.enabled", json!(true))],
+        "擅自开启频道共享",
+    );
+    assert!(refused.is_err());
+
+    // 通过 settings.update 路径（Store::apply）写入后，config.search(modifiedOnly=true) 能精确识别变化
+    f.store
+        .apply(
+            &json!({
+                "assistant": {
+                    "wake": {
+                        "channelShare": {
+                            "enabled": true,
+                            "processes": ["KOOK.exe", "Discord.exe"],
+                            "mirrorOutputDevice": "CABLE Input (VB-Audio Virtual Cable)",
+                            "permissionMode": "chat-only"
+                        }
+                    }
+                }
+            }),
+            &[],
+        )
+        .unwrap();
+    let snap = f.store.snapshot();
+    assert!(snap.assistant.wake.channel_share.enabled);
+    assert_eq!(
+        snap.assistant.wake.channel_share.processes,
+        vec!["KOOK.exe", "Discord.exe"]
+    );
+    assert_eq!(
+        snap.assistant.wake.channel_share.permission_mode,
+        crate::assistant::ChannelSharePermissionMode::ChatOnly
+    );
+
+    let modified = search(kotone(), &f.store.settings(), "频道共享", None, true);
+    assert_eq!(modified.total, 4);
+}

@@ -727,6 +727,15 @@ impl Turn {
         speaker: Arc<dyn SpeechOutput>,
         request: SpeechRequest,
     ) -> Result<(), Unspoken> {
+        self.speak_mirrored(speaker, request, None).await
+    }
+
+    pub async fn speak_mirrored(
+        &self,
+        speaker: Arc<dyn SpeechOutput>,
+        request: SpeechRequest,
+        mirror_device: Option<String>,
+    ) -> Result<(), Unspoken> {
         claim_turn_speech(&self.by, &request.text);
         // 记下这一轮用哪个扬声器（先记再领票据：被掐掉时队列停的就是它，领过的票据一起作废）
         *self.speaker.lock().unwrap() = Some(speaker.clone());
@@ -735,9 +744,10 @@ impl Turn {
                 speaker: Some(speaker.clone()),
                 cut: self.cut.clone(),
             };
-            let task = queue_speech(
+            let task = queue_speech_mirrored(
                 speaker,
                 request,
+                mirror_device,
                 &self.runtime.captures,
                 &self.stop,
                 &self.cut,
@@ -839,6 +849,17 @@ pub fn queue_speech(
     cancel: &CancellationToken,
     cut: &AtomicBool,
 ) -> Result<tokio::task::JoinHandle<Result<(), String>>, String> {
+    queue_speech_mirrored(speaker, request, None, captures, cancel, cut)
+}
+
+pub fn queue_speech_mirrored(
+    speaker: Arc<dyn SpeechOutput>,
+    request: SpeechRequest,
+    mirror_device: Option<String>,
+    captures: &AtomicUsize,
+    cancel: &CancellationToken,
+    cut: &AtomicBool,
+) -> Result<tokio::task::JoinHandle<Result<(), String>>, String> {
     cancel
         .run_if_active(|| {
             // Admit the ticket before Stop purges the engine. A worker starting
@@ -855,7 +876,11 @@ pub fn queue_speech(
                 // 满了稍等再试，不丢这句（同 `kotone_tts` 合成时的重试）。被停下时票据失效，马上返回。
                 let deadline = Instant::now() + QUEUE_FULL_WAIT;
                 loop {
-                    match speaker.speak_if_current(request.clone(), generation) {
+                    match speaker.speak_if_current_with_mirror(
+                        request.clone(),
+                        generation,
+                        mirror_device.as_deref(),
+                    ) {
                         Err(error) if error.contains("队列已满") && Instant::now() < deadline =>
                         {
                             std::thread::sleep(Duration::from_millis(100));

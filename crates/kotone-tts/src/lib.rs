@@ -26,6 +26,10 @@ pub use engine::{
     kokoro_voices, model_ready, KokoroEngine, SynthesizedSpeech, DEFAULT_VOICE, KOKORO_MODEL_DIR,
     REQUIRED_DIRS, REQUIRED_FILES,
 };
+pub use player::{
+    default_output_device_name, is_virtual_cable_output, list_output_device_names,
+    resolve_mirror_device,
+};
 pub use speech_stream::{SpeechStream, StreamEngine, StreamOptions};
 
 use std::{
@@ -119,6 +123,8 @@ struct Command {
     play: bool,
     /// 合成好以后把声音交给调用方（`synthesize`，不播放）。
     audio_out: Option<mpsc::SyncSender<Arc<SynthesizedSpeech>>>,
+    /// 可选镜像播放设备（如 `CABLE Input`）；不可用时只播到主耳机。
+    mirror_device: Option<String>,
 }
 
 enum WorkerCommand {
@@ -214,6 +220,15 @@ impl SpeechOutput for LocalSpeechOutput {
     }
 
     fn speak_if_current(&self, request: SpeechRequest, ticket: u64) -> Result<(), String> {
+        self.speak_if_current_with_mirror(request, ticket, None)
+    }
+
+    fn speak_if_current_with_mirror(
+        &self,
+        request: SpeechRequest,
+        ticket: u64,
+        mirror_device: Option<&str>,
+    ) -> Result<(), String> {
         request.validate()?;
         if !self.control.current(ticket) {
             return Err(CANCELLED.into());
@@ -226,6 +241,7 @@ impl SpeechOutput for LocalSpeechOutput {
                 reply,
                 play: true,
                 audio_out: None,
+                mirror_device: mirror_device.map(str::to_string),
             }))
             .map_err(|_| "本地语音队列已满或服务已停止".to_string())?;
         match receiver.recv_timeout(Duration::from_secs(60)) {
@@ -255,6 +271,7 @@ impl SpeechOutput for LocalSpeechOutput {
             reply,
             play: false,
             audio_out: None,
+            mirror_device: None,
         }));
     }
 
@@ -269,6 +286,7 @@ impl SpeechOutput for LocalSpeechOutput {
                 reply,
                 play: false,
                 audio_out: Some(audio_tx),
+                mirror_device: None,
             }))
             .map_err(|_| "本地语音队列已满或服务已停止".to_string())?;
         match receiver.recv_timeout(Duration::from_secs(60)) {
@@ -395,7 +413,13 @@ fn worker(source: Source, receiver: mpsc::Receiver<WorkerCommand>, control: Arc<
             if !control.current(ticket) {
                 return Err(CANCELLED.into());
             }
-            player::play(audio, command.request.volume, control.clone(), ticket)
+            player::play_with_mirror(
+                audio,
+                command.request.volume,
+                control.clone(),
+                ticket,
+                command.mirror_device.as_deref(),
+            )
         })();
         let _ = command.reply.send(result);
     }

@@ -111,11 +111,22 @@ fn last_spoken(appended: &[Message]) -> Option<String> {
 /// 游戏内一轮结束：她的话已经用 say 说过了（说完才结束这一轮）；需要时补一句固定的话，
 /// 等播完再看还听不听（`follow`：语音入口正常答完；通话里接着听，说一句就走 / 录音笔里只在她问了一句之后，
 /// 见 [`crate::companion::follow_up`]）。
+#[allow(dead_code)]
 pub(super) fn finish_voice_turn(
     app: &AppHandle,
     appended: &[Message],
     stop: &StopReason,
     follow: bool,
+) {
+    finish_voice_turn_mirrored(app, appended, stop, follow, None);
+}
+
+pub(super) fn finish_voice_turn_mirrored(
+    app: &AppHandle,
+    appended: &[Message],
+    stop: &StopReason,
+    follow: bool,
+    mirror_device: Option<String>,
 ) {
     let line = closing_line(appended, stop);
     if line == Some(fillers::WROTE_IN_CHAT) {
@@ -134,7 +145,15 @@ pub(super) fn finish_voice_turn(
         let epoch = follow_up::epoch();
         let shown = match line {
             Some(line) => {
-                match deliver_voice_reply(&app, line.to_string(), None, "closing").await {
+                match deliver_voice_reply_mirrored(
+                    &app,
+                    line.to_string(),
+                    None,
+                    "closing",
+                    mirror_device,
+                )
+                .await
+                {
                     Ok(_) => line,
                     Err(e) => {
                         log::log(&format!("agent: 没能播出：{e}"));
@@ -173,11 +192,22 @@ pub(super) fn finish_voice_turn(
 /// `owner`：合成费用记到哪一轮；`kind`：写进计时日志（`answer` / `preamble` / `say`）。
 /// 要念的话先合成好再交给气泡和播放（字和声音一起出来，也能记下第一次出声的时刻）；
 /// 合成期间玩家按呼叫键打断了就不念。
+#[allow(dead_code)]
 pub(super) async fn deliver_voice_reply(
     app: &AppHandle,
     text: String,
     owner: Option<kotone_core::usage::Owner>,
     kind: &'static str,
+) -> Result<Vec<DeliveryKind>, String> {
+    deliver_voice_reply_mirrored(app, text, owner, kind, None).await
+}
+
+pub(super) async fn deliver_voice_reply_mirrored(
+    app: &AppHandle,
+    text: String,
+    owner: Option<kotone_core::usage::Owner>,
+    kind: &'static str,
+    mirror_device: Option<String>,
 ) -> Result<Vec<DeliveryKind>, String> {
     let output = settings(app).output;
     let bubble = output.bubble;
@@ -240,7 +270,9 @@ pub(super) async fn deliver_voice_reply(
     voice_reply::remember_spoken(&text);
     if !bubble.enabled {
         return match turn {
-            Some(turn) => output::deliver_in_turn(app, turn, slot, wanted).await,
+            Some(turn) => {
+                output::deliver_in_turn_mirrored(app, turn, slot, wanted, mirror_device).await
+            }
             None => output::deliver(app, text, wanted, output::By::Her).await,
         };
     }
@@ -249,7 +281,14 @@ pub(super) async fn deliver_voice_reply(
     let speak_text = text.clone();
     crate::bubble::say(app, &text, || async {
         if let Some(turn) = turn {
-            result = output::deliver_in_turn(&speak_app, turn, slot, kinds).await;
+            result = output::deliver_in_turn_mirrored(
+                &speak_app,
+                turn,
+                slot,
+                kinds,
+                mirror_device,
+            )
+            .await;
         } else if !kinds.is_empty() {
             result = output::deliver(&speak_app, speak_text, kinds, output::By::Her).await;
         }
@@ -260,13 +299,24 @@ pub(super) async fn deliver_voice_reply(
 
 /// 语音入口交给后台、这一步模型没说话：马上念预先合成的“交给我，好了告诉你”
 /// （[`crate::companion::fillers::HANDOFF`]；不经过模型，命中缓存不花钱）。这一轮之后不再接填充话。
+#[allow(dead_code)]
 pub(super) fn say_handoff(app: &AppHandle) {
+    say_handoff_mirrored(app, None);
+}
+
+pub(super) fn say_handoff_mirrored(app: &AppHandle, mirror_device: Option<String>) {
     LAST_SAY_MS.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         log::log(&format!("agent: 交给后台，先说“{}”", fillers::HANDOFF));
-        if let Err(e) =
-            deliver_voice_reply(&app, fillers::HANDOFF.to_string(), None, "handoff").await
+        if let Err(e) = deliver_voice_reply_mirrored(
+            &app,
+            fillers::HANDOFF.to_string(),
+            None,
+            "handoff",
+            mirror_device,
+        )
+        .await
         {
             log::log(&format!("agent: “交给我”没能播出：{e}"));
         }
@@ -284,10 +334,20 @@ pub(super) static LAST_SAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic:
 /// 游戏内一轮开始时调用：1.2 秒后这一轮还没结束、也没出过声，就随机说一句预先合成好的短话
 /// （[`crate::companion::fillers`]；不经过模型，不占步数，每轮最多一句）。没合成好的不说，正在播报时不说。
 /// 返回的令牌在这一轮结束时取消。`agent.progressSpeech` 关掉时不说。
+#[allow(dead_code)]
 pub(super) fn progress_filler(
     app: &AppHandle,
     turn_cancel: &CancellationToken,
     owner: Option<kotone_core::usage::Owner>,
+) -> CancellationToken {
+    progress_filler_mirrored(app, turn_cancel, owner, None)
+}
+
+pub(super) fn progress_filler_mirrored(
+    app: &AppHandle,
+    turn_cancel: &CancellationToken,
+    owner: Option<kotone_core::usage::Owner>,
+    mirror_device: Option<String>,
 ) -> CancellationToken {
     let done = CancellationToken::default();
     if !settings(app).agent.progress_speech {
@@ -322,13 +382,29 @@ pub(super) fn progress_filler(
         }
         log::log(&format!("agent: 先接一句“{text}”"));
         voice_timing::filler_started(text);
-        let result = output::deliver(
-            &app,
-            text.to_string(),
-            vec![DeliveryKind::Voice],
-            output::By::Her,
-        )
-        .await;
+        let result = if mirror_device.is_some() {
+            match output::her_turn(&app, text).await {
+                Ok(turn) => {
+                    output::deliver_in_turn_mirrored(
+                        &app,
+                        turn,
+                        None,
+                        vec![DeliveryKind::Voice],
+                        mirror_device,
+                    )
+                    .await
+                }
+                Err(unspoken) => Err(unspoken.reason()),
+            }
+        } else {
+            output::deliver(
+                &app,
+                text.to_string(),
+                vec![DeliveryKind::Voice],
+                output::By::Her,
+            )
+            .await
+        };
         voice_timing::filler_ended();
         if let Err(e) = result {
             log::log(&format!("agent: 接话未能播出：{e}"));

@@ -88,6 +88,8 @@ pub mod method {
     pub const STATE_PUT: &str = "kotone/state.put";
     /// 合并进自己命名空间的状态（JSON Merge Patch）：[`super::StatePatchParams`] → `{}`。
     pub const STATE_PATCH: &str = "kotone/state.patch";
+    /// 读共享状态表里某个命名空间的值（如 `"kotone"` 或自己的 id）：[`super::StateGetParams`] → `Value`。
+    pub const STATE_GET: &str = "kotone/state.get";
     /// 报一个数据源可用 / 不可用：[`super::SourceStatusParams`] → `{}`。
     pub const SOURCE_STATUS: &str = "kotone/source.status";
     /// 读自己的一条凭据：[`super::SecretName`] → [`super::SecretValue`]。
@@ -210,10 +212,11 @@ pub mod method {
     pub const LISTEN_STATUS: &str = "kotone/listen.status";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 28] = [
+    pub const ALL: [&str; 29] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
+        STATE_GET,
         SOURCE_STATUS,
         SECRET_GET,
         SECRET_SET,
@@ -732,6 +735,14 @@ pub struct StatePatchParams {
     pub namespace: Option<String>,
     /// 合并进去的部分（JSON 对象，RFC 7386：值是 null 的键删掉）。
     pub patch: Value,
+}
+
+/// `kotone/state.get` 的参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StateGetParams {
+    /// 要读取的命名空间（如 `"kotone"` 或插件自己的 id）。
+    pub namespace: String,
 }
 
 /// `kotone/source.status` 的参数。

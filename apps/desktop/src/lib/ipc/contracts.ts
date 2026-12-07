@@ -320,6 +320,15 @@ export interface FloatingPosition {
   y: number;
 }
 
+export type ChannelSharePermissionMode = "full" | "chat-only";
+
+export interface ChannelShareWakeConfig {
+  enabled: boolean;
+  processes: string[];
+  mirrorOutputDevice: string;
+  permissionMode: ChannelSharePermissionMode;
+}
+
 export interface WakeConfig {
   enabled: boolean;
   phrase: "qinyin-qinyin" | "nihao-qinyin";
@@ -327,6 +336,7 @@ export interface WakeConfig {
   ack: "voice" | "tone" | "none";
   /** 唤醒后一直不说话多久就结束（毫秒，2000–15000） */
   noSpeechTimeoutMs: number;
+  channelShare?: ChannelShareWakeConfig;
 }
 
 /** 本机工具服务配置（config.json `toolService` 段）；修改后需重启桌面端 */

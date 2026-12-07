@@ -26,6 +26,71 @@ pub(super) struct DesktopBuiltins {
     pub(super) turn_taint: TurnTaint,
     /// 语音入口的主会话：这一步替她说过“交给我”没有（慢的工具转到后台时看，ADR 029 §一）。
     pub(super) handoff: Option<Arc<Mutex<kotone_agent::background::HandoffLine>>>,
+    /// 若本轮来自开黑频道共享唤醒，这里记录队友权限档位。
+    pub(super) channel_share_mode: Option<kotone_core::assistant::ChannelSharePermissionMode>,
+    /// 本轮同步镜像播放的目标设备（如 `CABLE Input`），普通轮为 `None`。
+    pub(super) mirror_device: Option<String>,
+}
+
+/// 纯函数：在开黑频道共享唤醒下判别某个工具在当前权限档位是否允许执行。
+pub(crate) fn channel_share_tool_allowed(
+    mode: kotone_core::assistant::ChannelSharePermissionMode,
+    tool_name: &str,
+    effect: kotone_core::catalog::capability::Effect,
+    side_effects: &[String],
+) -> Result<(), String> {
+    use kotone_core::assistant::ChannelSharePermissionMode;
+    use kotone_core::catalog::capability::Effect;
+
+    if mode == ChannelSharePermissionMode::Full {
+        return Ok(());
+    }
+    if matches!(
+        tool_name,
+        kotone_agent::catalog::TOOL_SAY
+            | kotone_core::catalog::output::DANMAKU
+            | kotone_core::catalog::output::CARD
+    ) {
+        return Ok(());
+    }
+    let blocked_name = matches!(
+        tool_name,
+        "settings.update"
+            | "automation.save"
+            | "automation.run"
+            | "automation.stop"
+            | kotone_agent::catalog::TOOL_AGENT_START
+            | kotone_agent::catalog::TOOL_AGENT_FOLLOWUP
+            | kotone_agent::catalog::TOOL_AGENT_STOP
+            | "connections.request_key"
+            | "exec"
+            | "game.act"
+            | "game_chat.send"
+            | "voice-input.send"
+            | "game-voice.say"
+    ) || tool_name.starts_with("computer.")
+        || tool_name.starts_with("input.")
+        || tool_name.starts_with("exec.")
+        || tool_name.starts_with("saved.")
+        || tool_name.starts_with("overlay.");
+    let blocked_side_effect = side_effects.iter().any(|s| {
+        matches!(
+            s.as_str(),
+            "input"
+                | "speaks-to-teammates"
+                | "writes-files"
+                | "exec"
+                | "admin"
+                | "modifies-settings"
+                | "computer"
+        )
+    });
+    if !blocked_name && !blocked_side_effect && effect == Effect::Read {
+        return Ok(());
+    }
+    Err(format!(
+        "当前处于开黑频道共享「仅对话查询（安全档）」，不允许执行 {tool_name}（仅允许只读查询与口头回复）"
+    ))
 }
 
 impl DesktopBuiltins {
@@ -286,7 +351,7 @@ impl BuiltinHost for DesktopBuiltins {
             .as_ref()
             .is_some_and(|line| line.lock().unwrap().on_moved())
         {
-            say_handoff(&self.app);
+            say_handoff_mirrored(&self.app, self.mirror_device.clone());
         }
         Ok(name)
     }
@@ -298,6 +363,18 @@ impl BuiltinHost for DesktopBuiltins {
         outcome: ToolOutcome,
     ) {
         finish_moved(&self.app, &self.conversation_id(), name, moved, outcome);
+    }
+
+    fn allow_tool(
+        &self,
+        entry: &kotone_agent::catalog::ToolEntry,
+        _arguments: &Value,
+    ) -> Result<(), String> {
+        if let Some(mode) = self.channel_share_mode {
+            let effect = kotone_core::catalog::capability::effect_of(&entry.side_effects);
+            return channel_share_tool_allowed(mode, &entry.name, effect, &entry.side_effects);
+        }
+        Ok(())
     }
 
     async fn ask(&self, question: String, wait_seconds: u64) -> Result<Value, String> {
@@ -325,7 +402,15 @@ impl BuiltinHost for DesktopBuiltins {
             return voice_reply::spoken_result(&reply.finish(&text).await);
         }
         // 整段念（流式语音用不了，或别的服务商不流式给参数）。
-        match deliver_voice_reply(&self.app, text, Some(owner), "say").await {
+        match deliver_voice_reply_mirrored(
+            &self.app,
+            text,
+            Some(owner),
+            "say",
+            self.mirror_device.clone(),
+        )
+        .await
+        {
             Ok(_) => voice_reply::spoken_result(&voice_reply::Spoken::Done),
             Err(e) if e.contains("打断") => {
                 voice_reply::spoken_result(&voice_reply::Spoken::Interrupted(String::new()))
@@ -550,6 +635,78 @@ mod tests {
             assert_eq!(marked, expect, "child = {child}");
             assert_eq!(players_turn, expect);
             marks.clear("music", "playing");
+        }
+    }
+
+    #[test]
+    fn channel_share_chat_only_restricts_mutating_tools() {
+        use kotone_core::assistant::ChannelSharePermissionMode;
+        use kotone_core::catalog::capability::Effect;
+
+        // Full mode allows everything
+        assert!(channel_share_tool_allowed(
+            ChannelSharePermissionMode::Full,
+            "computer.click",
+            Effect::Local,
+            &[],
+        )
+        .is_ok());
+
+        // ChatOnly allows safe replies and Effect::Read tools
+        for allowed in ["say", "danmaku", "card"] {
+            assert!(
+                channel_share_tool_allowed(
+                    ChannelSharePermissionMode::ChatOnly,
+                    allowed,
+                    Effect::Local,
+                    &[],
+                )
+                .is_ok(),
+                "{allowed} should be allowed"
+            );
+        }
+        assert!(channel_share_tool_allowed(
+            ChannelSharePermissionMode::ChatOnly,
+            "web.search",
+            Effect::Read,
+            &[],
+        )
+        .is_ok());
+        assert!(channel_share_tool_allowed(
+            ChannelSharePermissionMode::ChatOnly,
+            "lol.match",
+            Effect::Read,
+            &[],
+        )
+        .is_ok());
+
+        // ChatOnly blocks computer, game input, chat send, voice say, exec, settings, and mutating effects
+        for (name, effect, side_effects) in [
+            ("computer.click", Effect::Local, vec![]),
+            ("game.act", Effect::Game, vec!["input".to_string()]),
+            ("input.key", Effect::Game, vec![]),
+            ("game_chat.send", Effect::Game, vec!["input".to_string()]),
+            ("voice-input.send", Effect::External, vec!["input".to_string()]),
+            (
+                "game-voice.say",
+                Effect::External,
+                vec!["speaks-to-teammates".to_string()],
+            ),
+            ("settings.update", Effect::Local, vec![]),
+            ("exec", Effect::Local, vec![]),
+            ("saved.my_macro", Effect::Read, vec![]),
+            ("file.write", Effect::Local, vec!["writes-files".to_string()]),
+        ] {
+            assert!(
+                channel_share_tool_allowed(
+                    ChannelSharePermissionMode::ChatOnly,
+                    name,
+                    effect,
+                    &side_effects,
+                )
+                .is_err(),
+                "{name} should be blocked in ChatOnly"
+            );
         }
     }
 }

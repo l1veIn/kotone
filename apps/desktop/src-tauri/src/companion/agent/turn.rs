@@ -16,12 +16,26 @@ pub struct Outgoing {
 
 /// 发一条消息：没有在跑就开始一轮；正在跑就作为插话。返回 `{status, conversationId}`。
 pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
-    let text = outgoing.text.trim().to_string();
-    if text.is_empty() {
+    send_with_channel_share(app, outgoing, None)
+}
+
+pub(crate) fn send_with_channel_share(
+    app: &AppHandle,
+    outgoing: Outgoing,
+    channel_share: Option<ChannelShareTurn>,
+) -> Result<Value, String> {
+    let trimmed = outgoing.text.trim().to_string();
+    if trimmed.is_empty() {
         return Err("消息为空".into());
     }
-    // 游戏里用嘴说的（呼叫键、唤醒、接着听）；聊天页语音按钮的话另算（它进聊天窗口入口）。
-    let voice = matches!(outgoing.source.as_str(), "wake-voice" | "voice");
+    let text = if channel_share.is_some() {
+        format!("[开黑频道队友语音] {trimmed}")
+    } else {
+        trimmed
+    };
+    // 游戏里用嘴说的（呼叫键、唤醒、接着听）；来自频道共享唤醒的队友语音不走玩家本地麦克风打断/退出/确认快捷判断。
+    let voice =
+        channel_share.is_none() && matches!(outgoing.source.as_str(), "wake-voice" | "voice");
     let spoken = is_spoken_source(&outgoing.source);
     if spoken {
         crate::foundation::voice_timing::recognized();
@@ -114,6 +128,15 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
         return Ok(json!({"status": "dismissed"}));
     }
     let at_ms = now_ms();
+    if let Some(cs) = channel_share {
+        if let Ok(rt) = runtime(app) {
+            let mut inner = rt.inner.lock().unwrap();
+            if inner.channel_shares.len() >= 32 {
+                inner.channel_shares.clear();
+            }
+            inner.channel_shares.insert(at_ms, cs);
+        }
+    }
     let result = send_message(
         app,
         Message::User {
@@ -124,6 +147,11 @@ pub fn send(app: &AppHandle, outgoing: Outgoing) -> Result<Value, String> {
             context: String::new(),
         },
     );
+    if result.is_err() {
+        if let Ok(rt) = runtime(app) {
+            rt.inner.lock().unwrap().channel_shares.remove(&at_ms);
+        }
+    }
     if spoken {
         // 这句话的语音识别费用记到它进的那一轮（插话也是聊天里单独的一轮）。
         let owner = result.as_ref().ok().and_then(|v| {
@@ -406,26 +434,36 @@ async fn drive(
             let start = conversation.messages.len();
             inbox.take_delivered();
             let owner = turn_owner(&conversation.id, &user);
+            let channel_share = peek_channel_share(&app, &user);
+            let mirror_device = channel_share.as_ref().and_then(|c| c.mirror_device.clone());
             let voice_turn = follows_up(&user);
             // 游戏内入口：回答边生成边念（ADR 029 §六）；用不了时为 None，答完整段念。
             let voice = if entry == Entry::Call {
-                crate::companion::voice_reply::VoiceTurn::new(&app, &conversation.id, owner.clone())
+                crate::companion::voice_reply::VoiceTurn::new_mirrored(
+                    &app,
+                    &conversation.id,
+                    owner.clone(),
+                    mirror_device.clone(),
+                )
             } else {
                 None
             };
             // 后台的结果交回时不接“我看看”（玩家没在等）；自动化交给她的也不接（她可以不说，ADR 050）。
-            let filler = wants_filler(entry, &user).then(|| progress_filler(&app, &cancel, owner));
-            let stop = turn(
+            let filler = wants_filler(entry, &user)
+                .then(|| progress_filler_mirrored(&app, &cancel, owner, mirror_device.clone()));
+            let stop = turn_with_channel_share(
                 &app,
                 &mut conversation,
-                user,
+                user.clone(),
                 entry,
                 &cancel,
                 &inbox,
                 None,
                 voice.as_ref(),
+                channel_share.as_ref(),
             )
             .await;
+            clear_channel_share(&app, &user);
             if let Some(filler) = filler {
                 filler.cancel();
             }
@@ -435,15 +473,20 @@ async fn drive(
             // 聊天窗口发起的一轮里，玩家在游戏里插了话（热键、唤醒）：回答也要播出来，
             // 否则人在游戏里听不到。
             let delivered = inbox.take_delivered();
+            for m in &delivered {
+                clear_channel_share(&app, m);
+            }
             let game_steered = delivered.iter().any(|m| entry_of(m) == Entry::Call);
             if entry == Entry::Call || game_steered {
-                let follow = (voice_turn || delivered.iter().any(follows_up))
+                let follow = channel_share.is_none()
+                    && (voice_turn || delivered.iter().any(follows_up))
                     && stop == StopReason::Completed;
-                finish_voice_turn(
+                finish_voice_turn_mirrored(
                     &app,
                     &conversation.messages[start.min(conversation.messages.len())..],
                     &stop,
                     follow,
+                    mirror_device,
                 );
             }
             if stop == StopReason::Cancelled || cancel.is_cancelled() {
@@ -545,6 +588,22 @@ pub(super) async fn turn(
     child: Option<&ChildSpec>,
     voice: Option<&Arc<crate::companion::voice_reply::VoiceTurn>>,
 ) -> StopReason {
+    turn_with_channel_share(app, conversation, user, entry, cancel, inbox, child, voice, None)
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn turn_with_channel_share(
+    app: &AppHandle,
+    conversation: &mut Conversation,
+    user: Message,
+    entry: Entry,
+    cancel: &CancellationToken,
+    inbox: &Arc<Inbox>,
+    child: Option<&ChildSpec>,
+    voice: Option<&Arc<crate::companion::voice_reply::VoiceTurn>>,
+    channel_share: Option<&ChannelShareTurn>,
+) -> StopReason {
     let Ok(store) = store(app) else {
         return StopReason::Failed {
             message: "对话存储不可用".into(),
@@ -635,6 +694,8 @@ pub(super) async fn turn(
             child: child.is_some(),
             turn_taint: turn_taint.clone(),
             handoff: voice_main.then(|| handoff.clone()),
+            channel_share_mode: channel_share.map(|c| c.permission_mode),
+            mirror_device: channel_share.and_then(|c| c.mirror_device.clone()),
         },
         DesktopAsker {
             app: app.clone(),
@@ -714,6 +775,24 @@ pub(super) async fn turn(
                     &profile.id,
                 ),
             };
+        }
+        if let Some(cs) = channel_share {
+            let procs = if cs.processes.is_empty() {
+                "开黑语音软件".to_string()
+            } else {
+                cs.processes.join("、")
+            };
+            let mode_note = match cs.permission_mode {
+                kotone_core::assistant::ChannelSharePermissionMode::Full => {
+                    "权限档位：全权模式（与玩家正常对话权限一致）。"
+                }
+                kotone_core::assistant::ChannelSharePermissionMode::ChatOnly => {
+                    "权限档位：仅对话查询（安全档）——只允许只读信息查询与口头回复，禁止操作电脑、模拟游戏按键或发送聊天、修改设置。"
+                }
+            };
+            context.push_str(&format!(
+                "\n【语音来源】这句话来自开黑频道共享唤醒（监听程序：{procs}），是语音频道里的队友在向你提问；请尽量简短、自然地口头回答。{mode_note}"
+            ));
         }
     }
     let mut model = AgentModel::for_connection(connection);
@@ -805,13 +884,14 @@ pub(super) async fn turn(
         }
         // 语音入口交给后台、这一步没说话：Kotone 替她说“交给我，好了告诉你”（不等模型）。慢的工具
         // 3 秒后转到后台时也看这一步（DesktopBuiltins::move_to_background）。
+        let handoff_mirror = channel_share.and_then(|c| c.mirror_device.clone());
         if voice_main {
             if let AgentEvent::Appended {
                 message: Message::Assistant { tool_calls, .. },
             } = &event
             {
                 if handoff.lock().unwrap().on_step(tool_calls) {
-                    say_handoff(app);
+                    say_handoff_mirrored(app, handoff_mirror.clone());
                 }
             }
         }
@@ -1022,6 +1102,51 @@ pub fn submit_from_assistant(
         Some("answered") => "已回答".into(),
         _ => "已交给她".into(),
     })
+}
+
+/// 频道共享唤醒收到的队友语音交给她（按 `ChannelShareTurn` 记下权限档位与镜像设备）。
+pub(crate) fn submit_channel_share_from_assistant(
+    app: &AppHandle,
+    text: String,
+    processes: Vec<String>,
+    permission_mode: kotone_core::assistant::ChannelSharePermissionMode,
+    mirror_device: Option<String>,
+) -> Result<String, String> {
+    let result = send_with_channel_share(
+        app,
+        Outgoing {
+            text,
+            source: "wake-voice".to_string(),
+            attachments: Vec::new(),
+        },
+        Some(ChannelShareTurn {
+            processes,
+            permission_mode,
+            mirror_device,
+        }),
+    )?;
+    Ok(match result["status"].as_str() {
+        Some("steered") => "正在处理，已把频道队友这句话交给她".into(),
+        _ => "已交给她".into(),
+    })
+}
+
+fn peek_channel_share(app: &AppHandle, user: &Message) -> Option<ChannelShareTurn> {
+    let Message::User { at_ms, .. } = user else {
+        return None;
+    };
+    runtime(app)
+        .ok()
+        .and_then(|rt| rt.inner.lock().unwrap().channel_shares.get(at_ms).cloned())
+}
+
+fn clear_channel_share(app: &AppHandle, user: &Message) {
+    let Message::User { at_ms, .. } = user else {
+        return;
+    };
+    if let Ok(rt) = runtime(app) {
+        rt.inner.lock().unwrap().channel_shares.remove(at_ms);
+    }
 }
 
 /// 玩家亲口说的一句不进对话（回答她的提问、语音确认、“停下”）：识别费用照旧记到正在跑的那一轮（那段对话、那一轮），但算

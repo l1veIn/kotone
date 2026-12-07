@@ -230,91 +230,109 @@ pub trait AudioDevice: Send + Sync {
 /// 系统默认输出设备（cpal），与整段播放（`player.rs`）选同一个设备、同样的格式。
 pub struct DefaultOutputDevice;
 
+/// 按名称打开输出设备（用于同步镜像到虚拟声卡，如 `CABLE Input`）。
+pub struct NamedOutputDevice {
+    pub name: String,
+}
+
 impl AudioDevice for DefaultOutputDevice {
     fn play(&self, queue: &Arc<PcmQueue>) -> Result<PlayEnd, String> {
-        let rate = queue.rate();
-        if rate == 0 {
-            return Ok(if queue.is_stopped() {
-                PlayEnd::Stopped
-            } else {
-                PlayEnd::Finished
-            });
-        }
         let host = cpal::default_host();
         let device = host
             .default_output_device()
             .ok_or("未找到系统默认音频输出设备")?;
-        let supported = device
-            .default_output_config()
-            .map_err(|error| error.to_string())?;
-        let config: cpal::StreamConfig = supported.clone().into();
-        kotone_core::log::log(&format!(
-            "speech stream: opening \"{}\" at {} Hz for {rate} Hz audio",
-            device.name().unwrap_or_default(),
-            config.sample_rate.0
-        ));
-        let complete = Arc::new(AtomicBool::new(false));
-        let error = Arc::new(Mutex::new(None::<String>));
-        let resampler = Resampler::new(rate, config.sample_rate.0);
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => build::<f32>(
-                &device,
-                &config,
-                queue.clone(),
-                resampler,
-                complete.clone(),
-                error.clone(),
-            ),
-            cpal::SampleFormat::I16 => build::<i16>(
-                &device,
-                &config,
-                queue.clone(),
-                resampler,
-                complete.clone(),
-                error.clone(),
-            ),
-            cpal::SampleFormat::U16 => build::<u16>(
-                &device,
-                &config,
-                queue.clone(),
-                resampler,
-                complete.clone(),
-                error.clone(),
-            ),
-            format => return Err(format!("暂不支持音频输出格式：{format}")),
-        }
-        .map_err(|error| format!("无法打开语音输出设备：{error}"))?;
-        stream
-            .play()
-            .map_err(|error| format!("无法播放语音：{error}"))?;
-        let mut last_consumed = queue.consumed();
-        let mut last_progress = Instant::now();
-        let mut finished_at = None;
-        loop {
-            if queue.is_stopped() {
-                return Ok(PlayEnd::Stopped);
-            }
-            if let Some(error) = error.lock().unwrap().take() {
-                return Err(error);
-            }
-            if complete.load(Ordering::SeqCst)
-                && finished_at.get_or_insert_with(Instant::now).elapsed() >= DRAIN
-            {
-                return Ok(PlayEnd::Finished);
-            }
-            let consumed = queue.consumed();
-            if consumed != last_consumed {
-                last_consumed = consumed;
-                last_progress = Instant::now();
-            } else if last_progress.elapsed() >= IDLE_CLOSE + DRAIN && !queue.ready() {
-                return Ok(PlayEnd::Idle);
-            }
-            queue.wait(Duration::from_millis(10));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        // `stream` drops on every return path, closing the device before the caller
-        // marks playback released.
+        play_on_cpal_device(device, queue)
     }
+}
+
+impl AudioDevice for NamedOutputDevice {
+    fn play(&self, queue: &Arc<PcmQueue>) -> Result<PlayEnd, String> {
+        let host = cpal::default_host();
+        let device = crate::player::find_output_device(&host, &self.name)
+            .ok_or_else(|| format!("未找到音频输出设备：{}", self.name))?;
+        play_on_cpal_device(device, queue)
+    }
+}
+
+fn play_on_cpal_device(device: cpal::Device, queue: &Arc<PcmQueue>) -> Result<PlayEnd, String> {
+    let rate = queue.rate();
+    if rate == 0 {
+        return Ok(if queue.is_stopped() {
+            PlayEnd::Stopped
+        } else {
+            PlayEnd::Finished
+        });
+    }
+    let supported = device
+        .default_output_config()
+        .map_err(|error| error.to_string())?;
+    let config: cpal::StreamConfig = supported.clone().into();
+    kotone_core::log::log(&format!(
+        "speech stream: opening \"{}\" at {} Hz for {rate} Hz audio",
+        device.name().unwrap_or_default(),
+        config.sample_rate.0
+    ));
+    let complete = Arc::new(AtomicBool::new(false));
+    let error = Arc::new(Mutex::new(None::<String>));
+    let resampler = Resampler::new(rate, config.sample_rate.0);
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(
+            &device,
+            &config,
+            queue.clone(),
+            resampler,
+            complete.clone(),
+            error.clone(),
+        ),
+        cpal::SampleFormat::I16 => build::<i16>(
+            &device,
+            &config,
+            queue.clone(),
+            resampler,
+            complete.clone(),
+            error.clone(),
+        ),
+        cpal::SampleFormat::U16 => build::<u16>(
+            &device,
+            &config,
+            queue.clone(),
+            resampler,
+            complete.clone(),
+            error.clone(),
+        ),
+        format => return Err(format!("暂不支持音频输出格式：{format}")),
+    }
+    .map_err(|error| format!("无法打开语音输出设备：{error}"))?;
+    stream
+        .play()
+        .map_err(|error| format!("无法播放语音：{error}"))?;
+    let mut last_consumed = queue.consumed();
+    let mut last_progress = Instant::now();
+    let mut finished_at = None;
+    loop {
+        if queue.is_stopped() {
+            return Ok(PlayEnd::Stopped);
+        }
+        if let Some(error) = error.lock().unwrap().take() {
+            return Err(error);
+        }
+        if complete.load(Ordering::SeqCst)
+            && finished_at.get_or_insert_with(Instant::now).elapsed() >= DRAIN
+        {
+            return Ok(PlayEnd::Finished);
+        }
+        let consumed = queue.consumed();
+        if consumed != last_consumed {
+            last_consumed = consumed;
+            last_progress = Instant::now();
+        } else if last_progress.elapsed() >= IDLE_CLOSE + DRAIN && !queue.ready() {
+            return Ok(PlayEnd::Idle);
+        }
+        queue.wait(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // `stream` drops on every return path, closing the device before the caller
+    // marks playback released.
 }
 
 /// 回调里的线性插值重采样：队列采样率 → 设备采样率，跨回调保留插值位置。

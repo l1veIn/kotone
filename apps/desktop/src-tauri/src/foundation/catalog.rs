@@ -88,12 +88,16 @@ pub(crate) fn start() {
 
 /// “听”现在的样子：就绪没有、谁在听（唤醒词在听、哪段对话在听哪个程序、哪条自动化在“听一句”）。
 fn hearing_now(app: &AppHandle) -> Value {
+    let wake = super::hearing::wake::status(app);
     let mut listening: Vec<Value> = Vec::new();
-    if matches!(
-        super::hearing::wake::status(app).state,
-        super::hearing::wake::WakeState::Listening
-    ) {
+    if matches!(wake.state, super::hearing::wake::WakeState::Listening) {
         listening.push(json!({"by": "wake"}));
+    }
+    if wake.channel_share.active {
+        listening.push(json!({
+            "by": "channel-share-wake",
+            "processes": wake.channel_share.listening_processes,
+        }));
     }
     for (session, program) in super::hearing::app_audio::active(app) {
         listening.push(json!({"by": "companion", "session": session, "app": program}));
@@ -117,7 +121,9 @@ fn hearing_now(app: &AppHandle) -> Value {
     }
     json!({
         "ready": super::hearing::ready(app),
+        "wakeModelReady": wake.model_ready,
         "listening": listening,
+        "channelShare": wake.channel_share,
     })
 }
 

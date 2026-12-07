@@ -209,7 +209,7 @@ pub async fn deliver_with(
         _ = cancel.cancelled() => return Err("提醒已取消".into()),
         granted = runtime.take_turn(offer) => granted,
     };
-    speak_and_show(app, granted, &text, slot, fallback, &cancel).await?;
+    speak_and_show(app, granted, &text, slot, fallback, &cancel, None).await?;
     Ok(delivery)
 }
 
@@ -233,6 +233,16 @@ pub async fn deliver_in_turn(
     slot: Option<SlotGuard>,
     kinds: Vec<DeliveryKind>,
 ) -> Result<Vec<DeliveryKind>, String> {
+    deliver_in_turn_mirrored(app, turn, slot, kinds, None).await
+}
+
+pub async fn deliver_in_turn_mirrored(
+    app: &AppHandle,
+    turn: Turn,
+    slot: Option<SlotGuard>,
+    kinds: Vec<DeliveryKind>,
+    mirror_device: Option<String>,
+) -> Result<Vec<DeliveryKind>, String> {
     let text = turn.text().to_string();
     speak_and_show(
         app,
@@ -241,6 +251,7 @@ pub async fn deliver_in_turn(
         slot,
         true,
         &CancellationToken::default(),
+        mirror_device,
     )
     .await?;
     Ok(kinds)
@@ -269,6 +280,7 @@ async fn speak_and_show(
     slot: Option<SlotGuard>,
     fallback_to_danmaku: bool,
     cancel: &CancellationToken,
+    mirror_device: Option<String>,
 ) -> Result<(), String> {
     let style = current_style(app);
     let mut errors = Vec::new();
@@ -325,7 +337,7 @@ async fn speak_and_show(
                     tokio::select! {
                         biased;
                         _ = cancel.cancelled() => return Err("提醒已取消".into()),
-                        result = turn.speak(speaker, request) => result,
+                        result = turn.speak_mirrored(speaker, request, mirror_device) => result,
                     }
                 }
                 Err(error) => Err(Unspoken::Failed(error)),
@@ -387,6 +399,15 @@ pub fn cut_in(
     text: &str,
     before: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    cut_in_mirrored(app, text, None, before)
+}
+
+pub fn cut_in_mirrored(
+    app: &AppHandle,
+    text: &str,
+    mirror_device: Option<String>,
+    before: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let runtime = runtime(app)?;
     let spoken = super::spoken(app);
     let turn = runtime
@@ -394,7 +415,7 @@ pub fn cut_in(
         .map_err(|unspoken| cut_in_error(&unspoken))?;
     let (speaker, request) = voice::speaker_and_request(app, text)?;
     spoken(text);
-    let result = tauri::async_runtime::block_on(turn.speak(speaker, request));
+    let result = tauri::async_runtime::block_on(turn.speak_mirrored(speaker, request, mirror_device));
     turn.finish(&result);
     if result.is_ok() {
         spoken(text);

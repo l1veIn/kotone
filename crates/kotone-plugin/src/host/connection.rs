@@ -37,7 +37,7 @@ use crate::bridge::{
     MicrophoneState, ModelChatParams, ModelReply, ModelStatus, PlayerStartedClearParams,
     ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue, SendChatSequenceParams,
     SetHotwordsParams, SettingsInvalidParams, SettingsUpdateParams, SourceStatusParams,
-    StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
+    StateGetParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
     WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
@@ -1356,6 +1356,25 @@ impl BridgeHandler {
             method::STATE_PATCH => {
                 let p: StatePatchParams = params(&request)?;
                 self.write_state(p.namespace.as_deref(), Write::Patch(p.patch))
+            }
+            method::STATE_GET => {
+                let p: StateGetParams = params(&request)?;
+                if p.namespace != self.id() && p.namespace != "kotone" {
+                    return Err(self.not_yours("状态的命名空间"));
+                }
+                if p.namespace == "kotone" && !self.managed.launch.builtin() {
+                    return Err(bridge_error(
+                        ErrorKind::Denied,
+                        "读取 kotone 共享状态这一版只给 Kotone 自己带的插件",
+                    ));
+                }
+                let value = self
+                    .shared
+                    .state
+                    .get(&p.namespace, None)
+                    .map_err(|why| bridge_error(ErrorKind::Unavailable, why.to_string()))?
+                    .unwrap_or(Value::Null);
+                reply(value)
             }
             method::SOURCE_STATUS => self.source_status(&request),
             method::SETTINGS_GET => match self.shared.settings_values(&self.managed) {
