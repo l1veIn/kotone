@@ -327,6 +327,7 @@ pub const BUILTINS: &[Builtin] = &[
             ("game-voice.default_mic", &["writes-system-audio"]),
             ("game-voice.test", &["speaks-to-teammates"]),
             ("game-voice.say", &["speaks-to-teammates"]),
+            ("game-voice.changer_set", &["writes-settings"]),
             ("game-voice.cleanup", &["writes-system-audio"]),
         ],
         data_egress: &[],

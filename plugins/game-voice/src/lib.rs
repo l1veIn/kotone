@@ -22,6 +22,7 @@ use kotone_plugin::sdk::{Context, PluginServer, ToolError, ToolOutput};
 use serde_json::Value;
 
 pub mod cable;
+pub mod changer;
 pub mod config;
 pub mod devices;
 pub mod remembered;
@@ -73,6 +74,9 @@ pub const TOOL_TEST: &str = "game-voice.test";
 pub const TOOL_MICS: &str = "game-voice.mics";
 /// 对队友说话的工具。
 pub const TOOL_SAY: &str = "game-voice.say";
+/// 实时变声器设置与状态工具。
+pub const TOOL_CHANGER_SET: &str = "game-voice.changer_set";
+pub const TOOL_CHANGER_STATUS: &str = "game-voice.changer_status";
 /// 卸载时调（清单 `[declares] cleanup`）。
 pub const TOOL_CLEANUP: &str = "game-voice.cleanup";
 /// 0.2 以前的工具名（`voice_chat.*`，老插件表的 `tool_prefix`）和现在的名字：参数前后一样，是改名（`kotone_core::upgrade::RENAMED_TOOLS`
@@ -109,7 +113,9 @@ pub fn server_with_install_wait(
 
 fn server_of(gv: Arc<GameVoice>) -> PluginServer {
     let with = |gv: &Arc<GameVoice>| gv.clone();
-    let (status, install, default_mic, test, say, cleanup, mics) = (
+    let (status, install, default_mic, test, say, cleanup, mics, changer_set, changer_status) = (
+        with(&gv),
+        with(&gv),
         with(&gv),
         with(&gv),
         with(&gv),
@@ -152,6 +158,14 @@ fn server_of(gv: Arc<GameVoice>) -> PluginServer {
             let gv = say.clone();
             async move { done(voice_chat::say(&gv, &ctx, &args).await) }
         })
+        .tool(TOOL_CHANGER_SET, move |ctx: Context, args: Value| {
+            let gv = changer_set.clone();
+            async move { done(voice_chat::changer_set(&gv, ctx.bridge(), &args).await) }
+        })
+        .tool(TOOL_CHANGER_STATUS, move |_ctx: Context, _args: Value| {
+            let gv = changer_status.clone();
+            async move { done(voice_chat::changer_status(&gv).await) }
+        })
         .tool(TOOL_CLEANUP, move |ctx: Context, _args: Value| {
             let gv = cleanup.clone();
             async move { done(voice_chat::cleanup(&gv, ctx.bridge()).await) }
@@ -160,10 +174,10 @@ fn server_of(gv: Arc<GameVoice>) -> PluginServer {
         .app(SAID_CARD, app_html(SAID_APP))
         // 插件开着就一直跑：开转发、每隔一会儿看一眼、插件关了关掉转发
         .on_start(move |bridge| start.clone().run(bridge))
-        // 改了设置（开关、麦克风、音量）：重开转发
-        .on_settings_changed(move |bridge, _changed| {
+        // 改了设置（开关、麦克风、音量、变声器）：热更新或重开转发
+        .on_settings_changed(move |bridge, fields| {
             let gv = changed.clone();
-            async move { gv.sync(&bridge).await }
+            async move { gv.settings_changed(&bridge, &fields).await }
         })
         // 玩家让她停下：还没对队友说完的话也停掉
         .on_stop(move |_bridge, _reason| {

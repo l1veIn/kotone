@@ -82,7 +82,7 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await card.getByTestId("plugins-card-game-voice-open").click();
   await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", HOME);
   const app = await appFrame(page, "home");
-  await expect(app.getByRole("heading", { name: "开麦试音", exact: true })).toBeVisible();
+  await expect(app.getByRole("heading", { name: "开黑语音", exact: true })).toBeVisible();
   await expect(app.getByTestId("voice-chat-state")).toContainText("还没有安装");
   await expect(app.getByTestId("game-voice-home")).toContainText("VB-Audio 的捐赠软件");
   await expect(app.getByTestId("voice-chat-test-result")).toHaveText("等待读数");
@@ -102,6 +102,13 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await app.getByTestId("voice-chat-test").click();
   await expect(app.getByTestId("voice-chat-test-result")).toContainText("已录到测试音");
   await expect(app.getByTestId("voice-chat-meter")).toContainText("-10.5");
+
+  // 实时变声器：切预设、微调、一键关闭、频道共享唤醒卡片
+  await app.getByTestId("voice-changer-preset-loli").click();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("萝莉（升调）");
+  await app.getByTestId("voice-changer-toggle").click();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("原声（关闭）");
+  await expect(app.getByTestId("channel-share-wake-card")).toContainText("频道共享唤醒");
   await screenshot(page, { path: shot(testInfo, "game-voice-page") });
 
   // 说一句：跑插件带的自动化“试说一句”（kotone.automation.run，记为玩家），它经地基的入口 game_voice.say 说了默认那句；页面不直接调
@@ -151,11 +158,13 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   });
   expect((await settings(page)).voiceChat).toBeUndefined();
 
-  // 返回主页后会报告实际的混音状态（能填的麦克风也不列了）。关掉插件：不再放页面
+  // 返回主页后会报告实际的混音状态（能填的麦克风也不列了）。点「打开唤醒设置」跳到角色页唤醒设置。关掉插件：不再放页面
   await page.getByTestId("plugin-app-name").click();
   await expect(app.getByTestId("voice-chat-active-mic")).toHaveText("未混入");
   await expect(app.getByTestId("voice-chat-mics")).toHaveCount(0);
-  await page.getByTestId("plugin-page-back").click();
+  await app.getByTestId("voice-chat-open-wake-settings").click();
+  await expect(page.getByTestId("settings-call")).toBeVisible();
+  await page.getByTestId("settings-nav-plugins").click();
   await card.getByTestId("plugins-card-game-voice-enabled").click();
   await expect(card.getByTestId("plugins-card-game-voice-off")).toBeVisible();
   await card.getByTestId("plugins-card-game-voice-open").click();
@@ -231,7 +240,7 @@ test("old 游戏语音 locations and her ui.open (old address too) land on the g
   await expect(sidebar).toHaveAttribute("data-uri", HOME);
   await expect(sidebar.getByTestId("mcp-app-frame")).toHaveAttribute("data-plugin", "game-voice");
   const app = await appFrame(page, "home");
-  await expect(app.getByRole("heading", { name: "开麦试音", exact: true })).toBeVisible();
+  await expect(app.getByRole("heading", { name: "开黑语音", exact: true })).toBeVisible();
 });
 
 // ---------------------------------------------------------------- “她对队友说了”的卡片

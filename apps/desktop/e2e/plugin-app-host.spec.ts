@@ -307,7 +307,7 @@ test("a third-party App can open 设置 → 权限 but not 设置 → API 连接
   await card.scrollIntoViewIfNeeded();
   await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
   const app = await helloApp(page, "inline");
-  for (const [id, url] of [[9501, "ui://kotone/settings/connections"], [9502, "ui://kotone/settings/models"]] as const) {
+  for (const [id, url] of [[9501, "ui://kotone/settings/connections"], [9502, "ui://kotone/settings/models"], [9504, "ui://kotone/settings/call"]] as const) {
     const answer = await rpc(app, id, "ui/open-link", { url });
     expect(answer.error === undefined && answer.result?.isError === true, url).toBe(true);
   }

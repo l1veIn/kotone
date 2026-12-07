@@ -19,7 +19,7 @@ activation = "always"
 [[tools]]
 name = "game-voice.status"
 title = "开黑语音的状态"
-description = "Squad voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the squad voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game) and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game-voice.say."
+description = "Squad voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the squad voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game), micLevel (0-1 live input level), companionDucking, changer {enabled, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel, companionDucking, presets}, and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game-voice.say."
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -66,6 +66,22 @@ effect = "external"
 visible_to = ["companion", "automation", "external"]
 input_schema = { type = "object", additionalProperties = false, required = ["text"], properties = { text = { type = "string", minLength = 1, maxLength = 200, description = "要让队友听到的一句话" } } }
 
+[[tools]]
+name = "game-voice.changer_set"
+title = "设置变声器"
+description = "Switch or configure the real-time voice changer (pure-Rust DSP). Optional fields: preset (off | loli | uncle | robot | radio | ethereal), pitchSemitones (-12..12 fine-tuning added to preset base pitch), monitor (local headphone sidetone). Takes effect immediately without restarting the audio router and persists across restarts. Returns the updated changer status."
+effect = "local"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { preset = { type = "string", enum = ["off", "loli", "uncle", "robot", "radio", "ethereal"], description = "变声预设：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响" }, pitchSemitones = { type = "number", minimum = -12, maximum = 12, description = "音高微调（半音，-12 到 +12，叠加在预设基础音高上）" }, monitor = { type = "boolean", description = "是否开启本地耳返试听" } } }
+
+[[tools]]
+name = "game-voice.changer_status"
+title = "变声器状态"
+description = "Return the real-time voice changer status: enabled, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel (0-1), companionDucking, and presets."
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = {} }
+
 # 卸载时（[declares] cleanup）：Windows 默认麦克风是插件改的就改回去。VB-CABLE 不卸（别的软件可能也在用它，卸载要管理员权限、
 # 可能要重启；玩家要卸在 Windows 的“应用”里卸）。
 [[tools]]
@@ -100,6 +116,12 @@ title = "开黑语音"
 uri = "ui://game-voice/cards/said"
 title = "她对队友说了"
 description = "她替你对队友说的话，上一句说完 2 分钟内的并在一张里，一句一行"
+
+# 她说话时自动闪避玩家麦克风音量（读“伙伴在不在出声”）
+[[resources]]
+kind = "speaker"
+id = "companion_ducking"
+description = "她说话时轻轻压低转发进虚拟麦克风的音量（闪避），说完恢复"
 
 # 往 Kotone 以外写的东西（ADR 068）：卸载时调 cleanup
 [declares]
@@ -138,6 +160,33 @@ min = 0
 max = 400
 show_if = { field = "include_mic", equals = true }
 tags = ["音量", "麦克风"]
+
+[[settings.fields]]
+id = "changer_preset"
+type = "enum"
+label = "变声预设"
+description = "实时变声效果：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响"
+default = "off"
+options = ["off", "loli", "uncle", "robot", "radio", "ethereal"]
+tags = ["变声", "音效"]
+
+[[settings.fields]]
+id = "changer_pitch"
+type = "number"
+label = "音高微调（半音）"
+description = "在预设基础上额外微调音高，范围 -12 到 +12 半音（0 = 不微调）"
+default = 0
+min = -12
+max = 12
+tags = ["变声", "音高"]
+
+[[settings.fields]]
+id = "changer_monitor"
+type = "boolean"
+label = "本地耳返试听"
+description = "把变声后的麦克风声音同时送到默认播放设备试听（建议佩戴耳机，以免公放形成回环啸叫）"
+default = false
+tags = ["变声", "耳返"]
 
 # 许可和出处：照着写的开源项目（许可和改写了哪些在仓库的 THIRD_PARTY_NOTICES.md），装的虚拟声卡是 VB-Audio 的捐赠软件
 [[notices]]

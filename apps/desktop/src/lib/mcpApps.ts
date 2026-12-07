@@ -128,7 +128,7 @@ async function withMessage<T>(call: Promise<T>): Promise<T> {
  * 别的 Kotone 页面不让 App 打开。
  */
 export const APP_SETTINGS_LINKS = ["permissions"] as const;
-export const OWN_APP_SETTINGS_LINKS = ["connections", "models"] as const;
+export const OWN_APP_SETTINGS_LINKS = ["connections", "models", "call"] as const;
 export type AppSettingsLink = (typeof APP_SETTINGS_LINKS)[number] | (typeof OWN_APP_SETTINGS_LINKS)[number];
 
 /** 是不是 Kotone 自己带的插件（编进 Kotone 的内置插件：`plugins_list` 里没有 `remote`，后端 `plugins::list` 给内置插件写 `about`、

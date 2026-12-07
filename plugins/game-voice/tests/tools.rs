@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,12 +27,16 @@ fn endpoint(id: &str, name: &str) -> CaptureEndpoint {
     }
 }
 
-/// 假的虚拟麦克风：记下送进来的话、停下了几次。
+/// 假的虚拟麦克风：记下送进来的话、停下了几次、变声器配置与闪避状态。
 #[derive(Default)]
 struct FakeRoute {
     said: Mutex<Vec<(usize, u32)>>,
     hushed: AtomicUsize,
     mic: Option<String>,
+    changers: Mutex<Vec<gv::changer::ChangerConfig>>,
+    resets: AtomicUsize,
+    companion_speaking: AtomicBool,
+    level_bits: std::sync::atomic::AtomicU32,
 }
 
 impl gv::Route for FakeRoute {
@@ -51,6 +55,21 @@ impl gv::Route for FakeRoute {
     }
     fn sample_rate(&self) -> u32 {
         48_000
+    }
+    fn set_changer(&self, config: gv::changer::ChangerConfig) {
+        self.changers.lock().unwrap().push(config);
+    }
+    fn reset_changer(&self) {
+        self.resets.fetch_add(1, Ordering::SeqCst);
+    }
+    fn mic_level(&self) -> f32 {
+        f32::from_bits(self.level_bits.load(Ordering::Relaxed))
+    }
+    fn set_companion_speaking(&self, speaking: bool) {
+        self.companion_speaking.store(speaking, Ordering::Relaxed);
+    }
+    fn companion_speaking(&self) -> bool {
+        self.companion_speaking.load(Ordering::Relaxed)
     }
 }
 
@@ -708,6 +727,8 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         gv::TOOL_INSTALL,
         gv::TOOL_DEFAULT_MIC,
         gv::TOOL_TEST,
+        gv::TOOL_CHANGER_SET,
+        gv::TOOL_CHANGER_STATUS,
     ] {
         let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
         assert_eq!(
@@ -743,7 +764,17 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         .iter()
         .map(|f| f.id.as_str())
         .collect();
-    assert_eq!(fields, ["include_mic", "mic_device", "mic_gain"]);
+    assert_eq!(
+        fields,
+        [
+            "include_mic",
+            "mic_device",
+            "mic_gain",
+            "changer_preset",
+            "changer_pitch",
+            "changer_monitor"
+        ]
+    );
     // 旧名对新名：入口的方法换成入口自己的名字
     let old: Vec<&str> = gv::OLD_TOOLS.iter().map(|(o, _)| *o).collect();
     assert_eq!(
@@ -885,7 +916,7 @@ fn every_player_facing_text_has_an_english_translation() {
 fn the_card_carries_its_translations() {
     for (app, key, english) in [
         (gv::SAID_APP, "她对队友说了", "She said to teammates"),
-        (gv::HOME_APP, "开麦试音", "Mic check"),
+        (gv::HOME_APP, "实时变声器控制", "Real-Time Voice Changer Controls"),
     ] {
         let html = gv::app_html(app);
         assert_eq!(app.matches(gv::MESSAGES_SLOT).count(), 1);
@@ -920,6 +951,7 @@ fn the_card_carries_its_translations() {
         gv::TOOL_DEFAULT_MIC,
         gv::TOOL_TEST,
         gv::TOOL_MICS,
+        gv::TOOL_CHANGER_SET,
     ] {
         assert!(gv::HOME_APP.contains(&format!("call(\"{tool}\"")), "{tool}");
         let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
@@ -967,4 +999,84 @@ async fn mics_lists_real_recording_devices_without_cable_output() {
         "{mics:?}"
     );
     host.close().await;
+}
+
+/// 实时变声器工具（`game-voice.changer_set` / `game-voice.changer_status`）、`status` 字段、重启后从 `data/changer.json` 恢复、
+/// 设置页修改热更新，以及 `companion_audible` 自动闪避。
+#[tokio::test]
+async fn changer_tools_persist_live_update_and_companion_ducks() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host_with(
+        system.clone(),
+        root.path(),
+        Fake {
+            settings_version: 1,
+            ..Fake::default()
+        },
+    )
+    .await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    let route = system.route().unwrap();
+    route
+        .level_bits
+        .store(0.42_f32.to_bits(), Ordering::Relaxed);
+
+    let initial = call(&host, gv::TOOL_CHANGER_STATUS, json!({})).await;
+    assert_eq!(initial["enabled"], false);
+    assert_eq!(initial["preset"], "off");
+    assert_eq!(initial["presets"].as_array().unwrap().len(), 6);
+    assert_eq!(initial["micLevel"], 0.42);
+
+    let updated = call(
+        &host,
+        gv::TOOL_CHANGER_SET,
+        json!({"preset": "loli", "pitchSemitones": 1.5, "monitor": true}),
+    )
+    .await;
+    assert_eq!(updated["enabled"], true);
+    assert_eq!(updated["preset"], "loli");
+    assert_eq!(updated["pitchSemitones"], 1.5);
+    assert_eq!(updated["effectiveSemitones"], 6.0);
+    assert_eq!(updated["monitor"], true);
+    assert_eq!(system.started.lock().unwrap().len(), 1, "不重启音频流");
+    assert_eq!(
+        route.changers.lock().unwrap().last().unwrap().preset,
+        gv::changer::ChangerPreset::Loli
+    );
+
+    let st = call(&host, gv::TOOL_STATUS, json!({})).await;
+    assert_eq!(st["changer"]["preset"], "loli");
+    assert_eq!(st["micLevel"], 0.42);
+    assert_eq!(st["companionDucking"], false);
+
+    // 琴音本地出声时触发闪避
+    host.set_companion_audible(true);
+    eventually("开启闪避", || route.companion_speaking.load(Ordering::Relaxed)).await;
+    host.set_companion_audible(false);
+    eventually("解除闪避", || !route.companion_speaking.load(Ordering::Relaxed)).await;
+
+    // 设置页改回 radio：不重启音频流，热更新并覆盖持久化
+    let mut change = Map::new();
+    change.insert("changer_preset".into(), json!("radio"));
+    host.set_settings(change, BTreeMap::new()).await;
+    eventually("热更新为 radio", || {
+        route
+            .changers
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|c| c.preset == gv::changer::ChangerPreset::Radio)
+    })
+    .await;
+    assert_eq!(system.started.lock().unwrap().len(), 1, "仅变声设置不重启流");
+    host.close().await;
+
+    // 重启后（即使宿主设置为空），仍从 data/changer.json 恢复 radio
+    let system2 = FakeSystem::new(true);
+    let host2 = self::host(system2.clone(), root.path()).await;
+    eventually("重启后开转发", || system2.route().is_some()).await;
+    let restored = call(&host2, gv::TOOL_CHANGER_STATUS, json!({})).await;
+    assert_eq!(restored["preset"], "radio");
+    host2.close().await;
 }

@@ -50,6 +50,8 @@ export const gameVoiceBridge = {
     { name: "game-voice.test", title: "试一下虚拟麦克风" },
     { name: "game-voice.mics", title: "列出录音设备" },
     { name: "game-voice.say", title: "说给队友听" },
+    { name: "game-voice.changer_set", title: "设置变声器" },
+    { name: "game-voice.changer_status", title: "变声器状态" },
     { name: "game-voice.cleanup", title: "改回默认麦克风" },
   ],
   oldPages: { "ui://kotone/game-voice/home": HOME_PAGE, "ui://kotone/game-voice/said": SAID_CARD },
@@ -57,7 +59,7 @@ export const gameVoiceBridge = {
 
 const EVERYONE: PluginVisibility[] = ["model", "app"];
 export const gameVoiceTools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
-  ...["status", "install", "default_mic", "test"].map((n) => ({ name: `game-voice.${n}`, needs: [], visibility: EVERYONE, page: null })),
+  ...["status", "install", "default_mic", "test", "changer_set", "changer_status"].map((n) => ({ name: `game-voice.${n}`, needs: [], visibility: EVERYONE, page: null })),
   { name: "game-voice.say", needs: [], visibility: ["model"] as PluginVisibility[], page: null },
   { name: "game-voice.mics", needs: [], visibility: ["app"], page: null },
 ];
@@ -74,8 +76,11 @@ export function gameVoiceSettingsForm() {
       { key: key("include_mic"), kind: "boolean", label: "混入我的麦克风", description: "开着：你的真麦克风一起转进虚拟麦克风，游戏里只选 CABLE Output 也能正常开麦；关了：虚拟麦克风里只有她的声音", default: true, required: false, common: true, tags: ["麦克风", "转发", "混音"] },
       { key: key("mic_device"), kind: "string", label: "我的麦克风", description: "转发哪个录音设备：default = 跟随 Windows 默认（默认被改成 CABLE Output 时改用上一个默认的真麦克风），或者写设备名", default: "default", required: false, common: true, showIf: withMic, tags: ["麦克风", "设备"] },
       { key: key("mic_gain"), kind: "number", label: "我的麦克风音量", description: "转进虚拟麦克风时你自己声音的音量，百分比（100 = 原样，最大 400）", default: 100, min: 0, max: 400, required: false, common: true, showIf: withMic, tags: ["音量", "麦克风"] },
+      { key: key("changer_preset"), kind: "enum", label: "变声预设", description: "实时变声效果：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响", default: "off", options: ["off", "loli", "uncle", "robot", "radio", "ethereal"], required: false, common: true, tags: ["变声", "音效"] },
+      { key: key("changer_pitch"), kind: "number", label: "音高微调（半音）", description: "在预设基础上额外微调音高，范围 -12 到 +12 半音（0 = 不微调）", default: 0, min: -12, max: 12, required: false, common: true, tags: ["变声", "音高"] },
+      { key: key("changer_monitor"), kind: "boolean", label: "本地耳返试听", description: "把变声后的麦克风声音同时送到默认播放设备试听（建议佩戴耳机，以免公放形成回环啸叫）", default: false, required: false, common: true, tags: ["变声", "耳返"] },
     ],
-    values: { include_mic: true, mic_device: "default", mic_gain: 100 },
+    values: { include_mic: true, mic_device: "default", mic_gain: 100, changer_preset: "off", changer_pitch: 0, changer_monitor: false },
     secrets: {},
   };
 }
@@ -88,20 +93,45 @@ const ATTRIBUTION = "VB-CABLE 是 VB-Audio 的捐赠软件（https://vb-cable.co
 const TEST_OK = "通了：游戏或语音软件的麦克风选 CABLE Output，队友就能听到";
 const NOT_INSTALLED = "还没有安装 VB-CABLE（game-voice.install）";
 
-/** 模拟的系统：装没装 VB-CABLE、Windows 默认麦克风是不是 CABLE、记没记着原来的。 */
-const preview = { installed: false, defaultIsCable: false, restorable: false };
+/** 模拟的系统：装没装 VB-CABLE、Windows 默认麦克风是不是 CABLE、记没记着原来的、变声器。 */
+const PRESET_INFO: Record<string, { label: string; baseSemitones: number }> = {
+  off: { label: "原声（关闭）", baseSemitones: 0 },
+  loli: { label: "萝莉（升调）", baseSemitones: 4.5 },
+  uncle: { label: "大叔（降调）", baseSemitones: -4.0 },
+  robot: { label: "机器人", baseSemitones: 0 },
+  radio: { label: "无线电", baseSemitones: 0 },
+  ethereal: { label: "空灵混响", baseSemitones: 0 },
+};
+const preview = { installed: false, defaultIsCable: false, restorable: false, preset: "off", pitchSemitones: 0, monitor: false };
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ok = (data: unknown): PluginToolResult =>
   ({ content: { status: "ok", text: JSON.stringify(data) }, structuredContent: data as Record<string, unknown> });
 
-type Prefs = { include_mic?: unknown; mic_device?: unknown; mic_gain?: unknown };
+type Prefs = { include_mic?: unknown; mic_device?: unknown; mic_gain?: unknown; changer_preset?: unknown; changer_pitch?: unknown; changer_monitor?: unknown };
+
+function changerState(): Record<string, unknown> {
+  const meta = PRESET_INFO[preview.preset] ?? PRESET_INFO.off;
+  const effective = Math.max(-12, Math.min(12, meta.baseSemitones + preview.pitchSemitones));
+  return {
+    enabled: preview.preset !== "off" || Math.abs(preview.pitchSemitones) > 1e-4,
+    preset: preview.preset,
+    presetLabel: meta.label,
+    pitchSemitones: preview.pitchSemitones,
+    effectiveSemitones: effective,
+    monitor: preview.monitor,
+    micLevel: preview.installed ? 0.25 : 0,
+    companionDucking: false,
+    presets: Object.entries(PRESET_INFO).map(([id, v]) => ({ id, label: v.label, baseSemitones: v.baseSemitones })),
+  };
+}
 
 /** `game-voice.status`（插件开着才调得到：开着 = 转发开着）。 */
 function status(prefs: Prefs): Record<string, unknown> {
   const includeMic = prefs.include_mic !== false;
   const micDeviceId = typeof prefs.mic_device === "string" && prefs.mic_device.trim() ? prefs.mic_device.trim() : "default";
   const mic = preview.defaultIsCable ? CABLE_OUTPUT : USB_MIC;
+  const changer = changerState();
   return {
     driverInstalled: preview.installed,
     installing: false,
@@ -119,6 +149,9 @@ function status(prefs: Prefs): Record<string, unknown> {
     windowsDefaultIsCable: preview.defaultIsCable,
     canRestoreDefaultMic: preview.restorable,
     ttsCanSpeak: true,
+    micLevel: changer.micLevel,
+    companionDucking: false,
+    changer,
     attribution: ATTRIBUTION,
   };
 }
@@ -156,6 +189,16 @@ export async function gameVoiceCall(tool: string, args: Record<string, unknown>,
       if (!text) throw new Error("text 不能为空、不超过 200 字");
       if (!preview.installed) throw new Error(NOT_INSTALLED);
       return ok({ sent: true, durationMs: 1200 });
+    }
+    case "game-voice.changer_status":
+      return ok(changerState());
+    case "game-voice.changer_set": {
+      if (typeof args.preset === "string" && args.preset in PRESET_INFO) preview.preset = args.preset;
+      if (typeof args.pitchSemitones === "number" && Number.isFinite(args.pitchSemitones)) {
+        preview.pitchSemitones = Math.max(-12, Math.min(12, args.pitchSemitones));
+      }
+      if (typeof args.monitor === "boolean") preview.monitor = args.monitor;
+      return ok(changerState());
     }
     default:
       return null;
