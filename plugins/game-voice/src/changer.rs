@@ -31,8 +31,13 @@
 //! ```
 
 use std::f32::consts::{PI, TAU};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::rvc::processor::RvcOnnxProcessor;
+use crate::rvc::worker::{RvcWorkerClient, WorkerLaunchConfig};
+use crate::rvc::{assets, ChangerMode, F0Engine, InferenceDevice, RvcActiveConfig};
 
 /// 音高微调范围（半音）。
 pub const MIN_PITCH_SEMITONES: f32 = -12.0;
@@ -111,6 +116,9 @@ impl ChangerPreset {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangerConfig {
+    /// 运行模式（`off` / `dsp` / `rvc`）；缺省且配置了预设或音高微调时向后兼容视为 `dsp`。
+    #[serde(default)]
+    pub mode: ChangerMode,
     #[serde(default)]
     pub preset: ChangerPreset,
     /// 自定义音高微调（半音，`-12.0..=12.0`），叠加在预设基础音高之上。
@@ -119,14 +127,19 @@ pub struct ChangerConfig {
     /// 本地耳返试听开关（默认关闭）。
     #[serde(default)]
     pub monitor: bool,
+    /// RVC v2 神经网络变声参数。
+    #[serde(default)]
+    pub rvc: RvcActiveConfig,
 }
 
 impl Default for ChangerConfig {
     fn default() -> Self {
         Self {
+            mode: ChangerMode::Off,
             preset: ChangerPreset::Off,
             pitch_semitones: 0.0,
             monitor: false,
+            rvc: RvcActiveConfig::default(),
         }
     }
 }
@@ -157,9 +170,34 @@ impl ChangerConfig {
         }
     }
 
-    /// 变声器是否处于激活状态（非 `off`，或自定义微调非 0）。
-    pub fn is_enabled(&self) -> bool {
+    /// 解析当前生效的变声模式（向后兼容旧版无 `mode` 字段的配置：若预设非 `off` 或音高微调非 0，则自动按 `dsp` 生效）。
+    pub fn effective_mode(&self) -> ChangerMode {
+        match self.mode {
+            ChangerMode::Rvc => ChangerMode::Rvc,
+            ChangerMode::Dsp => {
+                if self.is_dsp_active() {
+                    ChangerMode::Dsp
+                } else {
+                    ChangerMode::Off
+                }
+            }
+            ChangerMode::Off => {
+                if self.is_dsp_active() {
+                    ChangerMode::Dsp
+                } else {
+                    ChangerMode::Off
+                }
+            }
+        }
+    }
+
+    pub fn is_dsp_active(&self) -> bool {
         self.preset != ChangerPreset::Off || self.sanitized_pitch().abs() > 1e-4
+    }
+
+    /// 变声器是否处于激活状态（`dsp` 预设/微调生效，或处于 `rvc` 模式）。
+    pub fn is_enabled(&self) -> bool {
+        self.effective_mode() != ChangerMode::Off
     }
 }
 
@@ -724,9 +762,11 @@ impl MicProcessor for DspVoiceChanger {
     fn update_config(&mut self, config: &ChangerConfig) {
         let preset_changed = self.config.preset != config.preset;
         self.config = ChangerConfig {
+            mode: config.mode,
             preset: config.preset,
             pitch_semitones: config.sanitized_pitch(),
             monitor: config.monitor,
+            rvc: config.rvc.sanitized(),
         };
         if preset_changed {
             self.robot.reset();
@@ -745,7 +785,207 @@ impl MicProcessor for DspVoiceChanger {
     }
 
     fn is_bypass(&self) -> bool {
-        !self.config.is_enabled()
+        self.config.effective_mode() != ChangerMode::Dsp
+    }
+}
+
+/// RVC 处理器工厂回调（生产环境启动 `__rvc-worker` 子进程，测试可注入 Mock 后端）。
+pub type RvcProcessorFactory =
+    Box<dyn FnMut(u32, &RvcActiveConfig) -> Result<Box<dyn MicProcessor>, String> + Send>;
+
+type RvcKey = (Option<String>, InferenceDevice, F0Engine);
+
+/// 复合变声处理器：在 `Off` / `Dsp` / `Rvc` 之间无缝热切换，无需重启音频流。
+/// 离开 `Rvc` 模式时立即释放内部 RVC 处理器并终止工作子进程以回收显存与内存。
+pub struct CompositeVoiceProcessor {
+    sample_rate: u32,
+    config: ChangerConfig,
+    dsp: DspVoiceChanger,
+    rvc: Option<Box<dyn MicProcessor>>,
+    rvc_factory: Option<RvcProcessorFactory>,
+    active_rvc_key: Option<RvcKey>,
+    last_rvc_error: Option<String>,
+}
+
+impl CompositeVoiceProcessor {
+    pub fn new(sample_rate: u32, config: ChangerConfig, data_dir: Option<PathBuf>) -> Self {
+        let factory: Option<RvcProcessorFactory> = data_dir.map(|dir| {
+            Box::new(move |rate: u32, rvc: &RvcActiveConfig| {
+                spawn_rvc_processor(&dir, rate, rvc)
+            }) as RvcProcessorFactory
+        });
+        Self::with_factory(sample_rate, config, factory)
+    }
+
+    pub fn with_factory(
+        sample_rate: u32,
+        config: ChangerConfig,
+        rvc_factory: Option<RvcProcessorFactory>,
+    ) -> Self {
+        let rate = sample_rate.max(8_000);
+        let dsp = DspVoiceChanger::new(rate, config.clone());
+        let mut proc = Self {
+            sample_rate: rate,
+            config: ChangerConfig::default(),
+            dsp,
+            rvc: None,
+            rvc_factory,
+            active_rvc_key: None,
+            last_rvc_error: None,
+        };
+        proc.update_config(&config);
+        proc
+    }
+
+    pub fn has_active_rvc(&self) -> bool {
+        self.rvc.is_some()
+    }
+
+    pub fn last_rvc_error(&self) -> Option<&str> {
+        self.last_rvc_error.as_deref()
+    }
+}
+
+fn spawn_rvc_processor(
+    data_dir: &PathBuf,
+    sample_rate: u32,
+    rvc: &RvcActiveConfig,
+) -> Result<Box<dyn MicProcessor>, String> {
+    let clean = rvc.sanitized();
+    let voice_id = clean
+        .voice_id
+        .as_deref()
+        .ok_or_else(|| "未选择 RVC 音色模型".to_string())?;
+    let runtime_dir = assets::runtime_dir(data_dir);
+    let models_dir = assets::models_dir(data_dir);
+    let contentvec_path = models_dir.join(assets::CONTENTVEC_FILENAME);
+    let f0_path = models_dir.join(clean.f0_engine.model_filename());
+
+    let voices_dir = assets::voices_dir(data_dir);
+    let candidate = PathBuf::from(voice_id);
+    let voice_path = if candidate.is_absolute() {
+        candidate
+    } else if voice_id.ends_with(".onnx") {
+        voices_dir.join(voice_id)
+    } else {
+        let direct = voices_dir.join(format!("{voice_id}.onnx"));
+        if direct.is_file() {
+            direct
+        } else {
+            voices_dir.join(voice_id).join("model.onnx")
+        }
+    };
+
+    let client = RvcWorkerClient::spawn(&WorkerLaunchConfig {
+        runtime_dir,
+        contentvec_path,
+        f0_path,
+        f0_engine: clean.f0_engine,
+        voice_path,
+        sample_rate: 40_000,
+        device: clean.device,
+    })?;
+
+    Ok(Box::new(RvcOnnxProcessor::new(
+        sample_rate,
+        clean,
+        Box::new(client),
+    )))
+}
+
+impl MicProcessor for CompositeVoiceProcessor {
+    fn process(&mut self, input: &[f32], output: &mut Vec<f32>) {
+        match self.config.effective_mode() {
+            ChangerMode::Off => {
+                output.clear();
+                output.extend_from_slice(input);
+            }
+            ChangerMode::Dsp => {
+                self.dsp.process(input, output);
+            }
+            ChangerMode::Rvc => {
+                if let Some(rvc) = self.rvc.as_mut() {
+                    rvc.process(input, output);
+                } else {
+                    output.clear();
+                    output.extend_from_slice(input);
+                }
+            }
+        }
+    }
+
+    fn set_sample_rate(&mut self, rate: u32) {
+        let rate = rate.max(8_000);
+        if self.sample_rate == rate {
+            return;
+        }
+        self.sample_rate = rate;
+        self.dsp.set_sample_rate(rate);
+        if let Some(rvc) = self.rvc.as_mut() {
+            rvc.set_sample_rate(rate);
+        }
+    }
+
+    fn update_config(&mut self, config: &ChangerConfig) {
+        self.config = ChangerConfig {
+            mode: config.mode,
+            preset: config.preset,
+            pitch_semitones: config.sanitized_pitch(),
+            monitor: config.monitor,
+            rvc: config.rvc.sanitized(),
+        };
+        self.dsp.update_config(&self.config);
+
+        if self.config.effective_mode() != ChangerMode::Rvc {
+            // 离开 RVC 模式立即释放子进程与显存/内存
+            self.rvc.take();
+            self.active_rvc_key = None;
+            self.last_rvc_error = None;
+            return;
+        }
+
+        let want_key: RvcKey = (
+            self.config.rvc.voice_id.clone(),
+            self.config.rvc.device,
+            self.config.rvc.f0_engine,
+        );
+        if self.rvc.is_some() && self.active_rvc_key.as_ref() == Some(&want_key) {
+            if let Some(rvc) = self.rvc.as_mut() {
+                rvc.update_config(&self.config);
+            }
+            return;
+        }
+
+        // 需要切换音色/设备/F0 时先关闭旧 worker 再起新 worker
+        self.rvc.take();
+        self.active_rvc_key = None;
+        if let Some(factory) = self.rvc_factory.as_mut() {
+            match factory(self.sample_rate, &self.config.rvc) {
+                Ok(proc) => {
+                    self.rvc = Some(proc);
+                    self.active_rvc_key = Some(want_key);
+                    self.last_rvc_error = None;
+                }
+                Err(e) => {
+                    self.last_rvc_error = Some(e);
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.dsp.reset();
+        if let Some(rvc) = self.rvc.as_mut() {
+            rvc.reset();
+        }
+    }
+
+    fn is_bypass(&self) -> bool {
+        match self.config.effective_mode() {
+            ChangerMode::Off => true,
+            ChangerMode::Dsp => self.dsp.is_bypass(),
+            ChangerMode::Rvc => self.rvc.as_ref().is_none_or(|r| r.is_bypass()),
+        }
     }
 }
 
@@ -807,6 +1047,7 @@ mod tests {
             preset: ChangerPreset::Off,
             pitch_semitones: 5.0,
             monitor: false,
+            ..Default::default()
         };
         assert!(cfg.is_enabled());
         assert_eq!(cfg.effective_semitones(), 5.0);
@@ -837,6 +1078,7 @@ mod tests {
                     preset,
                     pitch_semitones: 0.0,
                     monitor: false,
+                    ..Default::default()
                 },
             );
             let test_in = if preset == ChangerPreset::Off {
@@ -869,6 +1111,7 @@ mod tests {
                 preset: ChangerPreset::Loli,
                 pitch_semitones: 0.0,
                 monitor: false,
+                ..Default::default()
             },
         );
         let mut out_up = Vec::new();
@@ -886,6 +1129,7 @@ mod tests {
                 preset: ChangerPreset::Uncle,
                 pitch_semitones: 0.0,
                 monitor: false,
+                ..Default::default()
             },
         );
         let mut out_down = Vec::new();
@@ -907,6 +1151,7 @@ mod tests {
                 preset: ChangerPreset::Radio,
                 pitch_semitones: 0.0,
                 monitor: false,
+                ..Default::default()
             },
         );
         let mid = sine_wave(1_200.0, rate, 9600, 0.25);
@@ -946,6 +1191,7 @@ mod tests {
                 preset: ChangerPreset::Ethereal,
                 pitch_semitones: 0.0,
                 monitor: false,
+                ..Default::default()
             },
         );
         let mut input = vec![0.0; 12_000];
@@ -967,6 +1213,7 @@ mod tests {
                 preset: ChangerPreset::Ethereal,
                 pitch_semitones: 0.0,
                 monitor: false,
+                ..Default::default()
             },
         );
         let loud = sine_wave(440.0, rate, 2400, 0.7);
@@ -990,10 +1237,151 @@ mod tests {
             preset: ChangerPreset::Loli,
             pitch_semitones: 20.0, // 超过上限会被钳位
             monitor: true,
+            ..Default::default()
         });
         assert!(!changer.is_bypass());
         assert_eq!(changer.config.effective_semitones(), 12.0);
         changer.update_config(&ChangerConfig::default());
         assert!(changer.is_bypass());
+    }
+
+    #[test]
+    fn changer_config_backward_compat_deserialization_preserves_dsp_mode() {
+        let legacy_json = r#"{"preset":"loli","pitchSemitones":2.5,"monitor":true}"#;
+        let cfg: ChangerConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(cfg.preset, ChangerPreset::Loli);
+        assert_eq!(cfg.effective_mode(), ChangerMode::Dsp);
+        assert!(cfg.is_enabled());
+
+        let rvc_json = r#"{
+            "mode": "rvc",
+            "preset": "off",
+            "pitchSemitones": 0,
+            "monitor": false,
+            "rvc": {
+                "voiceId": "kotone-v2",
+                "pitchSemitones": 4.0,
+                "rmsMixRate": 0.35,
+                "f0Engine": "rmvpe",
+                "device": "cpu"
+            }
+        }"#;
+        let rvc_cfg: ChangerConfig = serde_json::from_str(rvc_json).unwrap();
+        assert_eq!(rvc_cfg.effective_mode(), ChangerMode::Rvc);
+        assert_eq!(rvc_cfg.rvc.voice_id.as_deref(), Some("kotone-v2"));
+        assert_eq!(rvc_cfg.rvc.f0_engine, F0Engine::Rmvpe);
+        assert_eq!(rvc_cfg.rvc.device, InferenceDevice::Cpu);
+    }
+
+    #[test]
+    fn composite_processor_switches_modes_seamlessly_and_shuts_down_rvc_on_exit() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use crate::rvc::worker::{RvcInferenceBackend, WorkerChunkOutput};
+        use crate::rvc::RvcVoiceParams;
+
+        struct TrackingBackend {
+            shutdown_flag: Arc<AtomicBool>,
+        }
+        impl RvcInferenceBackend for TrackingBackend {
+            fn infer_chunk(
+                &mut self,
+                seq: u64,
+                samples_16k: &[f32],
+                _pitch: f32,
+                _rms: f32,
+                _timeout: std::time::Duration,
+            ) -> Result<WorkerChunkOutput, String> {
+                Ok(WorkerChunkOutput {
+                    seq,
+                    samples_out: crate::rvc::sola::resample_sinc(samples_16k, 16_000, 40_000),
+                    out_sample_rate: 40_000,
+                    infer_ms: 5,
+                    active_device: "MockDML".into(),
+                })
+            }
+            fn update_params(&mut self, _p: &RvcVoiceParams) -> Result<(), String> {
+                Ok(())
+            }
+            fn active_device(&self) -> Option<String> {
+                Some("MockDML".into())
+            }
+            fn model_sample_rate(&self) -> u32 {
+                40_000
+            }
+            fn shutdown(&mut self) {
+                self.shutdown_flag.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let shutdown_flag = Arc::new(AtomicBool::new(false));
+        let spawns_c = spawns.clone();
+        let shut_c = shutdown_flag.clone();
+
+        let factory: RvcProcessorFactory = Box::new(move |rate, rvc| {
+            spawns_c.fetch_add(1, Ordering::SeqCst);
+            shut_c.store(false, Ordering::SeqCst);
+            Ok(Box::new(RvcOnnxProcessor::new(
+                rate,
+                rvc.clone(),
+                Box::new(TrackingBackend {
+                    shutdown_flag: shut_c.clone(),
+                }),
+            )))
+        });
+
+        let mut comp = CompositeVoiceProcessor::with_factory(
+            48_000,
+            ChangerConfig::default(),
+            Some(factory),
+        );
+        assert!(comp.is_bypass());
+        assert!(!comp.has_active_rvc());
+
+        let input = sine_wave(440.0, 48_000, 1024, 0.3);
+        let mut out = Vec::new();
+        comp.process(&input, &mut out);
+        assert_eq!(out, input);
+
+        // 切到 DSP
+        comp.update_config(&ChangerConfig {
+            mode: ChangerMode::Dsp,
+            preset: ChangerPreset::Robot,
+            ..Default::default()
+        });
+        assert!(!comp.is_bypass());
+        assert!(!comp.has_active_rvc());
+        comp.process(&input, &mut out);
+        assert_ne!(out, input);
+
+        // 切到 RVC
+        comp.update_config(&ChangerConfig {
+            mode: ChangerMode::Rvc,
+            rvc: RvcActiveConfig {
+                voice_id: Some("kotone".into()),
+                chunk_ms: 100,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        assert!(comp.has_active_rvc());
+        assert!(!comp.is_bypass());
+        comp.process(&input, &mut out);
+        assert_eq!(out.len(), input.len());
+
+        // 离开 RVC 切回 DSP：立即释放 worker
+        comp.update_config(&ChangerConfig {
+            mode: ChangerMode::Dsp,
+            preset: ChangerPreset::Loli,
+            ..Default::default()
+        });
+        assert!(!comp.has_active_rvc());
+        assert!(shutdown_flag.load(Ordering::SeqCst));
+
+        // 切回 Off：零开销直通
+        comp.update_config(&ChangerConfig::default());
+        assert!(comp.is_bypass());
     }
 }

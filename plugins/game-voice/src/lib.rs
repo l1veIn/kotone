@@ -27,6 +27,7 @@ pub mod config;
 pub mod devices;
 pub mod remembered;
 pub mod router;
+pub mod rvc;
 pub mod upgrade;
 pub mod voice_chat;
 

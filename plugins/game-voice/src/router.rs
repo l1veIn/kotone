@@ -11,13 +11,14 @@
 //! cpal 的流不能跨线程，所以输入/输出/耳返流都在自己的线程里打开并持有，`stop` / 丢弃时一起关。
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
-use crate::changer::{ChangerConfig, DspVoiceChanger, MicProcessor};
+use crate::changer::{ChangerConfig, CompositeVoiceProcessor, MicProcessor};
 use crate::devices::{self, InputChoice, Resampler};
 
 /// 麦克风缓冲最多多少毫秒（超出丢最旧的）。
@@ -135,6 +136,8 @@ pub struct RouterConfig {
     pub mic: Option<String>,
     pub mic_gain: f32,
     pub changer: ChangerConfig,
+    /// 插件数据目录（RVC 模式用于定位 `data/rvc/` 下的运行时与模型）。
+    pub data_dir: Option<PathBuf>,
 }
 
 struct Shared {
@@ -446,8 +449,11 @@ fn open(config: &RouterConfig, shared: &Arc<Shared>) -> Result<OpenedRoute, Stri
 impl VoiceRouter {
     /// 打开设备开始转发；设备打不开时返回原因。
     pub fn start(config: RouterConfig) -> Result<Self, String> {
-        let processor: Box<dyn MicProcessor> =
-            Box::new(DspVoiceChanger::new(48_000, config.changer.clone()));
+        let processor: Box<dyn MicProcessor> = Box::new(CompositeVoiceProcessor::new(
+            48_000,
+            config.changer.clone(),
+            config.data_dir.clone(),
+        ));
         let shared = Arc::new(Shared {
             mixer: Mutex::new(Mixer::new(48_000)),
             processor: Mutex::new(processor),
@@ -781,6 +787,7 @@ mod tests {
             mic: None,
             mic_gain: 1.0,
             changer: ChangerConfig::default(),
+            data_dir: None,
         })
         .unwrap();
         let rate = 16_000;

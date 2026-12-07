@@ -179,6 +179,8 @@ struct Inner {
     install_error: Option<String>,
     /// 现在的设置（启动、改设置、每次看一眼时从桥读）。
     config: VoiceChatConfig,
+    /// 插件数据目录（供 RVC 运行时与模型路径定位）。
+    data_dir: Option<PathBuf>,
     /// 琴音正在本地出声（触发闪避）。
     companion_ducking: bool,
     /// 最近一次写进状态表的。
@@ -347,6 +349,9 @@ impl GameVoice {
                 let router = {
                     let mut inner = self.inner.lock().unwrap();
                     inner.config = parsed;
+                    if data.is_some() {
+                        inner.data_dir = data.clone();
+                    }
                     inner.router.as_ref().map(|(_, r)| r.clone())
                 };
                 if let Some(r) = router {
@@ -400,9 +405,13 @@ impl GameVoice {
     /// 回 Some：这一次开了转发（日志一行）或者开不了（原因）。
     fn sync_now(&self) -> Option<Result<String, String>> {
         let _serial = self.syncing.lock().unwrap();
-        let (config, ducking) = {
+        let (config, ducking, data_dir) = {
             let inner = self.inner.lock().unwrap();
-            (inner.config.clone(), inner.companion_ducking)
+            (
+                inner.config.clone(),
+                inner.companion_ducking,
+                inner.data_dir.clone(),
+            )
         };
         let cable = self.system.detect();
         let want = desired(true, &config, &cable);
@@ -435,6 +444,7 @@ impl GameVoice {
             mic: key.mic.clone(),
             mic_gain: config.mic_gain_factor(),
             changer: config.changer.clone(),
+            data_dir,
         });
         let mut inner = self.inner.lock().unwrap();
         Some(match started {

@@ -116,6 +116,7 @@ pub fn load_changer(data: &Path) -> Option<ChangerConfig> {
     let text = std::fs::read_to_string(changer_path(data)).ok()?;
     let mut cfg: ChangerConfig = serde_json::from_str(&text).ok()?;
     cfg.pitch_semitones = cfg.sanitized_pitch();
+    cfg.rvc = cfg.rvc.sanitized();
     Some(cfg)
 }
 
@@ -123,9 +124,11 @@ pub fn load_changer(data: &Path) -> Option<ChangerConfig> {
 pub fn save_changer(data: &Path, config: &ChangerConfig) -> Result<(), String> {
     std::fs::create_dir_all(data).map_err(|e| format!("建不了 {}：{e}", data.display()))?;
     let clean = ChangerConfig {
+        mode: config.mode,
         preset: config.preset,
         pitch_semitones: config.sanitized_pitch(),
         monitor: config.monitor,
+        rvc: config.rvc.sanitized(),
     };
     let text = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
     std::fs::write(changer_path(data), text).map_err(|e| format!("写不进 changer.json：{e}"))

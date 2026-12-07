@@ -125,7 +125,7 @@ description = "她说话时轻轻压低转发进虚拟麦克风的音量（闪�
 
 # 往 Kotone 以外写的东西（ADR 068）：卸载时调 cleanup
 [declares]
-network = ["download.vb-audio.com"]
+network = ["download.vb-audio.com", "api.nuget.org", "hf-mirror.com", "huggingface.co", "modelscope.cn"]
 external_writes = ["以管理员身份安装 VB-CABLE 虚拟声卡（VB-Audio 的驱动）", "把 Windows 默认录音设备改成 CABLE Output（改回去时恢复原来的）"]
 cleanup = "game-voice.cleanup"
 

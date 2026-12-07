@@ -755,7 +755,16 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
     let declares = manifest.declares.as_ref().unwrap();
     assert_eq!(declares.cleanup.as_deref(), Some(gv::TOOL_CLEANUP));
     assert_eq!(declares.external_writes.len(), 2);
-    assert_eq!(declares.network, ["download.vb-audio.com"]);
+    assert_eq!(
+        declares.network,
+        [
+            "download.vb-audio.com",
+            "api.nuget.org",
+            "hf-mirror.com",
+            "huggingface.co",
+            "modelscope.cn"
+        ]
+    );
     let fields: Vec<&str> = manifest
         .settings
         .as_ref()

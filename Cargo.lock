@@ -2849,10 +2849,13 @@ dependencies = [
 name = "kotone-plugin-game-voice"
 version = "0.2.0"
 dependencies = [
+ "base64 0.22.1",
  "cpal",
  "kotone-plugin",
+ "libloading 0.8.9",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "windows 0.61.3",
