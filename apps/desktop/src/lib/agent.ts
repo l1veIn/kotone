@@ -501,8 +501,7 @@ const toolLabels: Record<string, string> = {
   "game_chat.send": m.chat_tool_label_game_chat_send(),
   "game_chat.read": m.chat_tool_label_game_chat_read(),
   "game_voice.say": m.chat_tool_label_game_voice_say(),
-  // 游戏语音以前的工具 voice_chat.*（第 4 步 3b 改名 game-voice.*，新名字的显示名在插件清单里）：名字留着，存下来的旧对话里的调用照样
-  // 显示中文名（和上面 game.* 一样）
+  // 开黑语音以前的工具 game_voice.say / voice_chat.*（第 4 步 3b 改名 game-voice.*，Phase 1 后 `game-voice.say` 直接做插件工具，显示名在插件清单里）：名字留着，存下来的旧对话里的调用照样显示中文名（和上面 game.* 一样）
   "voice_chat.status": m.chat_tool_label_voice_chat_status(),
   "voice_chat.install": m.chat_tool_label_voice_chat_install(),
   "voice_chat.default_mic": m.chat_tool_label_voice_chat_default_mic(),

@@ -94,9 +94,8 @@ async fn the_old_interpreter_page_buttons_are_gone_and_speak_for_no_one() {
     assert!(home.get("sessions").is_some(), "{home}");
 }
 
-/// 登记的入口方法都是真有的工具：老来源那一份里的是老插件表里插件的真工具（第 4 步 3b 起一个都没有了），走插件桥的内置插件
-/// 清单里的 `[[methods]]` 是它清单里的真工具（游戏语音的 `game-voice.say`；以前这里断言老来源那一份不空，游戏语音搬走以后
-/// 改查插件桥这边不空）。
+/// 登记的入口方法都是真有的工具：老来源和内置插件清单里的 `[[methods]]` 现在都已清空（第 4 步 3b 清掉老来源，
+/// Phase 1 把最后一个 `game-voice.say` 改成标准插件工具后，整个代码库里不再有 `[[methods]]`）。
 #[test]
 fn entry_methods_are_real_plugin_tools() {
     for method in crate::foundation::output::methods::table()
@@ -128,7 +127,10 @@ fn entry_methods_are_real_plugin_tools() {
             bridged.push(method);
         }
     }
-    assert!(!bridged.is_empty());
+    assert!(
+        bridged.is_empty(),
+        "内置插件清单里不再有 [[methods]]：{bridged:?}"
+    );
 }
 
 /// ADR 062 第 2 期：“玩家开的”只在两种时机里标得上——玩家刚在这个插件自己的页面上点了的那一次页面调用（只看点击、不用掉），和她处理玩家亲口的话的那一轮里调插件工具的那一次。插件自己的后台、没点过的页面、过期的点击、

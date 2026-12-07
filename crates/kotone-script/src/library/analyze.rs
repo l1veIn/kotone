@@ -147,7 +147,7 @@ pub fn presses_keys(source: &str) -> bool {
 
 /// 程序里用到了哪些输出（ADR 061 的名字，`kotone_core::catalog::output`），按先后、不重复：`say`、`danmaku`、`card`（`card{}` /
 /// `line()`）、`ask_player`、`overlay.draw`（`draw{}` / `clear()`）、`game_chat.send`（`chat()`）、`ask`。插件带的自动化的
-/// 弹窗、权限表照它列“会用到”（ADR 067 第 3 期）。说到游戏语音里是调工具（入口 `tool("game_voice.say")`，第 4 步 3b 以前是插件的 `voice_chat.say`），宿主按工具认。
+/// 弹窗、权限表照它列“会用到”（ADR 067 第 3 期）。说到游戏语音里是调工具（`tool("game-voice.say")`），宿主按工具认。
 pub fn outputs_used(source: &str) -> Vec<&'static str> {
     use kotone_core::catalog::output as o;
     let mut out: Vec<&'static str> = Vec::new();

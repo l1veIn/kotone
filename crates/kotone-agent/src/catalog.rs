@@ -105,8 +105,8 @@ pub const SUBAGENT_EXCLUDED: &[&str] = &[
     TOOL_AGENT_STOP,
     // 用语音问玩家：要问的经主会话问
     TOOL_ASK,
-    // 用虚拟麦克风对队友说话：只在玩家当面要求时由主会话做（第 4 步 3b 以前是游戏语音插件的 voice_chat.say，现在是入口）
-    kotone_core::catalog::output::GAME_VOICE,
+    // 用虚拟麦克风对队友说话：只在玩家当面要求时由主会话做（`game-voice` 插件的 `game-voice.say`）
+    "game-voice.say",
     // 请玩家粘贴 Key 的输入框在主会话里，子代理的记录玩家看不到
     TOOL_REQUEST_KEY,
     // 改自己的人格要先问玩家、改完告诉玩家
@@ -200,15 +200,12 @@ impl ToolEntry {
     /// 玩家能把它绑成热键吗（ADR 040 第 3 期）：工具服务的、插件的（含第三方）、本体用 ToolSpec 登记的。
     /// 一段对话里才有意义的内置动作（说话、问玩家、交给后台、`tools.find`）、只给后台的（执行命令、读写文件、浏览器）、
     /// 已保存的自动化（经 `automation.run` 绑）都不行；能力目录登记时就不给自动化的（[`ToolEntry::not_for_programs`]）也不行。
-    ///
-    /// 地基的入口“说到游戏语音里”（`game_voice.say`，第 4 步 3b）也行：它接替游戏语音插件的 `voice_chat.say`（插件的工具，以前
-    /// 能绑热键、程序里能 `tool()`），她照内置动作调、热键和程序经桌面照方法登记调（`foundation/catalog.rs`）。
     pub fn bindable(&self) -> bool {
         !self.not_for_programs
-            && (matches!(
+            && matches!(
                 self.source,
                 Source::Service | Source::Plugin { .. } | Source::Body
-            ) || self.name == kotone_core::catalog::output::GAME_VOICE)
+            )
     }
 }
 
@@ -590,9 +587,6 @@ const MAIN_OWN: &[&str] = &[
     TOOL_REMIND,
     TOOL_SCREEN_AT_SPEECH,
     crate::body::TOOL_GAME_CHAT,
-    // 说到游戏语音里（第 4 步 3b，地基的入口，登记在工具服务那一块、她照内置动作调）：以前游戏语音插件的 voice_chat.say 标了
-    // 马上返回、在主会话里，入口照旧（玩家当面让她说给队友，不转后台）
-    kotone_core::catalog::output::GAME_VOICE,
     TOOL_WEB_SEARCH,
     TOOL_MEMORY,
     crate::match_log::TOOL_MATCH_LOG,

@@ -56,7 +56,7 @@ pub(crate) fn upgrade(
     let done = match records::import_old(&old, &new) {
         Ok(records::OldRecords::Copied(count)) => {
             kotone_core::log::log(&format!(
-                "升级（ADR 072）：以前的 {count} 条识别记录复制进了语音输入插件（原来的 {} 没动）",
+                "升级（ADR 072）：以前的 {count} 条识别记录复制进了语音输入法插件（原来的 {} 没动）",
                 old.display()
             ));
             if custom.is_some() {
@@ -164,7 +164,7 @@ pub(crate) fn move_old_hotkeys(
         &notes,
     );
     crate::startup::upgrade::HookOutcome {
-        plugin: "语音输入",
+        plugin: "语音输入法",
         no_default: moved.no_default,
         notes,
         saved: moved.saved,
@@ -416,7 +416,7 @@ pub(crate) fn move_old_hotkeys_in(
         }
     }
     kotone_core::log::log(&format!(
-        "升级（ADR 072）：语音输入的键没搬成，下次启动再搬：{why}"
+        "升级（ADR 072）：语音输入法的键没搬成，下次启动再搬：{why}"
     ));
     Moved {
         // 没搬成：不压新装的 CapsLock（下次搬的时候它算没碰过的，换成旧的说话键）
@@ -601,7 +601,8 @@ mod tests {
             .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
                 (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
             });
-        assert_eq!(fnv, 0x6867_4198_2b20_9269, "升级提示的原文变了");
+        // Phase 1：语音输入法显示名统一为“语音输入法”（原为“语音输入”），重锁 FNV-1a 64
+        assert_eq!(fnv, 0x1a0b_5057_0a3a_dc39, "升级提示的原文变了");
     }
 
     /// ADR 070 第 1 期验收（升级）：0.1 的文字处理改过的恢复默认、记一笔；识别记录记几条照旧；以前的记录复制一份进插件的数据

@@ -41,7 +41,7 @@ const saidByTrySay = (page: Page) => page.evaluate(() => (window as unknown as {
 /** “试说一句”（automations/try-say.luau）在预览里的实例；`enabled` 盖掉默认开。 */
 const trySay = (testInfo: TestInfo, enabled?: boolean) =>
   bundledInstance(join(testInfo.project.testDir, "game-voice", "automations", "try-say.luau"),
-    { id: "game-voice", name: "游戏语音", version: "0.2.0" }, enabled === undefined ? {} : { enabled });
+    { id: "game-voice", name: "开黑语音", version: "0.2.0" }, enabled === undefined ? {} : { enabled });
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
 
@@ -50,17 +50,17 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   await page.goto("/#/settings?onboarding=never");
   await expect(page.getByTestId("app-sidebar")).toBeVisible();
 
-  // 角色页的「交互」（原「设置 → 她怎么回答」，交接第十一节第 8 条）：没有游戏语音了
+  // 角色页的「交互」（原「设置 → 她怎么回答」，交接第十一节第 8 条）：没有开黑语音了
   await page.getByTestId("settings-nav-assistant").click();
   await page.getByTestId("assistant-nav-reply").click();
   await expect(page.getByTestId("settings-reply")).toBeVisible();
-  await expect(page.getByTestId("settings-reply")).not.toContainText("游戏语音");
+  await expect(page.getByTestId("settings-reply")).not.toContainText("开黑语音");
   await expect(page.getByTestId("voice-chat-settings")).toHaveCount(0);
 
-  // 左侧栏「插件」：游戏语音的卡片，默认关
+  // 左侧栏「插件」：开黑语音的卡片，默认关
   await page.getByTestId("settings-nav-plugins").click();
   const card = page.getByTestId("plugins-card-game-voice");
-  await expect(card).toContainText("游戏语音");
+  await expect(card).toContainText("开黑语音");
   await expect(card.getByTestId("plugins-card-game-voice-off")).toBeVisible();
   await expect(card.getByTestId("plugins-card-game-voice-enabled")).toHaveAttribute("aria-checked", "false");
   await screenshot(page, { path: shot(testInfo, "settings-plugins-game-voice") });
@@ -108,7 +108,7 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
   // 入口，也不调插件的方法 game-voice.say（3c 审查：页面调入口没有 ADR 依据，碰到玩家的事只经自带的自动化和入口回调）
   await app.getByTestId("voice-chat-say").click();
   await expect(app.getByTestId("voice-chat-toast")).toHaveText("她这就说一句");
-  await expect.poll(() => saidByTrySay(page)).toEqual(["这是游戏语音测试。"]);
+  await expect.poll(() => saidByTrySay(page)).toEqual(["这是开黑语音测试。"]);
   await expect(app.getByTestId("voice-chat-say-blocked")).toHaveCount(0);
   const used = await calls(page);
   expect(used).toContainEqual({ plugin: "game-voice", tool: "kotone.automation.run" });
@@ -169,11 +169,11 @@ test("game voice is a plugin: off by default, turn it on, install the virtual mi
     .then(() => "called", (e) => String(e))`);
   expect(await pageCall("game-voice", "kotone.automation.run", { automation: "try-say" })).toContain("game-voice is off");
   expect(await pageCall("game-voice", "game-voice.status", {})).toContain("game-voice is off");
-  // 入口不是页面能调的（开着关着都一样）；别的插件的页面跑不了游戏语音带的自动化
-  expect(await pageCall("game-voice", "game_voice.say", { text: "x" })).not.toBe("called");
+  // game-voice.say 不给页面直接调（开着关着都一样）；别的插件的页面跑不了开黑语音带的自动化
+  expect(await pageCall("game-voice", "game-voice.say", { text: "x" })).not.toBe("called");
   expect(await pageCall("game-library", "kotone.automation.run", { automation: "try-say" })).toContain("has no automation");
   expect(await pageCall("game-library", "kotone.automation.run", { automation: "game-voice.try-say" })).toContain("only run its own");
-  expect(await saidByTrySay(page)).toEqual(["这是游戏语音测试。"]);
+  expect(await saidByTrySay(page)).toEqual(["这是开黑语音测试。"]);
 });
 
 test("说一句 runs the bundled 试说一句: when it is off the page says so and 去允许 opens the plugin settings where it is turned on", async ({ page }, testInfo) => {
@@ -208,7 +208,7 @@ test("说一句 runs the bundled 试说一句: when it is off the page says so a
   await app.getByTestId("voice-chat-say").click();
   await expect(app.getByTestId("voice-chat-toast")).toHaveText("她这就说一句");
   await expect(app.getByTestId("voice-chat-say-blocked")).toHaveCount(0);
-  await expect.poll(() => saidByTrySay(page)).toEqual(["这是游戏语音测试。"]);
+  await expect.poll(() => saidByTrySay(page)).toEqual(["这是开黑语音测试。"]);
 });
 
 test("old 游戏语音 locations and her ui.open (old address too) land on the game voice page", async ({ page }) => {
@@ -226,7 +226,7 @@ test("old 游戏语音 locations and her ui.open (old address too) land on the g
   // 点提示上的“打开”在聊天页的右侧栏打开新页面
   expect(await page.evaluate(`window.kotoneUiOpen({ uri: ${JSON.stringify(OLD_HOME)} })`)).toBe("waiting");
   await expect(page.getByTestId("plugin-page")).toHaveAttribute("data-plugin-id", "game-voice");
-  await page.locator("[data-sonner-toast]").filter({ hasText: "游戏语音" }).getByRole("button", { name: "打开" }).click();
+  await page.locator("[data-sonner-toast]").filter({ hasText: "开黑语音" }).getByRole("button", { name: "打开" }).click();
   const sidebar = page.getByTestId("sidebar-plugin-page");
   await expect(sidebar).toHaveAttribute("data-uri", HOME);
   await expect(sidebar.getByTestId("mcp-app-frame")).toHaveAttribute("data-plugin", "game-voice");
@@ -241,12 +241,12 @@ const KEY = `said:${T - 60_000}`;
 // i18n-ignore-start：示例对话、卡片（自带的自动化“替你说了一句以后留一张卡片”放的：summary 是“她对队友说了：<最新一句>”，data 是 {lines}）
 const SUMMARY = "她对队友说了：等我一下";
 const said = (uri: string) => ({
-  role: "notice", text: "游戏语音：她对队友说了", atMs: T - 500,
-  push: { plugin: "game-voice", pluginName: "游戏语音", trigger: "said", title: "她对队友说了", key: KEY, summary: SUMMARY,
+  role: "notice", text: "开黑语音：她对队友说了", atMs: T - 500,
+  push: { plugin: "game-voice", pluginName: "开黑语音", trigger: "said", title: "她对队友说了", key: KEY, summary: SUMMARY,
     card: { title: "她对队友说了", ui: { uri }, structuredContent: { lines: [{ text: "我去拿龙", atMs: T - 60_000 }, { text: "等我一下", atMs: T - 30_000 }] } } },
 });
 const conversationWith = (uri: string, extra: unknown[] = []) => ({
-  version: 1, id: "c1", title: "游戏语音", createdAtMs: T - 600_000, updatedAtMs: T,
+  version: 1, id: "c1", title: "开黑语音", createdAtMs: T - 600_000, updatedAtMs: T,
   messages: [{ role: "user", text: "跟队友说我去拿龙", source: "voice", atMs: T - 600_000 }, { role: "assistant", text: "说了。", atMs: T - 599_000 },
     ...extra, said(uri)],
 });
@@ -327,7 +327,7 @@ test("the 她对队友说了 card is the plugin's own app in the chat, one line 
   await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-display", "inline");
   await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-plugin", "game-voice");
   const inline = await appFrame(page, "said");
-  await expect(inline.getByTestId("game-voice-said-to")).toHaveText("她在游戏语音里对队友说了：");
+  await expect(inline.getByTestId("game-voice-said-to")).toHaveText("她在开黑语音里对队友说了：");
   const rows = inline.getByTestId("game-voice-said-line");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("我去拿龙");
@@ -380,7 +380,7 @@ test("game voice tools show their names from the plugin's manifest in the chat a
   // 聊天里工具那一行：清单里的 title（不是英文原名）；旧名字 voice_chat.* 照旧是中文名
   const title = (id: string) => page.locator(`[data-testid="agent-tool-card"][data-tool-id="${id}"] [data-testid="agent-tool-title"]`);
   await expect(title("t1")).toContainText("安装虚拟麦克风");
-  await expect(title("t2")).toContainText("查看游戏语音");
+  await expect(title("t2")).toContainText("查看开黑语音");
   await expect(title("t3")).toContainText("改 Windows 默认麦克风");
   // 「设置 → 权限」那一列
   await page.getByTestId("settings-nav-advanced").click();
@@ -388,7 +388,7 @@ test("game voice tools show their names from the plugin's manifest in the chat a
   const settingsPage = page.getByTestId("permissions-companion");
   await settingsPage.getByTestId("agent-rules").locator("summary").click();
   await expect(settingsPage.locator('[data-tool="game-voice.install"] span.font-medium')).toHaveText("安装虚拟麦克风");
-  await expect(settingsPage.locator('[data-tool="game-voice.status"] span.font-medium')).toHaveText("游戏语音的状态");
+  await expect(settingsPage.locator('[data-tool="game-voice.status"] span.font-medium')).toHaveText("开黑语音的状态");
   // 换成英文界面时，清单里的名字照插件自己的 messages/en.json 换（读插件列表时换一次）
   const english = await page.evaluate(`Promise.all([import("/src/lib/ipc/pluginsMock.ts"), import("/src/lib/pluginI18n.ts"), import("/src/lib/pluginUi.ts")])
     .then(async ([plugins, i18n, ui]) => ui.pluginToolLabel("game-voice.install", i18n.localizePlugins(await plugins.listPlugins(), "en")))`);

@@ -102,7 +102,7 @@ fn high_risk_tools_do_not_bypass_for_external_agent_or_companion() {
         ("connections.set", "writes-credentials"),
         ("connections.delete", "deletes-credentials"),
         ("game.act", "sends-game-input"),
-        ("game_voice.say", "speaks-to-teammates"),
+        ("game-voice.say", "speaks-to-teammates"),
         ("app.quit", "quits-application"),
         ("app.restart", "restarts-application"),
         ("plugin.action", "third-party-action"),
@@ -317,13 +317,13 @@ fn automation_run_enforces_stricter_initiator_permissions() {
         );
     }
 
-    // 伙伴：默认 game_voice.say 需先问 → 运行中无法弹窗，按最保守拒绝；设成只读或显式禁止 game_chat.send 亦拒
+    // 伙伴：默认 game-voice.say 需先问 → 运行中无法弹窗，按最保守拒绝；设成只读或显式禁止 game_chat.send 亦拒
     let err = initiator_gate(
         &t,
         &[Caller::companion()],
-        kotone_core::catalog::output::GAME_VOICE,
+        kotone_core::permissions::OUTPUT_GAME_VOICE,
     )
-    .expect_err("伙伴默认 game_voice.say 需先问，自动化内应拒");
+    .expect_err("伙伴默认 game-voice.say 需先问，自动化内应拒");
     assert!(err.starts_with(PERMISSION_DENIED), "{err}");
 
     let mut deny_chat = Table::default();
@@ -433,7 +433,7 @@ fn plugin_second_tier_outputs_follow_two_tier_defaults() {
     assert_eq!(builtin_row.ask_limit(), MAX_ASKS_PER_DAY);
     builtin_row
         .outputs
-        .insert(kotone_core::catalog::output::GAME_VOICE.into(), false);
+        .insert(kotone_core::permissions::OUTPUT_GAME_VOICE.into(), false);
     t.plugin_automations
         .insert("builtin-demo".into(), builtin_row);
 
@@ -452,7 +452,7 @@ fn plugin_second_tier_outputs_follow_two_tier_defaults() {
         Decision::Allow
     );
     assert!(matches!(
-        t.decide(&builtin, &Request::named(kotone_core::catalog::output::GAME_VOICE, &[])),
+        t.decide(&builtin, &Request::named(kotone_core::permissions::OUTPUT_GAME_VOICE, &[])),
         Decision::Deny { reason } if reason.starts_with(PERMISSION_DENIED)
     ));
     assert_eq!(

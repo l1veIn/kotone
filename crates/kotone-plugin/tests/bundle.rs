@@ -97,7 +97,7 @@ fn broken_parts_are_reported() {
     let text = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(
         &manifest,
-        text.replace(
+        text.replace("\r\n", "\n").replace(
             "name = \"farm.harvest_status\"\ntitle",
             "name = \"harvest_status\"\ntitle",
         ),

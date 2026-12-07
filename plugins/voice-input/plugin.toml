@@ -12,7 +12,7 @@ manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
 id = "voice-input"
-name = "语音输入"
+name = "语音输入法"
 version = "0.2.0"
 description = "把你说的话处理一下：屏蔽脏话、润色、翻译；记下识别过的每一句"
 activation = "always"
@@ -202,7 +202,7 @@ schema = { type = "object", properties = { activeProfile = { type = "string", de
 [[cards]]
 uri = "ui://voice-input/cards/failed"
 title = "没发出去"
-description = "语音输入没发出去的那一句和原因，点“重发”再发一次"
+description = "语音输入法没发出去的那一句和原因，点“重发”再发一次"
 
 # “语音输入”自动化用热键触发（按住说话键）：玩家在热键页给它绑键，新装时绑 CapsLock
 [[resources]]

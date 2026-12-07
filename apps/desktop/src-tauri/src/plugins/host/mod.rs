@@ -437,6 +437,11 @@ impl Services for DesktopServices {
         })
     }
 
+    /// 副作用标了 `speaks-to-teammates` 的内置插件工具（[`builtin::speaks_to_teammates`]）：只有调它们时插件能经桥合成当前角色的声音。
+    fn tool_speaks_to_teammates(&self, tool: &str) -> bool {
+        builtin::speaks_to_teammates(tool)
+    }
+
     /// 副作用标了 `input` 的内置插件工具（[`builtin::types_into_games`]）：只有调它们时插件能经桥发到游戏聊天。
     fn tool_types_into_games(&self, tool: &str) -> bool {
         builtin::types_into_games(tool)
@@ -504,7 +509,8 @@ impl Services for DesktopServices {
         super::plugins::close_web_window(&self.app, plugin)
     }
 
-    /// 只有入口回调里会调到（桥那边先拦了：第 3 期接入口时放开）。
+    /// 只有副作用标了 `speaks-to-teammates` 的内置插件工具调用（或入口回调）里会调到（桥那边先拦了）；合成费用在 `plugins::run_call`
+    /// 按调用方认领。
     fn synthesize(&self, _plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
         super::plugins::synthesize_pcm(&self.app, text, None)
     }

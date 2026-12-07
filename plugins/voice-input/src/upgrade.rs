@@ -48,7 +48,7 @@ pub fn plan(stored: &mut Map<String, Value>) -> Plan {
         plan.changed = true;
         if !is_default_processing(&old) {
             plan.notes.push(Said::reset(
-                "文字处理的设置恢复了默认（只开屏蔽词，用自带的词表）：0.2.0 的文字处理在「插件」→「语音输入」，固定是 屏蔽词 → 润色 → 翻译 三个开关，润色、翻译用她的模型（同一个 Key）；以前的多条流程、自己的词表、每一步选的连接要重新设",
+                "文字处理的设置恢复了默认（只开屏蔽词，用自带的词表）：0.2.0 的文字处理在「插件」→「语音输入法」，固定是 屏蔽词 → 润色 → 翻译 三个开关，润色、翻译用她的模型（同一个 Key）；以前的多条流程、自己的词表、每一步选的连接要重新设",
             ));
         }
     }
@@ -464,7 +464,7 @@ pub fn hotkeys(
             if !olds.is_empty() {
                 // 变化：新版里绑的照留，以前的键没搬
                 plan.notes.push(Said::changed(format!(
-                    "「{old_name}」以前的键 {} 没搬：你在新版里已经给「语音输入」插件带的自动化“{new_name}”绑了 {}",
+                    "「{old_name}」以前的键 {} 没搬：你在新版里已经给「语音输入法」插件带的自动化“{new_name}”绑了 {}",
                     old_keys.join("、"),
                     mine.join("、")
                 )));
@@ -477,7 +477,7 @@ pub fn hotkeys(
             if *target == TALK {
                 plan.no_default.push(format!("{}.{TALK}", crate::ID));
                 plan.notes.push(Said::carried(format!(
-                    "以前没设说话键：「语音输入」插件带的自动化“{new_name}”照旧没绑键，要用的话在「设置 → 热键」或「自动化」页给它绑一个"
+                    "以前没设说话键：「语音输入法」插件带的自动化“{new_name}”照旧没绑键，要用的话在「设置 → 热键」或「自动化」页给它绑一个"
                 )));
             }
             continue;
@@ -509,7 +509,7 @@ pub fn hotkeys(
                 .map(|o| format!("{}（{}）", o.key, o.mode.unwrap_or(global)))
                 .collect();
             plan.notes.push(Said::carried(format!(
-                "说话键 {}照旧，现在是「语音输入」插件带的自动化“{new_name}”：方式在「自动化」页或「插件」→「语音输入」里改；不填 Key 也能用（只做屏蔽词）",
+                "说话键 {}照旧，现在是「语音输入法」插件带的自动化“{new_name}”：方式在「自动化」页或「插件」→「语音输入法」里改；不填 Key 也能用（只做屏蔽词）",
                 modes.join("、")
             )));
             if olds.iter().any(|o| o.mode.unwrap_or(global) == "一直听") {
@@ -529,7 +529,7 @@ pub fn hotkeys(
             }
         } else {
             let mut note = format!(
-                "「{old_name}」{} 照旧，现在绑到「语音输入」插件带的自动化“{new_name}”",
+                "「{old_name}」{} 照旧，现在绑到「语音输入法」插件带的自动化“{new_name}”",
                 old_keys.join("、")
             );
             if *target != "resend-last" {
@@ -637,18 +637,18 @@ pub mod notes {
     /// 频道切换、文字处理那几个键搬过来时那一笔的后半句（[`super::hotkeys`] 接在“……照旧”后面）。外壳升级时替玩家确认成了（记
     /// [`KEYS_CONFIRMED`]），或者本来就不用确认，就把这半句去掉再记（第 4 步 10c：不然紧跟着“替你确认过了”自相矛盾）；这里的原文不改。
     pub const CONFIRM_FIRST: &str =
-        "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入」确认一次";
+        "；它会改 Kotone 这边的设置，第一次按之前要去「插件」→「语音输入法」确认一次";
 
     /// 搬过来键的附带自动化替玩家确认过了。
     /// [`KEYS_CONFIRMED`] 算哪一类：照搬。
     pub const KEYS_CONFIRMED_KIND: Kind = Kind::Carried;
-    pub const KEYS_CONFIRMED: &str = "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入」确认过了（新装的第一次用前要确认一次）";
+    pub const KEYS_CONFIRMED: &str = "以前的频道切换、文字处理的键照旧按了就生效：升级时替你在「插件」→「语音输入法」确认过了（新装的第一次用前要确认一次）";
 
     /// 搬过来键的附带自动化没确认成（`why`），玩家第一次按以前要自己确认。
     /// 变化（要玩家确认一次才照旧）。
     pub fn keys_need_confirming(why: &str) -> Said {
         Said::changed(format!(
-            "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入」确认一次（{why}）"
+            "以前的频道切换、文字处理的键搬过来了，但第一次按之前还要去「插件」→「语音输入法」确认一次（{why}）"
         ))
     }
 
@@ -681,7 +681,7 @@ pub mod notes {
     /// 出错。
     pub fn key_refused(name: &str, key: &str, why: &str) -> Said {
         Said::error(format!(
-            "「语音输入」插件带的自动化“{name}”的键 {key} 没绑上：{why}。去「设置 → 热键」给它换一个键"
+            "「语音输入法」插件带的自动化“{name}”的键 {key} 没绑上：{why}。去「设置 → 热键」给它换一个键"
         ))
     }
 
@@ -689,7 +689,7 @@ pub mod notes {
     /// 出错。
     pub fn not_moved(why: &str) -> Said {
         Said::error(format!(
-            "以前语音输入的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入」先用新装的 CapsLock"
+            "以前语音输入法的键这次没搬成（{why}）：下次打开 Kotone 再搬；在那之前「语音输入法」先用新装的 CapsLock"
         ))
     }
 }

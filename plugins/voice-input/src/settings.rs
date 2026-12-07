@@ -190,7 +190,7 @@ impl Prefs {
             true,
             PipelineConfig {
                 id: "voice-input".into(),
-                display_name: "语音输入".into(),
+                display_name: "语音输入法".into(),
                 steps: steps.iter().map(|s| self.step_config(*s)).collect(),
             },
         )

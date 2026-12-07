@@ -436,9 +436,10 @@ pub const RENAMED_TOOLS: &[(&str, &str)] = &[
     ("speak", "say"),
     // ADR 061 第 4 期：读游戏聊天成了地基输出的入口
     ("companion.read_chat", "game_chat.read"),
-    // 第 4 步 3b（ADR 068）：游戏语音搬上插件桥，工具改叫 game-voice.*；说给队友听成了地基的入口 game_voice.say。参数前后一样
+    // 开黑语音搬上插件桥并去掉 [[methods]]：工具统一为 game-voice.*（含 game-voice.say）。参数前后一样
     // （say `{text}`、default_mic `{use}`，别的不带参数），热键、程序、权限规则照对照表改写
-    ("voice_chat.say", "game_voice.say"),
+    ("voice_chat.say", "game-voice.say"),
+    ("game_voice.say", "game-voice.say"),
     ("voice_chat.status", "game-voice.status"),
     ("voice_chat.install", "game-voice.install"),
     ("voice_chat.default_mic", "game-voice.default_mic"),
@@ -1434,8 +1435,8 @@ mod tests {
             .contains("删了游戏中心"));
     }
 
-    /// 第 4 步 3b（ADR 068，审查 1）：游戏语音以前的 `voice_chat.*` 是改名（参数前后一样），不是删掉：热键、程序、权限规则照对照表
-    /// 改成新名字（说给队友听是入口 `game_voice.say`），不记“这个工具没了”。
+    /// 开黑语音以前的 `voice_chat.*` 和旧入口 `game_voice.say` 是改名（参数前后一样），不是删掉：热键、程序、权限规则照对照表
+    /// 改成新名字（`game-voice.say`），不记“这个工具没了”。
     #[test]
     fn game_voice_tools_renamed_on_the_bridge_follow_the_new_names() {
         use crate::hotkey_bindings::Binding;
@@ -1443,7 +1444,8 @@ mod tests {
             ("voice_chat.status", "game-voice.status"),
             ("voice_chat.install", "game-voice.install"),
             ("voice_chat.default_mic", "game-voice.default_mic"),
-            ("voice_chat.say", "game_voice.say"),
+            ("voice_chat.say", "game-voice.say"),
+            ("game_voice.say", "game-voice.say"),
             ("voice_chat.test", "game-voice.test"),
         ] {
             assert_eq!(renamed_tool(old), Some(new), "{old}");
@@ -1457,16 +1459,23 @@ mod tests {
             Binding(
                 serde_json::json!({"key": "F7", "tool": "voice_chat.default_mic", "args": {"use": true}}),
             ),
+            Binding(
+                serde_json::json!({"key": "F8", "tool": "game_voice.say", "args": {"text": "打龙"}}),
+            ),
         ];
         assert!(removed_tool_hotkey_notes(&bindings).is_empty());
-        assert_eq!(rename_hotkey_tools(&mut bindings), 2);
+        assert_eq!(rename_hotkey_tools(&mut bindings), 3);
         assert_eq!(
             bindings[0].0,
-            serde_json::json!({"key": "F6", "tool": "game_voice.say", "args": {"text": "集合"}})
+            serde_json::json!({"key": "F6", "tool": "game-voice.say", "args": {"text": "集合"}})
         );
         assert_eq!(
             bindings[1].0,
             serde_json::json!({"key": "F7", "tool": "game-voice.default_mic", "args": {"use": true}})
+        );
+        assert_eq!(
+            bindings[2].0,
+            serde_json::json!({"key": "F8", "tool": "game-voice.say", "args": {"text": "打龙"}})
         );
         let mut rules =
             std::collections::BTreeMap::from([("voice_chat.install".to_string(), "deny")]);

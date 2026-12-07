@@ -1,4 +1,4 @@
-# 语音输入（voice-input）
+# 语音输入法（voice-input）
 
 Kotone 自带的插件（ADR 070）：把玩家说的话处理一下再发（屏蔽词、润色、翻译），记下识别过的每一句。走插件桥（ADR 065），编进
 Kotone、在 Kotone 进程里跑，默认开着。

@@ -126,7 +126,7 @@
   "shell_nav_changed_tts_model": "Text-to-speech model",
   "shell_nav_changed_search": "Web search",
   "shell_nav_changed_connections": "API connections",
-  "shell_nav_changed_voice_chat": "Game voice chat",
+  "shell_nav_changed_voice_chat": "Squad Voice",
   "shell_nav_changed_default_mic": "Windows default microphone",
   "shell_nav_changed_wake_model": "Wake word model",
   "shell_nav_changed_skills": "Skills",

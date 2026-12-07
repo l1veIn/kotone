@@ -125,8 +125,11 @@ const OLD_COMPANION_GROUPS: Record<string, { tab: CompanionSection; anchor?: str
  * 改过名的插件，旧名字（以前的对话里引用着）也认：「音乐」→「网易云音乐」（交接第十一节第 7 条，id 还是 music）。 */
 const PLUGIN_NAMES: Record<string, string> = {
   "音乐": "music",
-  // 游戏语音的文字第 4 步 3c 起在插件自己的 messages/en.json 里（中文是键，没有 zh-CN.json 了，ADR 068），名字照清单写在这里
+  // 游戏语音的文字第 4 步 3c 起在插件自己的 messages/en.json 里（中文是键，没有 zh-CN.json 了，ADR 068），名字照清单写在这里（新名“开黑语音”和旧名“游戏语音”都认）
+  "开黑语音": "game-voice",
   "游戏语音": "game-voice",
+  "语音输入法": "voice-input",
+  "语音输入": "voice-input",
   // 网易云音乐同样（第 4 步 4b 起没有 zh-CN.json）
   "网易云音乐": "music",
   // 同传同样（第 4 步 6b 起插件自己的文案是中文作键的 messages/en.json；6c 删了外壳里旧的 plugin_interpreter_*）
@@ -162,7 +165,7 @@ function parseOne(where: string): PageTarget | null {
   const [first, second, third] = parts;
   if (!first) return null;
   // 游戏语音搬进了插件（ADR 038 第 4 步）：旧位置「设置 → 她怎么回答 → 游戏语音」「琴音 → 设置 → 游戏语音」跳到插件页
-  if (third === "游戏语音" && (second === "她怎么回答" || second === "设置")) return { page: "plugin", id: "game-voice" };
+  if ((third === "游戏语音" || third === "开黑语音") && (second === "她怎么回答" || second === "设置")) return { page: "plugin", id: "game-voice" };
   // 音乐页成了放歌插件的页面（ADR 038 第 4 步）：旧位置「音乐」跳到插件页
   if (first === "音乐") return { page: "plugin", id: "music" };
   if (first === "琴音" || first === "琴音陪玩" || first === "角色") {
@@ -186,7 +189,7 @@ function parseOne(where: string): PageTarget | null {
   if (first === "插件") {
     // 「插件 → 英雄联盟 / 游戏语音」：取第一个认得出的
     // 「插件 → 语音输入 → …」：语音输入又是插件了（ADR 070），见下面的 voiceInputTarget
-    if (second === "语音输入") return voiceInputTarget(parts);
+    if (second === "语音输入" || second === "语音输入法") return voiceInputTarget(parts);
     const id = second?.split("/").map((name) => PLUGIN_NAMES[name.trim()]).find(Boolean);
     return id ? { page: "plugin", id } : { page: "plugins" };
   }
@@ -204,7 +207,7 @@ function parseOne(where: string): PageTarget | null {
     if (tab !== "permissions" && isCompanionSection(tab)) return companionTarget(tab, third ? COMPANION_ANCHORS[tab]?.[third] : undefined);
     return { page: "advanced", tab, anchor: third ? ADVANCED_ANCHORS[tab]?.[third] : undefined };
   }
-  if (first === "语音输入") return voiceInputTarget(parts);
+  if (first === "语音输入" || first === "语音输入法") return voiceInputTarget(parts);
   // 原来的「通用」随 ADR 056 删掉了：只有里面的“语音识别”（归本体）还跳到「设置 → 模型 → 语音识别」
   if (first === "通用") return parts.includes("语音识别") ? ASR_SETTINGS : null;
   if (first === "自动化" || first === "提醒助手") {
@@ -239,8 +242,8 @@ const TOOL_LOCATIONS: Record<string, [string, string]> = {
   "connections.upsert": [m.shell_nav_changed_connections(), "设置 → API 连接"],
   "connections.delete": [m.shell_nav_changed_connections(), "设置 → API 连接"],
   "connections.request_key": [m.shell_nav_changed_connections(), "设置 → API 连接"],
-  "game-voice.install": [m.shell_nav_changed_voice_chat(), "插件 → 游戏语音"],
-  "game-voice.default_mic": [m.shell_nav_changed_default_mic(), "插件 → 游戏语音"],
+  "game-voice.install": [m.shell_nav_changed_voice_chat(), "插件 → 开黑语音"],
+  "game-voice.default_mic": [m.shell_nav_changed_default_mic(), "插件 → 开黑语音"],
   "wake.model.download": [m.shell_nav_changed_wake_model(), "琴音 → 唤醒 → 语音唤醒"],
   "skill.manage": [m.shell_nav_changed_skills(), "琴音 → 技能"],
   "memory": [m.shell_nav_changed_memory(), "琴音 → 记忆"],

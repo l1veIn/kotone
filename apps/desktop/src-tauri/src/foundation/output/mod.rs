@@ -8,8 +8,8 @@
 //! - [`voice`]：用谁的声音念（选语音引擎、各引擎的扬声器、拼合成请求——声音用当前会话的角色的，
 //!   [`crate::foundation::session`]；ADR 061 第 5 期从 `companion/assistant.rs` 挪过来）；
 //! - [`ask_player`]：问玩家（ADR 061 的输出 `ask_player`：卡片上的按钮，或者通话里说出来）；
-//! - 入口和方法（ADR 061 第 4 期）：[`methods`] 是三个入口共用的方法登记；[`game_chat_read`] 是入口 `game_chat.read`
-//!   （以前伙伴的 `companion.read_chat`）；[`game_voice`] 是入口 `game_voice.say`。`game_chat.send` 的入口在
+//! - 入口和方法（ADR 061 第 4 期）：[`methods`] 是方法登记；[`game_chat_read`] 是入口 `game_chat.read`
+//!   （以前伙伴的 `companion.read_chat`）。`game_chat.send` 的入口在
 //!   `foundation/game_chat.rs`（纯逻辑在 `kotone_core::output::game_chat`）。
 //!
 //! 卡片（`card`）落进当前会话，会话归伙伴：在 `companion::agent::post_card`。
@@ -20,7 +20,6 @@
 pub mod ask_player;
 pub mod deliver;
 pub mod game_chat_read;
-pub mod game_voice;
 pub mod methods;
 pub mod speech;
 pub mod voice;

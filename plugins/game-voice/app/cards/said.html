@@ -99,7 +99,7 @@
     function render() {
       document.title = t("她对队友说了");
       // 还没拿到数据（或者数据里没有 lines）：说一句这里放什么
-      document.getElementById("to").textContent = lines ? t("她在游戏语音里对队友说了：") : t("聊天里“她对队友说了”的卡片点开就是这里。");
+      document.getElementById("to").textContent = lines ? t("她在开黑语音里对队友说了：") : t("聊天里“她对队友说了”的卡片点开就是这里。");
       var list = document.getElementById("lines");
       list.textContent = "";
       for (var i = 0; i < (lines || []).length; i++) {

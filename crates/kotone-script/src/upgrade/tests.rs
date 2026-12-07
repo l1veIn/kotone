@@ -103,7 +103,11 @@ fn saved_programs_call_the_renamed_tools() {
     for (old, new) in [
         (
             r#"tool("voice_chat.say", { text = args.text })"#,
+            r#"tool("game-voice.say", { text = args.text })"#,
+        ),
+        (
             r#"tool("game_voice.say", { text = args.text })"#,
+            r#"tool("game-voice.say", { text = args.text })"#,
         ),
         (
             "tool 'voice_chat.status' tool('voice_chat.default_mic', { use = true })",
@@ -115,7 +119,7 @@ fn saved_programs_call_the_renamed_tools() {
         ),
         (
             "_G.tool('voice_chat.say', { text = 'gg' })",
-            "_G.tool('game_voice.say', { text = 'gg' })",
+            "_G.tool('game-voice.say', { text = 'gg' })",
         ),
         // 第 4 步 4a：网易云的 music 改名 music.player（参数照留）
         (
@@ -142,7 +146,7 @@ fn saved_programs_call_the_renamed_tools() {
                 .unwrap()
         )
         .unwrap(),
-        ["game_voice.say", "game-voice.status"]
+        ["game-voice.say", "game-voice.status"]
     );
 }
 

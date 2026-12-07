@@ -39,7 +39,7 @@ pub const GAME_CHAT_SEND: &str = crate::catalog::output::GAME_CHAT;
 /// 入口：读游戏聊天。
 pub const GAME_CHAT_READ: &str = crate::catalog::output::GAME_CHAT_READ;
 /// 入口：说到游戏语音里。
-pub const GAME_VOICE_SAY: &str = crate::catalog::output::GAME_VOICE;
+pub const GAME_VOICE_SAY: &str = "game_voice.say";
 
 /// 内置的读聊天：截前台窗口、有 `chat_region` 就只识别那块。
 pub const SCREEN: &str = "screen";

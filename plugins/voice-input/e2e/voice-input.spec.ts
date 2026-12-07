@@ -217,10 +217,10 @@ test("old 语音输入 locations open the plugin; 语音识别 inside them still
   await page.goto("/#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   const parse = (where: string) => page.evaluate(`import("/src/lib/stores/navigation.ts").then((nav) => nav.parseLocation(${JSON.stringify(where)}))`);
-  for (const where of ["语音输入", "语音输入 → 识别记录", "插件 → 语音输入", "插件 → 语音输入 → 文字处理"]) {
+  for (const where of ["语音输入", "语音输入法", "语音输入 → 识别记录", "语音输入法 → 识别记录", "插件 → 语音输入", "插件 → 语音输入法", "插件 → 语音输入 → 文字处理", "插件 → 语音输入法 → 文字处理"]) {
     expect(await parse(where), where).toEqual({ page: "plugin", id: "voice-input" });
   }
-  for (const where of ["语音输入 → 设置", "插件 → 语音输入 → 设置", "语音输入 → 文字处理 → 管理流程"]) {
+  for (const where of ["语音输入 → 设置", "语音输入法 → 设置", "插件 → 语音输入 → 设置", "插件 → 语音输入法 → 设置", "语音输入 → 文字处理 → 管理流程"]) {
     expect(await parse(where), where).toEqual({ page: "plugin", id: "voice-input", params: { view: "settings" } });
   }
   expect(await parse("语音输入 → 输入 → 语音识别")).toEqual({ page: "advanced", tab: "models", anchor: "models-asr" });

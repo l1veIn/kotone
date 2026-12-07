@@ -85,7 +85,7 @@ test("a third-party plugin's note pops without opening the plugin page, and the 
   const methods = grants.getByTestId("plugin-grants-methods");
   await expect(methods).toHaveAttribute("data-on", "false");
   await expect(methods).toContainText("接管 hello-game 的游戏聊天与语音");
-  await expect(methods.getByTestId("plugin-grants-methods-note")).toContainText("发送、读取聊天或游戏语音都将经由此插件");
+  await expect(methods.getByTestId("plugin-grants-methods-note")).toContainText("发送、读取聊天或开黑语音都将经由此插件");
   // 没带技能、没声明外部网络访问：这两块不显示
   await expect(grants.getByTestId("plugin-grants-skills")).toHaveCount(0);
   await expect(grants.getByTestId("plugin-grants-network")).toHaveCount(0);

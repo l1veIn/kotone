@@ -66,7 +66,7 @@ async function openChat(page: Page) {
         { text: "我需要医疗包", heard: "I need a medkit", atMs: T - 280_000 },
       ],
     }, "我需要医疗包");
-    const said = notice("game-voice", "游戏语音", "said", SAID_KEY, "她对队友说了", "ui://kotone/game-voice/said", T - 200_000, {
+    const said = notice("game-voice", "开黑语音", "said", SAID_KEY, "她对队友说了", "ui://kotone/game-voice/said", T - 200_000, {
       lines: [{ text: "我去拿龙", atMs: T - 200_000 }, { text: "等我一下", atMs: T - 150_000 }],
     });
     const login = notice("music", "网易云音乐", "login", LOGIN_KEY, "登录过期", "ui://kotone/music/login", T - 100_000, { stage: "expired" });
@@ -259,14 +259,14 @@ test("her background task's card says it is from 她 (recorded as companion) and
 test("the game voice push shows what she said to teammates, one line per sentence", async ({ page }) => {
   await openChat(page);
   const item = pushAt(page, SAID_KEY);
-  await expect(item.getByTestId("push-from-name")).toHaveText("游戏语音");
+  await expect(item.getByTestId("push-from-name")).toHaveText("开黑语音");
   await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-title")).toHaveText("她对队友说了");
   // 旧对话里的卡片（旧地址 ui://kotone/game-voice/said）：显示成插件自己的卡片（MCP App，数据一样）
   await item.scrollIntoViewIfNeeded();
   await expect(item.getByTestId("plugin-card")).toHaveAttribute("data-uri", SAID_CARD);
   const card = item.frameLocator('[data-testid="mcp-app-iframe"]').frameLocator("iframe").getByTestId("game-voice-said-card");
-  await expect(card.getByTestId("game-voice-said-to")).toHaveText("她在游戏语音里对队友说了：");
+  await expect(card.getByTestId("game-voice-said-to")).toHaveText("她在开黑语音里对队友说了：");
   const rows = card.getByTestId("game-voice-said-line");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("我去拿龙");
@@ -313,7 +313,7 @@ test("the NetEase login-expired card's button starts the official login without 
 // 游戏语音自带的“替你说了一句以后留一张卡片”（后端 `automation_get` 给的样子）：从 plugins/game-voice/automations/said.luau 的说明
 // 生成（bundledInstance.cts），不手写；预览里插件带的自动化只有放进 `__kotonePluginAutomationSeed` 的这些
 const SAID_LUAU = fileURLToPath(new URL("../../../plugins/game-voice/automations/said.luau", import.meta.url));
-const SAID_INSTANCE = bundledInstance(SAID_LUAU, { id: "game-voice", name: "游戏语音", version: "0.2.0" });
+const SAID_INSTANCE = bundledInstance(SAID_LUAU, { id: "game-voice", name: "开黑语音", version: "0.2.0" });
 const SAID_NAME = readHeader(SAID_LUAU).header.name as string;
 // 网易云音乐自带的“登录过期提醒”（第 4 步 4a：以前的推送“登录过期”）
 const LOGIN_LUAU = fileURLToPath(new URL("../../../plugins/music/automations/login-expired.luau", import.meta.url));

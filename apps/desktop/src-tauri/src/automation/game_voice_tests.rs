@@ -557,8 +557,8 @@ fn the_home_page_says_through_the_try_say_automation() {
     assert_eq!(
         say(&picked),
         [(
-            "game_voice.say".to_string(),
-            json!({"text": "这是游戏语音测试。"})
+            "game-voice.say".to_string(),
+            json!({"text": "这是开黑语音测试。"})
         )]
     );
     let changed = library
@@ -570,7 +570,7 @@ fn the_home_page_says_through_the_try_say_automation() {
         .unwrap();
     assert_eq!(
         say(&changed),
-        [("game_voice.say".to_string(), json!({"text": "集合"}))]
+        [("game-voice.say".to_string(), json!({"text": "集合"}))]
     );
     // 别的插件的页面：只能跑它自己带的
     assert!(pick("game-library", json!({"automation": "try-say"})).is_err());

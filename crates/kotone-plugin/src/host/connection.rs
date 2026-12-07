@@ -845,20 +845,27 @@ impl BridgeHandler {
         reply(self.shared.services.local_ocr(self.id()))
     }
 
-    /// 用当前角色的声音合成：**只在入口回调里能用**（ADR 065 / 061）：带着 `game_voice.say` 的方法这一次回调的令牌才放行，
-    /// 别的时候（没令牌、令牌作废了、别的入口）一律拒绝，免得插件拿她的声音绕过说话队列。
+    /// 用当前角色的声音合成：只在副作用标了 `speaks-to-teammates` 的内置插件工具调用里，或者带着入口回调的令牌时放行，
+    /// 别的时候一律拒绝，免得插件拿她的声音绕过说话队列。
     async fn synthesize(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
         let p: SynthesizeParams = params(request)?;
-        // 只放行 game_voice.say 这一次要说的那一句、只放行一次（065 第 3 期审查：不能借这一次的令牌合成别的话）
-        let allowed = p
-            .token
-            .as_deref()
-            .and_then(|token| entry::callback_of(&self.managed, token))
-            .is_some_and(|c| c.take_say(&p.text));
+        let allowed = if let Some(token) = p.token.as_deref() {
+            // 入口回调带着令牌：只放行这一次要说的那一句、只放行一次
+            entry::callback_of(&self.managed, token).is_some_and(|c| c.take_say(&p.text))
+        } else {
+            let services = &self.shared.services;
+            self.managed.launch.builtin()
+                && self.managed.in_tool_call()
+                && self
+                    .managed
+                    .tools_in_call()
+                    .iter()
+                    .any(|tool| services.tool_speaks_to_teammates(tool))
+        };
         if !allowed {
             return Err(bridge_error(
                 ErrorKind::NotHere,
-                "用她的声音合成只在入口回调（game_voice.say 的方法）里能用，只能合成这一次要说的那一句、只能合成一次",
+                "用她的声音合成只在支持语音的工具调用（副作用标了 speaks-to-teammates）或入口回调里能用",
             ));
         }
         let (pcm, sample_rate) = self

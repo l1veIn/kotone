@@ -337,11 +337,14 @@ impl GameRules {
     }
 }
 
+/// 第二档“说到游戏语音里”的权限格键名（沿用 `game_voice.say`，保持已有 `permissions.json` 兼容）。
+pub const OUTPUT_GAME_VOICE: &str = "game_voice.say";
+
 /// 输出的第二档（ADR 067、原则 8）：发到游戏聊天、说到游戏语音里、叫伙伴。插件带的自动化用它们，第三方默认关、玩家单独打开；
 /// 内置插件默认开（每条自动化自己的开关管它开不开，弹窗里写明）。
 pub const SECOND_TIER_OUTPUTS: &[&str] = &[
     crate::catalog::output::GAME_CHAT,
-    crate::catalog::output::GAME_VOICE,
+    OUTPUT_GAME_VOICE,
     crate::catalog::output::ASK,
 ];
 
@@ -436,7 +439,7 @@ impl PluginAutomations {
 pub fn second_tier_label(output: &str) -> &'static str {
     match output {
         crate::catalog::output::GAME_CHAT => "发到游戏聊天",
-        crate::catalog::output::GAME_VOICE => "说到游戏语音里",
+        OUTPUT_GAME_VOICE => "说到游戏语音里",
         crate::catalog::output::ASK => "叫她",
         _ => "这个输出",
     }

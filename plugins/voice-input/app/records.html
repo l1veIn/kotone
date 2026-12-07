@@ -249,7 +249,7 @@
 
     function render() {
       document.getElementById("title").textContent = t("识别记录");
-      document.getElementById("subtitle").textContent = t("你用语音输入说过的每一句：原话、处理后的话、发到了哪。只存在这台电脑上");
+      document.getElementById("subtitle").textContent = t("你用语音输入法说过的每一句：原话、处理后的话、发到了哪。只存在这台电脑上");
       document.getElementById("refresh").textContent = t("刷新");
       var clear = document.getElementById("clear");
       clear.textContent = state.confirmClear ? t("确定清空？") : t("清空");
@@ -266,7 +266,7 @@
       } else if (!state.records.length) {
         view.appendChild(el("div", { class: "empty-state", "data-testid": "records-empty" }, [
           el("p", { class: "small", text: t("还没有记录") }),
-          el("p", { class: "tiny muted", text: t("用语音输入说一句，这里就有了") }),
+          el("p", { class: "tiny muted", text: t("用语音输入法说一句，这里就有了") }),
         ]));
       } else {
         var shown = state.records.length < state.total

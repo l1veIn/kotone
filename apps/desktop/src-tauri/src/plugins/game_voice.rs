@@ -39,11 +39,11 @@ pub(crate) fn upgrade(
         let data = data_dir(home);
         if remembered::path(&data).exists() {
             kotone_core::log::log(
-                "升级（ADR 072）：游戏语音已经记着原来的默认麦克风，以前的那份不覆盖",
+                "升级（ADR 072）：开黑语音已经记着原来的默认麦克风，以前的那份不覆盖",
             );
         } else if let Err(error) = remembered::save(&data, &plan.remembered) {
             kotone_core::log::log(&format!(
-                "升级（ADR 072）：没能记下游戏语音改之前的默认麦克风：{error}"
+                "升级（ADR 072）：没能记下开黑语音改之前的默认麦克风：{error}"
             ));
         }
     }

@@ -37,9 +37,6 @@ pub const TOOL_SAY: &str = kotone_core::catalog::output::SAY;
 /// 弹幕、卡片（ADR 061 的输出，定义在 [`kotone_core::catalog::output`]）：外部 Agent 经工具服务交给桌面宿主执行（`invoke_from`）。
 pub const TOOL_DANMAKU: &str = kotone_core::catalog::output::DANMAKU;
 pub const TOOL_CARD: &str = kotone_core::catalog::output::CARD;
-/// 说到游戏语音里（ADR 061 的入口，第 4 步 3b 开给她、外部 Agent、自动化）：外部 Agent 经工具服务交给桌面宿主执行（入口照方法登记
-/// 挑方法，`foundation/output/game_voice.rs`）。
-pub const TOOL_GAME_VOICE: &str = kotone_core::catalog::output::GAME_VOICE;
 /// 屏幕标注（ADR 074 第 2 期，定义在 [`kotone_core::catalog::output`]）：外部 Agent 经工具服务交给桌面宿主执行（覆盖层的画板）。
 pub const TOOL_OVERLAY_DRAW: &str = kotone_core::catalog::output::OVERLAY_DRAW;
 pub const TOOL_OVERLAY_CLEAR: &str = kotone_core::catalog::output::OVERLAY_CLEAR;
@@ -1013,8 +1010,6 @@ pub(crate) fn base_capabilities(limits: &ServiceLimits) -> Vec<Capability> {
         // 弹幕、卡片（ADR 061）：她的 `danmaku` 也是这一条（她的清单里排回问玩家后面，`kotone_agent::catalog`），卡片只给外部 Agent
         kotone_core::catalog::output::danmaku(),
         kotone_core::catalog::output::card(),
-        // 说到游戏语音里（第 4 步 3b，ADR 068）：她、外部 Agent、自动化同一条（以前直接调游戏语音插件的 voice_chat.say）
-        kotone_core::catalog::output::game_voice_say(),
         // 屏幕标注（ADR 074 第 2 期）：她、外部 Agent 同一条（四出口；插件桥 ADR 065 做好再接），程序里 `draw{}` / `clear()`
         kotone_core::catalog::output::overlay_draw(),
         kotone_core::catalog::output::overlay_clear(),

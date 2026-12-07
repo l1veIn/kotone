@@ -15,17 +15,17 @@ export const HOME_PAGE = "ui://game-voice/home";
 export const SAID_CARD = "ui://game-voice/cards/said";
 /** 页面、卡片 → 代理地址里的那一段（和后端一样是 uri 的最后一段；卡片的文件在 app/cards/ 下）。 */
 export const GAME_VOICE_PAGES: Record<string, string> = { [HOME_PAGE]: "home", [SAID_CARD]: "said" };
-/** 入口 `game_voice.say`（地基的，不是插件的工具）：自动化“试说一句”经它说。 */
-export const GAME_VOICE_ENTRY = "game_voice.say";
+/** 对队友说话的工具：自动化“试说一句”经它说。 */
+export const GAME_VOICE_SAY = "game-voice.say";
 /** 插件带的自动化（automations/*.luau 的 id）：页面能跑的（`kotone.automation.run`）只有这些。 */
 export const GAME_VOICE_AUTOMATIONS = ["said", "echo", "try-say"];
 /** “试说一句”默认说的（automations/try-say.luau 的参数 `text` 的默认值）。 */
-export const TRY_SAY_TEXT = "这是游戏语音测试。";
+export const TRY_SAY_TEXT = "这是开黑语音测试。";
 
 export const gameVoiceManifest: PluginManifest = {
   id: GAME_VOICE_ID,
-  name: "游戏语音",
-  description: "她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行",
+  name: "开黑语音",
+  description: "她用虚拟麦克风（VB-CABLE）替你在开黑语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行",
   games: [],
   adapter: null,
   enabledByDefault: false,
@@ -40,11 +40,11 @@ export const gameVoiceManifest: PluginManifest = {
 /** `plugins_list` 里走插件桥的内置插件多出来的那些（后端 `builtin::describe`）：翻译、页面、旧地址。 */
 export const gameVoiceBridge = {
   i18n: { default: "zh-CN", messages: { en } },
-  pages: [{ uri: HOME_PAGE, title: "游戏语音" }],
+  pages: [{ uri: HOME_PAGE, title: "开黑语音" }],
   library: false,
   // 工具的显示名（清单 [[tools]] title；界面找不到中文名时用）
   tools: [
-    { name: "game-voice.status", title: "游戏语音的状态" },
+    { name: "game-voice.status", title: "开黑语音的状态" },
     { name: "game-voice.install", title: "安装虚拟麦克风" },
     { name: "game-voice.default_mic", title: "改 Windows 默认麦克风" },
     { name: "game-voice.test", title: "试一下虚拟麦克风" },
@@ -58,6 +58,7 @@ export const gameVoiceBridge = {
 const EVERYONE: PluginVisibility[] = ["model", "app"];
 export const gameVoiceTools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
   ...["status", "install", "default_mic", "test"].map((n) => ({ name: `game-voice.${n}`, needs: [], visibility: EVERYONE, page: null })),
+  { name: "game-voice.say", needs: [], visibility: ["model"] as PluginVisibility[], page: null },
   { name: "game-voice.mics", needs: [], visibility: ["app"], page: null },
 ];
 
@@ -150,8 +151,7 @@ export async function gameVoiceCall(tool: string, args: Record<string, unknown>,
       return ok({ ok: true, peak: 0.3, note: TEST_OK });
     case "game-voice.mics":
       return ok({ mics: [{ name: USB_MIC, isDefault: !preview.defaultIsCable }, { name: HEADSET_MIC, isDefault: false }] });
-    case GAME_VOICE_ENTRY: {
-      // 入口：选方法、合成、记账在地基里；预览里直接交给插件的方法（只经入口调，和 src/voice_chat.rs 的 say 一样）
+    case GAME_VOICE_SAY: {
       const text = typeof args.text === "string" ? args.text.trim() : "";
       if (!text) throw new Error("text 不能为空、不超过 200 字");
       if (!preview.installed) throw new Error(NOT_INSTALLED);
@@ -173,7 +173,7 @@ export async function gameVoiceRunAutomation(automation: string, values: Record<
   if (automation !== "try-say") throw new Error(`game-voice.${automation} 不在页面上跑`);
   const text = typeof values.text === "string" && values.text.trim() ? values.text : TRY_SAY_TEXT;
   try {
-    await gameVoiceCall(GAME_VOICE_ENTRY, { text }, prefs);
+    await gameVoiceCall(GAME_VOICE_SAY, { text }, prefs);
     saidLines.push(text);
   } catch {
     // 跑起来以后没说成：和后端一样记在这一次的运行记录里，页面拿到的是“安排好了”

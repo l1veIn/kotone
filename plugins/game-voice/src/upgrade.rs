@@ -34,7 +34,7 @@ pub const OLD_PREVIOUS_COMMUNICATIONS: &str = "previousCommunicationsMic";
 /// 9e-1 从外壳挪来，一字没改）。
 pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
     "said",
-    "游戏语音的“她对队友说了”卡片成了自带的自动化“替你说了一句以后留一张卡片”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
+    "开黑语音的“她对队友说了”卡片成了自带的自动化“替你说了一句以后留一张卡片”（默认开）：你以前关过这张卡片，不想要的话在「自动化」页把它关掉",
 )];
 
 /// 升级这一次要做的。
@@ -110,7 +110,7 @@ pub fn plan(enabled: &mut Option<bool>, stored: &mut Map<String, Value>) -> Plan
     }
     if carried {
         plan.notes.push(Said::carried(
-            "游戏语音的设置照旧（混入我的麦克风、我的麦克风、音量）：现在在「插件」→「游戏语音」→「设置」，也能在配置里搜 plugin.game-voice",
+            "开黑语音的设置照旧（混入我的麦克风、我的麦克风、音量）：现在在「插件」→「开黑语音」→「设置」，也能在配置里搜 plugin.game-voice",
         ));
     }
     plan

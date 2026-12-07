@@ -806,7 +806,7 @@ fn the_bundled_automations_and_the_home_page_agree() {
         interpreter::TOOL_MIC_START,
         interpreter::TOOL_MIC_READ,
         "game_chat.send",
-        "game_voice.say",
+        "game-voice.say",
     ] {
         assert!(
             !app.contains(&format!("call(\"{tool}\"")),

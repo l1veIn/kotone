@@ -10,16 +10,16 @@ manifest_version = 2
 kotone = ">=0.2"
 bridge_api = 1
 id = "game-voice"
-name = "游戏语音"
+name = "开黑语音"
 version = "0.2.0"
-description = "她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行"
+description = "她用虚拟麦克风（VB-CABLE）替你在开黑语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行"
 # 插件开着就一直转发你的真麦克风（ADR 068 写的是按需启动，但按需启动要等第一次有人调工具才起，转发起不来队友就听不到你）
 activation = "always"
 
 [[tools]]
 name = "game-voice.status"
-title = "游戏语音的状态"
-description = "Game voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the game voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game) and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game_voice.say."
+title = "开黑语音的状态"
+description = "Squad voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the squad voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game) and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game-voice.say."
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -57,14 +57,13 @@ effect = "read"
 visible_to = ["page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
 
-# 入口 game_voice.say 的方法（下面 [[methods]]）：她、外部 Agent、自动化（首页上的“说一句”跑自带的“试说一句”）都经 Kotone 的入口 game_voice.say 调到这里，
-# 回调里用她的声音合成这一句、送进虚拟麦克风。谁都不能直接调它（visible_to 空）。
+# 用她的声音合成这一句、送进虚拟麦克风（首页上的“说一句”跑自带的“试说一句”调它，不直接给页面）
 [[tools]]
 name = "game-voice.say"
 title = "说给队友听"
-description = "The method of game_voice.say: synthesizes text once with the companion's voice (only inside this entry callback) and sends it into the virtual mic. Returns sent, durationMs."
+description = "Synthesize text once with the companion's voice and send it into the virtual mic so teammates hear it in voice chat. Keep it short (at most 200 characters) and say only what the player asked. Returns sent, durationMs."
 effect = "external"
-visible_to = []
+visible_to = ["companion", "automation", "external"]
 input_schema = { type = "object", additionalProperties = false, required = ["text"], properties = { text = { type = "string", minLength = 1, maxLength = 200, description = "要让队友听到的一句话" } } }
 
 # 卸载时（[declares] cleanup）：Windows 默认麦克风是插件改的就改回去。VB-CABLE 不卸（别的软件可能也在用它，卸载要管理员权限、
@@ -76,11 +75,6 @@ description = "Undo what the plugin changed outside Kotone: if the Windows defau
 effect = "local"
 visible_to = []
 input_schema = { type = "object", additionalProperties = false, properties = {} }
-
-[[methods]]
-name = "game-voice.say"
-entry = "game_voice.say"
-tool = "game-voice.say"
 
 # 她（或外部 Agent）替你对队友说了一句（ADR 068“推送怎么拆”：原来的 said 推送 → 这件事 + 自带的自动化）。不给外部 Agent（照 0.1）。
 # recent：这一串连着的话（和上一句隔不到 5 分钟），从这一串的第一句起到这一句，最多 40 句；满了 40 句下一句另起一串（不从中间
@@ -99,7 +93,7 @@ schema = { type = "object", properties = { forwarding = { type = "boolean", desc
 # ui://kotone/game-voice/home（她的 ui.open、热键里记着的）由宿主改到这里（src/lib.rs 的 OLD_PAGES）
 [[pages]]
 uri = "ui://game-voice/home"
-title = "游戏语音"
+title = "开黑语音"
 
 # “她对队友说了”的卡片（ADR 068：原来 said 推送的卡片，3c 照旧的样子画）：自带的“留一张卡片”放
 [[cards]]

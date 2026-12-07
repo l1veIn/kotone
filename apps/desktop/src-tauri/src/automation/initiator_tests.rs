@@ -556,15 +556,15 @@ fn first_tier_outputs_are_not_checked_against_the_initiator() {
 #[test]
 fn game_voice_and_ask_follow_the_initiator_too() {
     let her = [Caller::companion()];
-    let reason = initiator_gate(&table_with(None, &[]), &her, output::GAME_VOICE).unwrap_err();
+    let reason = initiator_gate(&table_with(None, &[]), &her, kotone_core::permissions::OUTPUT_GAME_VOICE).unwrap_err();
     assert!(
         reason.contains("权限里她说到游戏语音里要先问（她运行的自动化也照这一条），运行到一半没法问，这次没做，可以在「设置 → 权限」她那一节的「按工具单独设置」里改成允许"),
         "{reason}"
     );
     initiator_gate(
-        &table_with(None, &[(output::GAME_VOICE, Rule::Allow)]),
+        &table_with(None, &[("game-voice.say", Rule::Allow)]),
         &her,
-        output::GAME_VOICE,
+        kotone_core::permissions::OUTPUT_GAME_VOICE,
     )
     .unwrap();
     initiator_gate(&table_with(None, &[]), &her, output::ASK).unwrap();
@@ -661,7 +661,7 @@ fn the_real_host_checks_the_initiators_at_every_entry() {
         "chat_receipt 不过发起方那一道了"
     );
     let tool = body(program, "    fn tool(");
-    for output in ["output::GAME_VOICE", "output::GAME_CHAT"] {
+    for output in ["OUTPUT_GAME_VOICE", "output::GAME_CHAT"] {
         assert!(
             tool.contains("output_gate_now(")
                 && tool.contains("&self.action.initiators")

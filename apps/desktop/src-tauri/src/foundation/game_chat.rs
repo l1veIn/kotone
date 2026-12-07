@@ -47,7 +47,7 @@ const FORWARD_CANCEL_POLL: Duration = Duration::from_millis(50);
 const VOICE_INPUT_SEND: &str = "voice-input.send";
 
 /// 语音输入插件未开启时的可读错误。
-pub const VOICE_INPUT_DISABLED: &str = "语音输入插件未开启，无法发送游戏聊天";
+pub const VOICE_INPUT_DISABLED: &str = "语音输入法插件未开启，无法发送游戏聊天";
 
 /// 宿主那一份入口。
 pub fn entry(app: &AppHandle) -> Arc<GameChat> {
@@ -125,7 +125,7 @@ async fn forward_send(
             Ok(Ok(res)) => res,
             Ok(Err(err)) => {
                 if err.contains(kotone_plugin::host::NOT_RUNNING) {
-                    return Err(format!("语音输入插件未运行，无法发送游戏聊天（{err}）"));
+                    return Err(format!("语音输入法插件未运行，无法发送游戏聊天（{err}）"));
                 }
                 return Err(err);
             }

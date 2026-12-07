@@ -142,6 +142,9 @@ pub struct Fake {
     /// 宿主给哪些工具标了副作用 `input`（替玩家往游戏里打字、按键；Kotone 里是 `Services::tool_types_into_games`，外壳的内置
     /// 插件表写着）。`kotone/game_chat.send` 和 Kotone 一样只在正在调的工具里有一个在这里面时放行。默认空（什么都不放行）。
     pub input_tools: Vec<String>,
+    /// 宿主给哪些工具标了副作用 `speaks-to-teammates`（用麦克风在语音里对队友说话；Kotone 里是 `Services::tool_speaks_to_teammates`）。
+    /// `kotone/voice.synthesize` 无令牌时和 Kotone 一样只在内置插件、且正在调的工具里有一个在这里面时放行。默认空（什么都不放行）。
+    pub synthesize_tools: Vec<String>,
     /// 现在的声音合成得出 PCM 没有（`kotone/voice.status`）。默认 true。
     pub can_synthesize: bool,
     /// 以管理员身份运行程序（`kotone/elevated.run`，只给内置插件、只在工具调用里）回什么：`Ok(退出码)`（默认 `Ok(0)`）或
@@ -206,6 +209,7 @@ impl Default for Fake {
             model: None,
             game_chat_fails: None,
             input_tools: Vec::new(),
+            synthesize_tools: Vec::new(),
             can_synthesize: true,
             elevated: Ok(0),
             input_blocked: Vec::new(),
@@ -1455,12 +1459,12 @@ impl FakeClient {
             }
             method::VOICE_SYNTHESIZE => {
                 let p: SynthesizeParams = params(&request)?;
-                let allowed = {
+                let allowed = if let Some(token) = p.token.as_deref() {
                     let mut recorded = self.shared.lock();
                     match recorded
                         .callbacks
                         .iter_mut()
-                        .find(|c| Some(c.token.as_str()) == p.token.as_deref())
+                        .find(|c| c.token.as_str() == token)
                     {
                         Some(c)
                             if c.entry == crate::Entry::GameVoiceSay.as_str()
@@ -1471,11 +1475,21 @@ impl FakeClient {
                         }
                         _ => false,
                     }
+                } else {
+                    fake.builtin
+                        && self.shared.tool_calls.load(Ordering::SeqCst) > 0
+                        && self
+                            .shared
+                            .tools_in_call
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .iter()
+                            .any(|tool| fake.synthesize_tools.contains(tool))
                 };
                 if !allowed {
                     return Err(refuse(
                         ErrorKind::NotHere,
-                        "用她的声音合成只在 game_voice.say 的入口回调里能用，只能合成这一次要说的那一句、只能合成一次",
+                        "用她的声音合成只在支持语音的工具调用或入口回调里能用",
                     ));
                 }
                 self.shared

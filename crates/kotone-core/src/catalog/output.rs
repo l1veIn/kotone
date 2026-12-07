@@ -44,8 +44,6 @@ pub const CARD: &str = "card";
 pub const GAME_CHAT: &str = "game_chat.send";
 /// 读游戏聊天（入口，ADR 061 第 4 期；方法是以前的 `companion.read_chat`：截前台、有聊天区就只识别那块）。
 pub const GAME_CHAT_READ: &str = super::host::TOOL_GAME_CHAT_READ;
-/// 说到游戏语音里（入口，ADR 061 第 4 期接上方法）。
-pub const GAME_VOICE: &str = "game_voice.say";
 /// 叫伙伴。
 pub const ASK: &str = "ask";
 /// 问玩家。
@@ -150,32 +148,6 @@ pub fn game_chat_send() -> Capability {
     cap.meta = Some(json!({"ui": {"visibility": ["model", "app"]}}));
     cap
 }
-
-/// 目录里的“说到游戏语音里”：入口归地基、登记在这里；方法归插件（插件经插件桥的 `[[methods]]` 登记，内置的游戏语音插件是
-/// `game-voice.say`，第三方插件也能登记），从方法登记里取（桌面端 `foundation/output/game_voice.rs`）。说明只写入口的事，
-/// 哪个插件、怎么设好、玩家自己听不听得到写在那个插件的技能里（游戏语音：`plugins/game-voice/skills/game-voice/SKILL.md`）。第 4 步 3b（ADR 068，第 3 步待定第 25 条）开给伙伴、外部 Agent（工具服务交给桌面）和
-/// 自动化（程序里 `tool("game_voice.say")`，插件带的自动化要第二档授权，ADR 067）：以前她、外部 Agent、程序直接调游戏语音插件的
-/// `voice_chat.say`，现在都经这个入口。没有方法（游戏语音插件关着、没装）时回执说清楚。
-pub fn game_voice_say() -> Capability {
-    Capability::new(
-        GAME_VOICE,
-        format!("对队友说一句（说到游戏语音里）：用当前的声音合成一次，交给插件登记的方法送进游戏语音，队友听得到。只在玩家让你说时用，简短（最多 {MAX_GAME_VOICE_CHARS} 字）。没有能用的方法（没有插件登记、插件关着或者没设好）时结果里说缺什么。返回 sent 和方法给的结果。"),
-        json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
-            "text": {"type": "string", "minLength": 1, "maxLength": MAX_GAME_VOICE_CHARS, "description": "要让队友听到的一句话"}
-        }}),
-        &["speaks-to-teammates"],
-        Route::Output,
-    )
-    .exits(Exits {
-        companion: true,
-        automation: true,
-        plugin: false,
-        external: true,
-    })
-}
-
-/// 说到游戏语音里一句最多几个字（和以前游戏语音插件的 `voice_chat.say` 一样）。
-pub const MAX_GAME_VOICE_CHARS: usize = 200;
 
 /// 目录里的“叫伙伴”：往当前会话放一条带来源的消息，让伙伴跑一轮（会花钱）。程序里是 `ask()`（只在保存的自动化里能用，
 /// 话里不能带从游戏事件填进来的值，ADR 045 D2）；别的出口这一期没有（外部 Agent 的 `assistant.submit` 由 ADR 064 删掉）。
@@ -286,11 +258,10 @@ pub fn not_exposed() -> Vec<Capability> {
     vec![ask(), ask_player()]
 }
 
-/// 七个输出（测试、文档用）。
+/// 地基的输出（测试、文档用）。说到游戏语音里由 `game-voice` 插件的 `game-voice.say` 工具直接提供。
 pub fn all() -> Vec<Capability> {
     let mut caps = vec![say(), danmaku(), card(), game_chat_send()];
     caps.extend(not_exposed());
-    caps.push(game_voice_say());
     caps
 }
 
@@ -299,16 +270,13 @@ mod tests {
     use super::*;
     use crate::catalog::capability::Exit;
 
-    /// ADR 061：七个输出各一个名字、一份说明和参数（没有按出口给的视图）；`say` 统一的参数是 text、urgency、expires、
+    /// ADR 061：地基输出各一个名字、一份说明和参数（没有按出口给的视图）；`say` 统一的参数是 text、urgency、expires、
     /// fallback，伙伴那份的 `written` 留着（只有她的回答能用）。
     #[test]
     fn seven_outputs_one_name_each() {
         let all = all();
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
-        assert_eq!(
-            names,
-            [SAY, DANMAKU, CARD, GAME_CHAT, ASK, ASK_PLAYER, GAME_VOICE]
-        );
+        assert_eq!(names, [SAY, DANMAKU, CARD, GAME_CHAT, ASK, ASK_PLAYER]);
         crate::catalog::CapabilityCatalog::new(all.clone()).unwrap();
         let say = say();
         // 照登记的先后（workspace 的 serde_json 开了 preserve_order）：念的 text 第一
@@ -334,7 +302,6 @@ mod tests {
         assert_eq!(effect(DANMAKU), Effect::Local);
         assert_eq!(effect(CARD), Effect::Local);
         assert_eq!(effect(GAME_CHAT), Effect::External);
-        assert_eq!(effect(GAME_VOICE), Effect::External);
         assert_eq!(effect(ASK), Effect::External);
         assert_eq!(effect(ASK_PLAYER), Effect::Read);
     }

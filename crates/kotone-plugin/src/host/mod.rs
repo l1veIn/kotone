@@ -574,6 +574,12 @@ pub trait Services: Send + Sync + 'static {
         let _ = (plugin, params, cancel);
         Box::pin(async { Err("这里没有大模型".to_string()) })
     }
+    /// 这个工具（全名）的副作用里有 `speaks-to-teammates`（用麦克风在语音里对队友说话；外壳的副作用标记）：
+    /// 插件只在这样的工具调用里能合成当前角色的声音（`kotone/voice.synthesize`）。默认没有。
+    fn tool_speaks_to_teammates(&self, tool: &str) -> bool {
+        let _ = tool;
+        false
+    }
     /// 这个工具（全名）的副作用里有 `input`（替玩家往游戏里打字、按键；外壳的副作用标记）：插件只在这样的工具调用里能发到游戏
     /// 聊天（`kotone/game_chat.send`）。默认没有。
     fn tool_types_into_games(&self, tool: &str) -> bool {
@@ -672,7 +678,7 @@ pub trait Services: Send + Sync + 'static {
         let _ = plugin;
         Err("这里不会听".into())
     }
-    /// 用当前角色的声音合成（单声道 PCM、采样率）。只有入口回调里会调到（`game_voice.say` 的方法）。
+    /// 用当前角色的声音合成（单声道 PCM、采样率）。只在副作用标了 `speaks-to-teammates` 的内置插件工具调用里或入口回调里会调到。
     fn synthesize(&self, plugin: &str, text: &str) -> BoxFuture<Result<(Vec<f32>, u32), String>> {
         let _ = (plugin, text);
         Box::pin(async { Err("这里没有语音合成".to_string()) })

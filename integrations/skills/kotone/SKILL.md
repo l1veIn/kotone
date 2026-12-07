@@ -110,7 +110,7 @@ An automation is a small sandboxed Luau program (or a delayed speak = a reminder
 
 ## Game voice chat
 
-Turning the game voice plugin on (`config.set` `plugins.game-voice.enabled` = true; off by default) starts forwarding; then `game-voice.status` → what is missing. `game-voice.install` installs the VB-CABLE virtual mic (VB-Audio donationware; one UAC prompt; **ask first**), the user picks "CABLE Output" as the game's mic (or `game-voice.default_mic {"use": "cable"}` / `{"use": "restore"}` for games that only use the Windows default; **ask first**), `game-voice.test` checks it. `game_voice.say {"text": …}` makes teammates hear a sentence — **only what the user asked you to say** (the old `voice_chat.*` names are gone).
+Turning the game voice plugin on (`config.set` `plugins.game-voice.enabled` = true; off by default) starts forwarding; then `game-voice.status` → what is missing. `game-voice.install` installs the VB-CABLE virtual mic (VB-Audio donationware; one UAC prompt; **ask first**), the user picks "CABLE Output" as the game's mic (or `game-voice.default_mic {"use": "cable"}` / `{"use": "restore"}` for games that only use the Windows default; **ask first**), `game-voice.test` checks it. `game-voice.say {"text": …}` makes teammates hear a sentence — **only what the user asked you to say** (the old `voice_chat.*` and `game_voice.say` names are gone).
 
 ## Seeing the screen
 
@@ -150,7 +150,6 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `say` | local | false |
 | `danmaku` | local | false |
 | `card` | local | false |
-| `game_voice.say` | external | false |
 | `overlay.draw` | local | false |
 | `overlay.clear` | local | false |
 | `assistant.submit` | external | false |

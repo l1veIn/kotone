@@ -1177,7 +1177,7 @@ impl ScriptHost for DesktopHost {
             super::grants::output_gate_now(
                 &self.caller,
                 &self.action.initiators,
-                kotone_core::catalog::output::GAME_VOICE,
+                kotone_core::permissions::OUTPUT_GAME_VOICE,
             )?;
         }
         if name == kotone_core::catalog::output::GAME_CHAT {

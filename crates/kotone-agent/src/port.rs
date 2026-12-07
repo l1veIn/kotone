@@ -467,12 +467,10 @@ impl<H: BuiltinHost> Runner<H> {
             })),
             TOOL_SAY => self.host.say(call_id, text).await,
             TOOL_DANMAKU => self.host.danmaku(text).await,
-            // 屏幕标注（ADR 074 第 2 期，地基的输出）：交给桌面画在覆盖层上（要知道是谁画的：每个调用方各算各的上限）；说到游戏
-            // 语音里（第 4 步 3b，地基的入口）：交给桌面照方法登记挑方法、在入口回调里说（调用方是她）
+            // 屏幕标注（ADR 074 第 2 期，地基的输出）：交给桌面画在覆盖层上（要知道是谁画的：每个调用方各算各的上限）
             // 卡片（第 4 步 6b，ADR 071：她当同传时原地更新“这局的同传”）：交给桌面记进会话（谁放的、哪件后台的事）
             kotone_core::catalog::output::OVERLAY_DRAW
             | kotone_core::catalog::output::OVERLAY_CLEAR
-            | kotone_core::catalog::output::GAME_VOICE
             | kotone_core::catalog::output::CARD => self.host.builtin(name, arguments).await,
             TOOL_ASK if self.scope != Scope::Game => {
                 return ToolOutcome::error("reply.ask 只在通话里用；在聊天窗口里直接在回复里问玩家")

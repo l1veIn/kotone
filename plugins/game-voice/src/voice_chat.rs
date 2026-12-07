@@ -716,17 +716,14 @@ fn running_router(gv: &GameVoice) -> Result<Arc<dyn Route>, String> {
                 .unwrap()
                 .error
                 .clone()
-                .unwrap_or_else(|| "游戏语音还没准备好，稍后再试".to_string())
+                .unwrap_or_else(|| "开黑语音还没准备好，稍后再试".to_string())
         }
     })
 }
 
-/// `game_voice.say` 的方法（入口回调）：用她的声音合成这一句一次（只在这一次回调里、只能合成入口给的这一句），送进虚拟麦克风；
-/// 发事件 `game-voice.said`（自带的自动化照它留卡片、让玩家自己也听一遍）。不在玩家这边放（ADR 068）。
+/// `game-voice.say`：用她的声音合成这一句一次，送进虚拟麦克风；发事件 `game-voice.said`（自带的自动化照它留卡片、让玩家自己也听一遍）。
+/// 不在玩家这边放（ADR 068）。
 pub async fn say(gv: &Arc<GameVoice>, ctx: &Context, args: &Value) -> Result<Value, String> {
-    let entry = ctx
-        .entry()
-        .ok_or("game-voice.say 只经 Kotone 的入口 game_voice.say 调（她、外部 Agent、自动化都用 game_voice.say）")?;
     let text = args.get("text").and_then(Value::as_str).unwrap_or("");
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.chars().count() > MAX_TEXT {
@@ -734,7 +731,7 @@ pub async fn say(gv: &Arc<GameVoice>, ctx: &Context, args: &Value) -> Result<Val
     }
     let me = gv.clone();
     let router = blocking(move || running_router(&me)).await?;
-    let (samples, rate) = entry.synthesize(text).await.map_err(|e| e.message)?;
+    let (samples, rate) = ctx.bridge().synthesize(trimmed).await.map_err(|e| e.message)?;
     let duration_ms = router.say(&samples, rate);
     let bridge = ctx.bridge();
     let data = gv.remember_said(trimmed, now_ms());
@@ -742,14 +739,14 @@ pub async fn say(gv: &Arc<GameVoice>, ctx: &Context, args: &Value) -> Result<Val
         bridge
             .log(
                 LogLevel::Warning,
-                format!("游戏语音：{EVENT_SAID} 没发出去：{e}"),
+                format!("开黑语音：{EVENT_SAID} 没发出去：{e}"),
             )
             .await;
     }
     bridge
         .log(
             LogLevel::Info,
-            format!("游戏语音：对队友说了 {} 个字", trimmed.chars().count()),
+            format!("开黑语音：对队友说了 {} 个字", trimmed.chars().count()),
         )
         .await;
     Ok(json!({"sent": true, "durationMs": duration_ms}))

@@ -1828,7 +1828,7 @@ fn game_voice_offer(overview: String) -> kotone_core::catalog::tool::Offer {
     let schema = json!({"type": "object"});
     kotone_core::catalog::tool::Offer {
         plugin: "game-voice".into(),
-        name: "游戏语音".into(),
+        name: "开黑语音".into(),
         group: None,
         overview,
         tools: vec![
@@ -1837,18 +1837,18 @@ fn game_voice_offer(overview: String) -> kotone_core::catalog::tool::Offer {
                 .side_effects(&["installs-driver", "shows-uac-prompt"]),
             ToolSpec::new("game-voice.default_mic", "默认麦克风", schema.clone())
                 .side_effects(&["writes-system-audio"]),
-            ToolSpec::new("game-voice.test", "试一下", schema)
+            ToolSpec::new("game-voice.test", "试一下", schema.clone())
+                .side_effects(&["speaks-to-teammates"]),
+            ToolSpec::new("game-voice.say", "说给队友听", schema)
+                .instant()
                 .side_effects(&["speaks-to-teammates"]),
         ],
     }
 }
 
-/// 游戏语音搬进插件（ADR 038 第 4 步）、第 4 步 3b 搬上插件桥以后：主会话有哪几个、默认问不问都和以前一样。工具名从
-/// `voice_chat.*` 改成 `game-voice.*`，说给队友听从插件的 `voice_chat.say` 换成地基的入口 `game_voice.say`（断言逐条照旧，名字
-/// 跟着换）；“只在玩家当面要求时说”以前写在插件给她的规矩里，现在写在入口自己的说明里（插件的技能描述里也有，插件那边的测试锁着）。
+/// 开黑语音搬上插件桥并去掉 `[[methods]]` 以后：主会话有 `game-voice.say` 与 `game-voice.status`，默认问不问都和以前一样。
 #[tokio::test]
 async fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
-    use kotone_core::catalog::output::GAME_VOICE;
     let (service, _host) = service();
     let specs = catalog_of(&service);
     let offer = game_voice_offer(String::new());
@@ -1856,20 +1856,17 @@ async fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
     let main: Vec<&str> = catalog
         .entries()
         .iter()
-        .filter(|e| {
-            (e.name.starts_with("game-voice.") || e.name == GAME_VOICE)
-                && crate::catalog::main_offers(e)
-        })
+        .filter(|e| e.name.starts_with("game-voice.") && crate::catalog::main_offers(e))
         .map(|e| e.name.as_str())
         .collect();
-    assert_eq!(main, [GAME_VOICE, "game-voice.status"]);
+    assert_eq!(main, ["game-voice.status", "game-voice.say"]);
     let entry = |name: &str| catalog.get(name).unwrap_or_else(|| panic!("{name}"));
     assert_eq!(
         default_decision(entry("game-voice.status"), &json!({})),
         Decision::Allow
     );
     for (tool, reason) in [
-        (GAME_VOICE, "会用麦克风对游戏里的队友说话"),
+        ("game-voice.say", "会用麦克风对游戏里的队友说话"),
         ("game-voice.test", "会用麦克风对游戏里的队友说话"),
         ("game-voice.default_mic", "会修改 Windows 的默认麦克风"),
     ] {
@@ -1887,9 +1884,9 @@ async fn voice_chat_installs_switches_mics_and_speaks_only_after_asking() {
         Decision::Ask { reason } if reason.contains("VB-CABLE")
     ));
     // 说给队友：只在玩家当面要求时由主会话做（后台没有）
-    assert!(!crate::catalog::subagent_offers(entry(GAME_VOICE)));
-    assert!(entry(GAME_VOICE).description.contains("只在玩家让你说时用"));
+    assert!(!crate::catalog::subagent_offers(entry("game-voice.say")));
     assert!(catalog.get("voice_chat.say").is_none());
+    assert!(catalog.get("game_voice.say").is_none());
 }
 
 // ---------- 工作区、子会话（ADR 022） ----------
@@ -2699,8 +2696,6 @@ const MAIN_TOOLS_BEFORE: &[&str] = &[
 
 /// 1.5 期以后补进主会话的（以前漏了）。
 const MAIN_TOOLS_ADDED: &[&str] = &[
-    // 说到游戏语音里（第 4 步 3b，地基的入口）：接替游戏语音插件的 voice_chat.say（以前它标了马上返回，算在插件那几个里）
-    "game_voice.say",
     // 请玩家粘贴 Key：她的规矩让她用，ADR 029 第二期起却没给她（2026-11-28 补）
     "connections.request_key",
     // 配置目录（ADR 073 第 2 期，2026-12-02 新的能力）：玩家说“推送太频繁了”她当场查最近的输出、查配置、改、撤销

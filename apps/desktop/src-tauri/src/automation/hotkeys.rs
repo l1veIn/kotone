@@ -238,24 +238,25 @@ mod tests {
         );
     }
 
-    /// 第 4 步 3b（ADR 068，审查 1）：绑了游戏语音以前的 `voice_chat.say` 的热键是改名、不是删掉：读配置时改成入口 `game_voice.say`
-    /// （`kotone_core::upgrade::settings`），启动时照别的调工具热键变成一条玩家写的自动化 `tool("game_voice.say", {text = …})`，参数
+    /// 第 4 步 3b（ADR 068，审查 1）：绑了开黑语音以前的 `voice_chat.say` 的热键是改名、不是删掉：读配置时改成 `game-voice.say`
+    /// （`kotone_core::upgrade::settings`），启动时照别的调工具热键变成一条玩家写的自动化 `tool("game-voice.say", {text = …})`，参数
     /// 原样；它会用麦克风对队友说话，要在「自动化」页允许一次（不继承热键上的确认，和别的调工具热键一样），允许以后能按。
     #[test]
     fn a_voice_chat_say_hotkey_becomes_a_game_voice_automation() {
         let mut settings = Settings::default();
+        settings.plugins.entry(kotone_plugin_game_voice::ID.into()).or_default().enabled = Some(true);
         settings.hotkeys.bindings = vec![Binding(serde_json::json!({
             "key": "F6", "id": "v1", "tool": "voice_chat.say", "args": {"text": "集合"}, "confirmed": ["speaks-to-teammates"]
         }))];
         kotone_core::upgrade::settings(&mut settings);
-        assert_eq!(settings.hotkeys.bindings[0].0["tool"], "game_voice.say");
+        assert_eq!(settings.hotkeys.bindings[0].0["tool"], "game-voice.say");
         assert!(
             kotone_core::upgrade::removed_tool_hotkey_notes(&settings.hotkeys.bindings).is_empty()
         );
         let catalog = catalog(&settings);
         let program =
             |tool: &str| crate::foundation::hotkey_bind::program_kind(&settings, &catalog, tool);
-        assert_eq!(program("game_voice.say"), ToolInProgram::NeedsAllow);
+        assert_eq!(program("game-voice.say"), ToolInProgram::NeedsAllow);
         let up = two_kinds_of_hotkeys(&settings.hotkeys, &program, &|_| false, 1).unwrap();
         let [automation] = up.automations.as_slice() else {
             panic!("{:?}", up.automations)
@@ -263,7 +264,7 @@ mod tests {
         assert_eq!(automation.id, "hotkey-v1");
         assert_eq!(
             automation.action.source(),
-            r#"tool("game_voice.say", {text = "集合"})"#
+            r#"tool("game-voice.say", {text = "集合"})"#
         );
         assert_eq!(
             up.bindings[0].0,
@@ -272,11 +273,11 @@ mod tests {
         let CustomState::NeedsAllow(why) = automation_state(&settings, &catalog, automation) else {
             panic!("要先在「自动化」页允许")
         };
-        assert!(why.contains("game_voice.say"), "{why}");
+        assert!(why.contains("game-voice.say"), "{why}");
         let mut allowed = automation.clone();
         allowed.confirmed.insert(
-            "game_voice.say".into(),
-            catalog.get("game_voice.say").unwrap().side_effects.clone(),
+            "game-voice.say".into(),
+            catalog.get("game-voice.say").unwrap().side_effects.clone(),
         );
         assert_eq!(
             automation_state(&settings, &catalog, &allowed),

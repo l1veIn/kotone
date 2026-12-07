@@ -27,7 +27,7 @@ export const VOICE_INPUT_PAGES: Record<string, string> = {
 
 export const voiceInputManifest: PluginManifest = {
   id: VOICE_INPUT_ID,
-  name: "语音输入",
+  name: "语音输入法",
   description: "把你说的话处理一下：屏蔽脏话、润色、翻译；记下识别过的每一句",
   games: [],
   adapter: null,

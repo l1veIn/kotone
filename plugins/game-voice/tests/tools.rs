@@ -170,7 +170,15 @@ async fn host_with(system: Arc<FakeSystem>, root: &Path, fake: Fake) -> FakeHost
 }
 
 async fn host(system: Arc<FakeSystem>, root: &Path) -> FakeHost {
-    host_with(system, root, Fake::default()).await
+    host_with(
+        system,
+        root,
+        Fake {
+            synthesize_tools: vec![gv::TOOL_SAY.into()],
+            ..Fake::default()
+        },
+    )
+    .await
 }
 
 /// 等后台（一启动就开转发、写状态）做完。
@@ -191,20 +199,16 @@ async fn call(host: &FakeHost, tool: &str, args: Value) -> Value {
     out.structured.unwrap()
 }
 
-/// 入口 `game_voice.say` 的方法：在入口回调里合成入口给的那一句、只一次（借的原语只有“合成”，不拿输入锁），送进虚拟麦克风；
-/// 发 `game-voice.said`（这一句、什么时候、连着的最近几句）；不在玩家这边放（没有别的原语、没有别的输出）。
+/// `game-voice.say` 工具：只在宿主标了 `speaks-to-teammates` 的内置插件工具调用里合成并送进虚拟麦克风；
+/// 发 `game-voice.said`（这一句、什么时候、连着的最近几句）；不在玩家这边放。
 #[tokio::test]
-async fn the_entry_method_synthesizes_once_and_sends_it_into_the_virtual_mic() {
+async fn the_say_tool_synthesizes_and_sends_into_the_virtual_mic() {
     let root = tempfile::tempdir().unwrap();
     let system = FakeSystem::new(true);
     let host = host(system.clone(), root.path()).await;
     eventually("转发开起来", || system.route().is_some()).await;
-    assert!(
-        !kotone_plugin::manifest::Entry::GameVoiceSay.holds_lock_throughout(),
-        "说到游戏语音的回调不整段拿锁（3a）"
-    );
     let out = host
-        .call_method("game-voice.say", json!({"text": "我去拿龙"}))
+        .call_tool("game-voice.say", json!({"text": "我去拿龙"}))
         .await
         .unwrap();
     assert!(!out.is_error, "{}", out.text);
@@ -233,7 +237,7 @@ async fn the_entry_method_synthesizes_once_and_sends_it_into_the_virtual_mic() {
     );
 
     // 第二句接着说：recent 带上前一句（自带的自动化照它并进同一张卡片）
-    host.call_method("game-voice.say", json!({"text": "等我一下"}))
+    host.call_tool("game-voice.say", json!({"text": "等我一下"}))
         .await
         .unwrap();
     let events = host.events();
@@ -247,35 +251,44 @@ async fn the_entry_method_synthesizes_once_and_sends_it_into_the_virtual_mic() {
     host.close().await;
 }
 
-/// 不经入口直接调方法的工具：不合成、不送（谁都不该直接调它，清单里 `visible_to` 是空的）；没装 VB-CABLE 时回执说清楚；空话、
+/// 没标 `speaks-to-teammates` 时不能合成；清单里 `visible_to` 含伙伴、自动化、外部 Agent（不直接给页面）；没装 VB-CABLE 时回执说清楚；空话、
 /// 太长的话拒。
 #[tokio::test]
-async fn the_method_tool_only_works_inside_the_entry_and_says_what_is_missing() {
+async fn the_say_tool_requires_speaks_to_teammates_and_says_what_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let unprivileged = host_with(system.clone(), root.path(), Fake::default()).await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    let out = unprivileged
+        .call_tool("game-voice.say", json!({"text": "我去拿龙"}))
+        .await
+        .unwrap();
+    assert!(out.is_error, "{}", out.text);
+    assert!(unprivileged.lent().is_empty());
+    assert!(system.route().unwrap().said.lock().unwrap().is_empty());
+    unprivileged.close().await;
+
     let root = tempfile::tempdir().unwrap();
     let system = FakeSystem::new(true);
     let host = host(system.clone(), root.path()).await;
     eventually("转发开起来", || system.route().is_some()).await;
-    let out = host
-        .call_tool("game-voice.say", json!({"text": "我去拿龙"}))
-        .await
-        .unwrap();
-    assert!(
-        out.is_error && out.text.contains("game_voice.say"),
-        "{}",
-        out.text
-    );
-    assert!(host.lent().is_empty());
-    assert!(system.route().unwrap().said.lock().unwrap().is_empty());
     let manifest = kotone_plugin::Manifest::from_toml(gv::MANIFEST).unwrap();
     let tool = manifest
         .tools
         .iter()
         .find(|t| t.name == gv::TOOL_SAY)
         .unwrap();
-    assert!(tool.visible_to.is_empty());
+    assert_eq!(
+        tool.visible_to,
+        [
+            kotone_plugin::manifest::Audience::Companion,
+            kotone_plugin::manifest::Audience::Automation,
+            kotone_plugin::manifest::Audience::External,
+        ]
+    );
     let too_long = "啊".repeat(201);
     let out = host
-        .call_method("game-voice.say", json!({"text": too_long}))
+        .call_tool("game-voice.say", json!({"text": too_long}))
         .await
         .unwrap();
     assert!(out.is_error);
@@ -284,7 +297,7 @@ async fn the_method_tool_only_works_inside_the_entry_and_says_what_is_missing() 
     let root = tempfile::tempdir().unwrap();
     let host = self::host(FakeSystem::new(false), root.path()).await;
     let out = host
-        .call_method("game-voice.say", json!({"text": "我去拿龙"}))
+        .call_tool("game-voice.say", json!({"text": "我去拿龙"}))
         .await
         .unwrap();
     assert!(
@@ -702,13 +715,19 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
             "{tool}：和以前的 voice_chat.* 一样谁都给"
         );
     }
-    for tool in [gv::TOOL_SAY, gv::TOOL_CLEANUP] {
-        let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
-        assert!(declared.visible_to.is_empty(), "{tool}");
-    }
-    let method = &manifest.methods[0];
-    assert_eq!(method.entry.as_str(), "game_voice.say");
-    assert_eq!(method.tool.as_deref(), Some(gv::TOOL_SAY));
+    let say_declared = manifest.tools.iter().find(|t| t.name == gv::TOOL_SAY).unwrap();
+    assert_eq!(
+        say_declared.visible_to,
+        [Audience::Companion, Audience::Automation, Audience::External],
+        "game-voice.say 给伙伴、自动化、外部 Agent，不直接给页面"
+    );
+    let cleanup_declared = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == gv::TOOL_CLEANUP)
+        .unwrap();
+    assert!(cleanup_declared.visible_to.is_empty(), "{}", gv::TOOL_CLEANUP);
+    assert!(manifest.methods.is_empty(), "不再声明 [[methods]]");
     let event = manifest.event("game-voice.said").unwrap();
     assert!(!event.external, "照旧不给外部 Agent");
     assert!(manifest.state.is_some());
@@ -748,7 +767,7 @@ fn the_skill_carries_the_voice_or_typing_rule_in_its_description() {
         .lines()
         .find_map(|l| l.strip_prefix("description: "))
         .unwrap();
-    for must in ["game_voice.say", "game_chat.send", "打字"] {
+    for must in ["game-voice.say", "game_chat.send", "打字"] {
         assert!(description.contains(must), "{must}");
     }
     assert!(!text.contains("voice_chat."), "旧工具名");
@@ -872,7 +891,11 @@ fn the_card_carries_its_translations() {
         assert_eq!(app.matches(gv::MESSAGES_SLOT).count(), 1);
         assert!(!html.contains(gv::MESSAGES_SLOT));
         let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-        let end = start + html[start..].find(";\n").unwrap();
+        let end = start
+            + html[start..]
+                .find(";\n")
+                .or_else(|| html[start..].find(";\r\n"))
+                .unwrap();
         let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
         assert_eq!(embedded["en"][key], english);
         assert!(!html[start..end].contains("</"));
@@ -907,7 +930,7 @@ fn the_card_carries_its_translations() {
             "{tool}"
         );
     }
-    // “说一句”跑这个插件带的自动化“试说一句”（`kotone.automation.run`，记为玩家）；页面不直接调入口 game_voice.say，也不调插件的方法
+    // “说一句”跑这个插件带的自动化“试说一句”（`kotone.automation.run`，记为玩家）；页面不直接调 game-voice.say
     assert!(gv::HOME_APP.contains("call(\"kotone.automation.run\", { automation: \"try-say\" })"));
     assert!(!gv::HOME_APP.contains("call(\"game_voice.say\""));
     assert!(!gv::HOME_APP.contains(&format!("call(\"{}\"", gv::TOOL_SAY)));
@@ -923,7 +946,7 @@ fn the_card_carries_its_translations() {
             .all(|k| !header.rest.contains_key(*k)),
         "只在页面上点了才跑"
     );
-    assert!(try_say.contains("tool(\"game_voice.say\""));
+    assert!(try_say.contains("tool(\"game-voice.say\""));
 }
 
 /// `game-voice.mics`（只给首页）：录音设备里能写进 `mic_device` 的，不含 CABLE Output，标出 Windows 默认的那个。

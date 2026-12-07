@@ -190,7 +190,7 @@ pub(crate) fn set_models_dir(
         && !runtime::asr_is_remote(&state.settings.read().unwrap());
     if local_running {
         return Err(
-            "本地语音识别正在运行，请先停止再迁移模型目录（「语音输入」页或托盘「卸下本地识别」）"
+            "本地语音识别正在运行，请先停止再迁移模型目录（「语音输入法」页或托盘「卸下本地识别」）"
                 .into(),
         );
     }

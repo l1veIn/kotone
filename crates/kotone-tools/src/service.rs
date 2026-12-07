@@ -1758,7 +1758,6 @@ impl ToolService {
             // 来源写调用方
             catalog::TOOL_DANMAKU
             | catalog::TOOL_CARD
-            | catalog::TOOL_GAME_VOICE
             | catalog::TOOL_OVERLAY_DRAW
             | catalog::TOOL_OVERLAY_CLEAR => self.execute_host(tool, arguments, ctx, timeout_ms),
             t if self.catalog.get(t).is_some_and(catalog::hosted) || self.is_plugin_tool(t) => {

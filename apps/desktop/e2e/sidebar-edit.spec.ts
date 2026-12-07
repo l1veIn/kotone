@@ -134,9 +134,10 @@ test("“去看看：左侧栏 → ⋯” and “音乐” locations open the ed
   // 放歌插件改名「网易云音乐」（交接第十一节第 7 条）：新名字和旧名字都认
   expect(await go("插件 → 网易云音乐")).toEqual({ page: "plugin", id: "music" });
   expect(await go("插件 → 音乐")).toEqual({ page: "plugin", id: "music" });
-  expect(await go("设置 → 插件，或插件 → 英雄联盟 / 游戏语音 / 音乐")).toEqual({ page: "plugins" });
+  expect(await go("设置 → 插件，或插件 → 英雄联盟 / 开黑语音 / 音乐")).toEqual({ page: "plugins" });
   expect(await go("设置 → 插件")).toEqual({ page: "plugins" });
   expect(await go("设置 → 插件 → 英雄联盟")).toEqual({ page: "plugin", id: "lol" });
+  expect(await go("设置 → 插件 → 开黑语音")).toEqual({ page: "plugin", id: "game-voice" });
   expect(await go("设置 → 插件 → 游戏语音")).toEqual({ page: "plugin", id: "game-voice" });
 });
 
@@ -196,7 +197,7 @@ test("every plugin card shows its own logo (plugins/<id>/logo.svg), greyed when 
   await open(page);
   await page.getByTestId("settings-nav-plugins").click();
   const grid = page.getByTestId("plugins-grid");
-  const names: Record<string, string> = { lol: "英雄联盟", "game-voice": "游戏语音", music: "网易云音乐", interpreter: "同传" };
+  const names: Record<string, string> = { lol: "英雄联盟", "game-voice": "开黑语音", music: "网易云音乐", interpreter: "同传" };
   const seen = new Set<string>();
   for (const [id, name] of Object.entries(names)) {
     const logo = grid.getByTestId(`plugins-card-${id}-logo`);

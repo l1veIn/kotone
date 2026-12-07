@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>游戏语音</title>
+<title>开黑语音</title>
 <style>
   :root { color-scheme: light dark; }
   * { box-sizing: border-box; }
@@ -295,7 +295,7 @@
     function render() {
       var s = state.status;
       var busy = state.busy !== "";
-      document.title = t("游戏语音");
+      document.title = t("开黑语音");
       document.getElementById("title").textContent = t("开麦试音");
       document.getElementById("state").textContent = stateText();
       document.getElementById("state-box").className = "state" + (running() ? " routing" : "");
@@ -413,7 +413,7 @@
         if (id !== requestId || stopped) return;
         state.status = null;
         state.result = null;
-        state.loadError = t("读取游戏语音状态失败：{error}", { error: errText(error) });
+        state.loadError = t("读取开黑语音状态失败：{error}", { error: errText(error) });
         render();
       });
     }

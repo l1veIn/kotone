@@ -1,7 +1,7 @@
 --[[kotone
 id = "resend-last"
 name = "重发最近一条"
-description = "把语音输入最近一条有字的识别记录再发一次到现在的游戏聊天（照它原来的频道）。"
+description = "把语音输入法最近一条有字的识别记录再发一次到现在的游戏聊天（照它原来的频道）。"
 hotkey = { press = "tap" }
 default_enabled = true
 ]]

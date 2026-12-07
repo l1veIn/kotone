@@ -805,7 +805,7 @@ fn plugin_automations_follow_the_two_tiers() {
     let card = Request::named(crate::catalog::output::CARD, &[]);
     let ask_player = Request::named(crate::catalog::output::ASK_PLAYER, &[]);
     let chat = Request::named(crate::catalog::output::GAME_CHAT, &[]);
-    let voice = Request::named(crate::catalog::output::GAME_VOICE, &[]);
+    let voice = Request::named(crate::permissions::OUTPUT_GAME_VOICE, &[]);
     let ask = Request::named(crate::catalog::output::ASK, &[]);
 
     // 表里还没有、或者第三方没点过“好”：一样都不能用

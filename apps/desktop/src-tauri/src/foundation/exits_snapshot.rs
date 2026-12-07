@@ -681,6 +681,7 @@ fn frontend_tool_tables_name_real_tools() {
         "voice_chat.install",
         "voice_chat.default_mic",
         "voice_chat.say",
+        "game_voice.say",
         "voice_chat.test",
         "music",
         "voice.listen.stop",

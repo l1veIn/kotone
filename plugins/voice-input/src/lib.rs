@@ -1192,7 +1192,7 @@ async fn send_tool(
                     lines.len(),
                     window,
                     format!(
-                        "前台是 {proc_name}，不在已知游戏方案中：{SWITCH}，或在「语音输入 → 游戏方案」里添加这个游戏"
+                        "前台是 {proc_name}，不在已知游戏方案中：{SWITCH}，或在「语音输入法 → 游戏方案」里添加这个游戏"
                     ),
                 )));
             }

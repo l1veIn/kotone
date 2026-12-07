@@ -156,18 +156,6 @@ impl BuiltinHost for DesktopBuiltins {
             kotone_core::catalog::output::OVERLAY_CLEAR => {
                 crate::foundation::overlay::annotations::clear(&self.app, &self.caller(), arguments)
             }
-            // 说到游戏语音里（第 4 步 3b，地基的入口 game_voice.say）：照方法登记挑方法（游戏语音插件经插件桥登记的），调用方是她
-            kotone_core::catalog::output::GAME_VOICE => {
-                let text = arguments
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .ok_or("text 不能是空的")?;
-                crate::foundation::output::game_voice::say(&self.app, text, self.caller())
-                    .await
-                    .map(|result| result.content)
-            }
             // 卡片（第 4 步 6b，ADR 071：她当同传时 `card {key: "interpreter.match"}` 原地更新“这局的同传”）：只给后台的事（主会话的
             // 回答本来就在聊天里，目录里不给它）；记成“她”放的，带 key 的按这件后台的事分（下一次同传另起一张）
             kotone_core::catalog::output::CARD => {

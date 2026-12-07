@@ -32,14 +32,6 @@ const ALLOWED: &[(&str, &str)] = &[
         "测试：config set 不再认 history.* 配置键",
     ),
     (
-        "crates/kotone-cli/src/mcp.rs",
-        "MCP 快照测试：058 快照以后删掉的 kotone_postprocess_* 工具名",
-    ),
-    (
-        "crates/kotone-core/src/config/foundation.rs",
-        "快照测试：073 以后从内部记录那张表里拿掉的 history / postProcessing",
-    ),
-    (
         "crates/kotone-core/src/config/overrides.rs",
         "注释和测试：以前 postProcessing 整段写的那张表删了",
     ),

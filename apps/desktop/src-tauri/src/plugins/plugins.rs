@@ -760,6 +760,12 @@ async fn run_call(
             "text": format!("「{}」插件关着（在左侧栏的「插件」里可以打开）", manifest.name),
         })));
     }
+    // 说到游戏语音里（ADR 067）：合成费用记给发起这次调用的那一方
+    if super::host::builtin::speaks_to_teammates(tool) {
+        if let Some(text) = arguments.get("text").and_then(Value::as_str) {
+            kotone_core::usage::claim_speech_by(text, caller.clone());
+        }
+    }
     // 这一次调用的范围：调用结束（返回或被取消）`_end` 放掉，交出去的那一份就拿不到这一次的放行了
     let (scope, _end) = gate::CallScope::open(&manifest.id, &caller);
     let scope = scope.players_turn(&caller, players_words).page_call(page);
@@ -1963,19 +1969,19 @@ visible_to = ["page"]
         );
         let off = kotone_core::settings::Settings::default();
         let refused = resolve_page(&off, current_uri("ui://kotone/game-voice/home")).unwrap_err();
-        assert!(refused.contains("「游戏语音」插件关着"), "{refused}");
+        assert!(refused.contains("「开黑语音」插件关着"), "{refused}");
         assert_eq!(hotkey_page(&off, "ui://kotone/game-voice/home"), Err(None));
         let mut on = kotone_core::settings::Settings::default();
         on.plugins.entry("game-voice".into()).or_default().enabled = Some(true);
         assert_eq!(
             resolve_page(&on, current_uri("ui://kotone/game-voice/home")).unwrap(),
-            ("游戏语音".to_string(), Some("game-voice".to_string()))
+            ("开黑语音".to_string(), Some("game-voice".to_string()))
         );
         assert_eq!(
             hotkey_page(&on, " ui://kotone/game-voice/home "),
             Ok(HotkeyPage::Kotone {
                 uri: "ui://game-voice/home".into(),
-                title: "游戏语音".into(),
+                title: "开黑语音".into(),
                 plugin: Some("game-voice".into()),
             })
         );
@@ -2097,6 +2103,22 @@ visible_to = ["page"]
     /// 第 11d 期加的提示词（主会话开放共享世界状态表，玩家 2026-12-05 定的 #2）：主会话“工作方式”末尾一句，比之前去掉。
     const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
 
+    /// Phase 1 统一内置插件显示名（语音输入 → 语音输入法；游戏语音 → 开黑语音），另含 music 新增工具 `music.mode`、`music.seek`（26a3a303），比对夹具时换回去。
+    const PROMPT_REWORDED_IN_PHASE1: &[(&str, &str)] = &[
+        (
+            "- 语音输入法：把你说的话处理一下：屏蔽脏话、润色、翻译；记下识别过的每一句（语音输入法插件：voice-input.filter、voice-input.polish、voice-input.translate）",
+            "- 语音输入：把你说的话处理一下：屏蔽脏话、润色、翻译；记下识别过的每一句（语音输入插件：voice-input.filter、voice-input.polish、voice-input.translate）",
+        ),
+        (
+            "- 开黑语音：她用虚拟麦克风（VB-CABLE）替你在开黑语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行（开黑语音插件：game-voice.status、game-voice.install、game-voice.default_mic）",
+            "- 游戏语音：她用虚拟麦克风（VB-CABLE）替你在游戏语音里对队友说话；你的麦克风也一起转进去，游戏里把麦克风选成 CABLE Output 就行（游戏语音插件：game-voice.status、game-voice.install、game-voice.default_mic）",
+        ),
+        (
+            "（网易云音乐插件：music.player、music.mode、music.seek）",
+            "（网易云音乐插件：music.player）",
+        ),
+    ];
+
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
     #[test]
@@ -2123,7 +2145,11 @@ visible_to = ["page"]
         // 夹具不重新生成
         let mut now = prompt_with_plugins();
         // 第 11c 期（玩家 2026-12-05 定的 #4，ADR 073 施工后修订）：config.set 能开关插件带的自动化，两句换回去
-        for (after, before) in PROMPT_REWORDED_IN_11B.iter().chain(PROMPT_REWORDED_IN_11C) {
+        for (after, before) in PROMPT_REWORDED_IN_11B
+            .iter()
+            .chain(PROMPT_REWORDED_IN_11C)
+            .chain(PROMPT_REWORDED_IN_PHASE1)
+        {
             // 夹具里几份提示词（主会话、后台）都有这一句
             assert!(now.contains(after), "{after}");
             now = now.replace(after, before);

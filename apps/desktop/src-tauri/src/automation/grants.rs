@@ -138,17 +138,32 @@ fn initiator_refusal(
         return Ok(());
     }
     let capability = crate::foundation::catalog::catalog().get(output);
+    let (req_name, effects, effect) = if let Some(cap) = capability {
+        (
+            output,
+            cap.side_effects.iter().map(String::as_str).collect::<Vec<_>>(),
+            Some(cap.effect),
+        )
+    } else if output == permissions::OUTPUT_GAME_VOICE {
+        (
+            kotone_plugin_game_voice::TOOL_SAY,
+            vec!["speaks-to-teammates"],
+            Some(kotone_core::catalog::Effect::External),
+        )
+    } else {
+        (output, Vec::new(), None)
+    };
     let mut worst: Option<(u8, String)> = None;
     for who in initiators {
         let hers = matches!(who, Caller::Companion { .. });
-        let effects: Vec<&str> = match capability {
-            Some(_) if hers && output == kotone_core::catalog::output::ASK => Vec::new(),
-            Some(cap) => cap.side_effects.iter().map(String::as_str).collect(),
-            None => Vec::new(),
+        let effects: Vec<&str> = if hers && output == kotone_core::catalog::output::ASK {
+            Vec::new()
+        } else {
+            effects.clone()
         };
-        let mut request = Request::named(output, &effects);
-        if let Some(cap) = capability.filter(|_| !effects.is_empty()) {
-            request = request.with_effect(cap.effect);
+        let mut request = Request::named(req_name, &effects);
+        if let Some(eff) = effect.filter(|_| !effects.is_empty()) {
+            request = request.with_effect(eff);
         }
         let what = permissions::second_tier_label(output);
         let decision = table.decide(who, &request);
@@ -255,10 +270,11 @@ fn initiator_row(who: &Caller) -> String {
     }
 }
 
-/// 这段程序用到的第二档输出：`chat()` 发到游戏聊天、`tool("game_voice.say")` 说到游戏语音里、`ask()` 叫伙伴（照源码判，注释和
+/// 这段程序用到的第二档输出：`chat()` 发到游戏聊天、`tool("game-voice.say")` 说到游戏语音里、`ask()` 叫伙伴（照源码判，注释和
 /// 字符串里的不算）。
 pub(crate) fn second_tier_used(source: &str) -> Vec<&'static str> {
     use kotone_core::catalog::output;
+    use kotone_core::permissions::OUTPUT_GAME_VOICE;
     let mut used = Vec::new();
     if library::calls(source, "chat") {
         used.push(output::GAME_CHAT);
@@ -266,9 +282,9 @@ pub(crate) fn second_tier_used(source: &str) -> Vec<&'static str> {
     if library::tools_called(source)
         .unwrap_or_default()
         .iter()
-        .any(|t| t == output::GAME_VOICE)
+        .any(|t| t == kotone_plugin_game_voice::TOOL_SAY || t == OUTPUT_GAME_VOICE)
     {
-        used.push(output::GAME_VOICE);
+        used.push(OUTPUT_GAME_VOICE);
     }
     if library::calls(source, "ask") {
         used.push(output::ASK);
@@ -314,9 +330,10 @@ pub(crate) fn output_gate_now(
     output_gate(&permissions::store::table(), caller, initiators, output)
 }
 
-/// 这个工具是不是“说到游戏语音里”（入口 `game_voice.say`、插件的标了 `speaks-to-teammates` 的这类用麦克风对队友说话的）。
+/// 这个工具是不是“说到游戏语音里”（`game-voice.say`、插件的标了 `speaks-to-teammates` 的这类用麦克风对队友说话的）。
 pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> bool {
-    entry.name == kotone_core::catalog::output::GAME_VOICE
+    entry.name == kotone_plugin_game_voice::TOOL_SAY
+        || entry.name == kotone_core::permissions::OUTPUT_GAME_VOICE
         || entry
             .side_effects
             .iter()
@@ -545,9 +562,10 @@ pub(crate) fn view(
             let voice = info
                 .as_ref()
                 .is_some_and(|i| i.side_effects.iter().any(|e| e == "speaks-to-teammates"))
-                || name == output::GAME_VOICE;
+                || name == kotone_plugin_game_voice::TOOL_SAY
+                || name == permissions::OUTPUT_GAME_VOICE;
             if voice {
-                note(output::GAME_VOICE, &automation.name);
+                note(permissions::OUTPUT_GAME_VOICE, &automation.name);
             }
             match tools.iter_mut().find(|(n, _)| *n == name) {
                 Some((_, names)) => names.push(automation.name.clone()),

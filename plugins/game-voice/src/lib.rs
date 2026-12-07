@@ -71,7 +71,7 @@ pub const TOOL_DEFAULT_MIC: &str = "game-voice.default_mic";
 pub const TOOL_TEST: &str = "game-voice.test";
 /// 只给首页：能写进设置 `mic_device` 的录音设备。
 pub const TOOL_MICS: &str = "game-voice.mics";
-/// 入口 `game_voice.say` 的方法（谁都不直接调）。
+/// 对队友说话的工具。
 pub const TOOL_SAY: &str = "game-voice.say";
 /// 卸载时调（清单 `[declares] cleanup`）。
 pub const TOOL_CLEANUP: &str = "game-voice.cleanup";
@@ -81,7 +81,7 @@ pub const OLD_TOOLS: &[(&str, &str)] = &[
     ("voice_chat.status", TOOL_STATUS),
     ("voice_chat.install", TOOL_INSTALL),
     ("voice_chat.default_mic", TOOL_DEFAULT_MIC),
-    ("voice_chat.say", "game_voice.say"),
+    ("voice_chat.say", TOOL_SAY),
     ("voice_chat.test", TOOL_TEST),
 ];
 

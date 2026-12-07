@@ -26,7 +26,7 @@
 | 唤醒 | 角色页的一个分页：呼叫键、按下以后（自动 / 按住说话 / 说一句就走 / 录音笔 / 一直听）、快捷指令、语音唤醒、聊天页的呼叫按钮。旧说法“怎么叫她”（2026-11-25 以前它是「设置」的一页） | `设置 → 怎么叫她` | 分页 ID `call` | Wake-up |
 | 交互 | 角色页的一个分页：悬浮窗（显示悬浮窗、来卡片时弹出小窗、气泡 / 小窗停留多久、小窗宽度和最高、位置）、声音与弹幕（回答方式）（ADR 043 D6）。原来的“自动卡片”总开关去掉了（ADR 068 收尾连旧值也不读了）：插件的卡片由它自带的自动化放，在「自动化」页开关。旧说法“她怎么回答”（以前在「设置」里）。她用的模型不在这里，在聊天页输入框旁 | `设置 → 她怎么回答` | 分页 ID `reply` | Interaction |
 | 她用的模型 | 聊天页输入框旁的小菜单：她用哪条 API 连接里的哪个模型（照 DeepSeek Harness 的输入框）。2026-11-21 挪进过设置，2026-11-25 玩家要放回聊天页 | （见“她”） | `assistant.connectionId`、连接的 `model` | Her model |
-| 插件 | 装在她身上的一块本事：有自己的页面、工具和开关（英雄联盟、语音输入、网易云音乐……，ADR 038）。照 MCP Apps：她只调用插件的工具或打开它的页面。“应用”在界面里指 Kotone 自己（“桌面应用”），所以插件不叫应用，也不叫 App；浏览器里装的叫“扩展”。每个插件有自己的 logo（原创，不用网易云、拳头这类别人的商标；第三方 MCP 服务器用它自己声明的图标，ADR 039） | | `plugins/<id>`、`kotone-plugin` | plugin |
+| 插件 | 装在她身上的一块本事：有自己的页面、工具和开关（英雄联盟、语音输入法、网易云音乐、开黑语音……，ADR 038）。照 MCP Apps：她只调用插件的工具或打开它的页面。“应用”在界面里指 Kotone 自己（“桌面应用”），所以插件不叫应用，也不叫 App；浏览器里装的叫“扩展”。每个插件有自己的 logo（原创，不用网易云、拳头这类别人的商标；第三方 MCP 服务器用它自己声明的图标，ADR 039） | | `plugins/<id>`、`kotone-plugin` | plugin |
 | 第三方插件 | 玩家自己加进来的别人的 MCP 服务器（插件页上粘贴配置，或者从 Claude Desktop、VS Code 导入）。一个服务器就是一个插件，开关、卡片和内置的一样；它的工具名是 `<名字>.<工具>`，结果只当数据（别人写的），只在 Kotone 里用、不转给外部 Agent（MCP 方案第 2 期）。代码里叫远程插件 | | `kotone-remote-plugin`、`KOTONE_HOME/mcp.json` | third-party plugin |
 | 信任（第三方插件） | 加第三方插件时的那一次确认：看清它会在你电脑上运行什么程序、或者连哪个网址，要哪些 Key。信任以后，它说只读的工具不再先问；配置改了要重新信任。没标只读的工具照样第一次先问，可以选“总是允许” | | `plugins.<id>.settings.trusted`、`third-party-action`、`third-party-read` | trust |
 | 内置浏览器 / 网页 | 聊天页右侧栏的“网页”标签：你自己能上网，她在后台的事里也用它打开网页（ADR 031）。它留在本体，不是插件；“设置 → 浏览器”里有开关（默认开），关掉后右侧栏没有“网页”、她也不再打开网页（ADR 038） | | `browser.enabled`、`browser.*` | built-in browser / Web |
@@ -46,7 +46,7 @@
 | 服务商 | DeepSeek、阿里云百炼、火山等 | `提供商`、`厂商` | `provider` | provider |
 | 回答方式 | 她的回答和提醒用 语音 / 弹幕 / 两种都用 | `提醒方式`、`播报方式`、`回复方式` | `output.defaultDelivery` | reply mode (voice / floating text) |
 | 声音 / 语音合成 | 她的声音（音色、语速、音量）；只在角色页「交互 → 声音与弹幕」一处配：选服务商、就地填 Key、选声音（ADR 048）。“语音合成”只用在模型分类和工具上 | `TTS`、`朗读` | `tts*`、`SpeechOutput` | voice / text-to-speech |
-| 语音识别 | 把说的话变成字（本地 / 在线）。只有一份，在本体：呼叫、语音输入、同传都用它，同一个模型只加载一份（ADR 039 D2）。“语音输入”是另一件事：说的话直接打进游戏聊天框 | `ASR`、`转写`、`听写` | `stt*`、`asr*` | speech recognition |
+| 语音识别 | 把说的话变成字（本地 / 在线）。只有一份，在本体：呼叫、语音输入法、同传都用它，同一个模型只加载一份（ADR 039 D2）。“语音输入”是另一件事：说的话直接打进游戏聊天框（插件「语音输入法」） | `ASR`、`转写`、`听写` | `stt*`、`asr*` | speech recognition |
 | 同传 | 插件（ADR 021、038）：她在后台听你指定的程序（游戏、Discord、KOOK……，按程序录音）里队友说的话——不是你的麦克风，也录不到她自己；开了“翻我说的话”（自带的自动化“开始翻我说的话”，默认关）时也听你的麦克风，把你说的翻给队友——一句一句翻成你的语言，用气泡（默认，悬浮窗里一行）或弹幕显示，并记进聊天里一局一张的“这局的同传”卡片（她照同传技能用地基的输出 card 放，ADR 071；第 4 步 6c 以前是插件自己放的）。首页上开始前写明识别能不能用。识别用本体的语音识别：你选的识别听得懂外语（自动判语种的在线识别，或本地 SenseVoice）就用它，否则用本地 SenseVoice（中英日韩粤）；用在线识别时队友的每一句都会发给它识别、每句计费。停止本地语音识别时，用本地识别的同传一起停（ADR 039 实施记录“同传用本体的识别”） | | `plugins/interpreter`、`hearing.listen_app` / `hearing.listen_mic`、`foundation/hearing/app_audio.rs`、`kotone_stt::listen` | interpreter |
 | 对话 | 和她的一段对话（对话列表里的一项）；“聊天”只用在聊天页、聊天窗口、游戏聊天框 | `会话` | `Conversation` | conversation (聊天 = chat) |
 | 自动化 | 替你持续或稍后做事。每个自动化都是一段程序（ADR 045）：按键、点鼠标、看画面、发到游戏聊天的会**操作游戏窗口**（运行前要切到游戏，▶ 先倒数）；要告诉你就在程序里说一句、出弹幕、放一行字，要她看着办就交给她（**会叫她**，每运行一次花一次 AI 调用），程序里不写就安静。新建时先选一个样子：说一句 / 放一行字 / 让{name}做 / 空白程序，还有常用的提醒（X 秒之后提醒我）和按键连点类（连发、连点鼠标、按住一个键、连招、定时喊话、看到文字 / 颜色就按）；选了才生成一条你自己的，样子本身不在列表里。Kotone 自己不带任何自动化，插件带的在列表里按插件分组。以前的“播报”“让她做”两种动作已经没有了（旧的打开时转成程序），“让{name}做”只剩模板名。程序还能**调工具**（ADR 046）：`tool("名字", {…})`，名字直接写；往游戏里打字、按键的不调工具，用程序自己的写法；结果是别人写的字的工具只回一个状态。要问的工具要你在「自动化」页**允许**一次（见“确认”），没允许的标“等你确认”，调不了的（插件关着、权限里禁止）标“用不了” | `脚本` | `automation.*`、`ProgramUses`（`usesWindow` / `asks`）、`tool()`、`tools[]` / `needsConfirm` | automation |
@@ -93,7 +93,7 @@
 | 外部 Agent | 从外面接进来的第四个调用方（Claude、Codex、DSH……），用 Kotone 干活，不给 Kotone 提供能力 | 工具服务 `kotone-tools`（默认关，`toolService.enabled`）、`kotone.exe mcp`、命令行。`assistant.route = agent` 时呼叫的话交给它（`user.request`） | external agent |
 | 共享资源 / 管家 | 共享资源：全进程（或全屏、全机）只有一份、又有两个以上的用户要用的东西，例如热键、往游戏里输入、麦克风、扬声器、屏幕上的位置和前台、语音识别。管家：拥有它的那一处代码，“能不能用、谁先用”只写在那里 | 例如输入锁 `InputLock`、热键表 `hotkey_table` | shared resource / owner |
 | 输入锁 | 往游戏里按键、打字的几路共用的一把锁：一条发言、一次 `game.act`、程序里的每一下各拿一次，后来的排队 | `InputLock`；占着的是谁用调用方 `Caller`、在做什么用 `InputUse`（`InputHolder`，ADR 057），宿主只有一份 | input lock |
-| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`，现在只有 `kotone.call`、`kotone.stop`（插件按热键做的事是它自带的自动化，例如语音输入的“语音输入”`voice-input.talk`，热键表里那一行是运行这条自动化；ADR 068 收尾删了清单里的命令登记）。热键表：每条是 键 + 命令，或者玩家自己加的（`command: kotone.call` + `say` 叫伙伴带一句话、`automation` 运行一条自动化，可选 `press: hold` 按住，ADR 063）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
+| 命令 / 热键表 | 命令：能绑热键的一件事，`<来源>.<命令 id>`，现在只有 `kotone.call`、`kotone.stop`（插件按热键做的事是它自带的自动化，例如语音输入法的“语音输入”`voice-input.talk`，热键表里那一行是运行这条自动化；ADR 068 收尾删了清单里的命令登记）。热键表：每条是 键 + 命令，或者玩家自己加的（`command: kotone.call` + `say` 叫伙伴带一句话、`automation` 运行一条自动化，可选 `press: hold` 按住，ADR 063）。界面上不说“命令” | `hotkeys.bindings`；旧字段（`hotkey.key`、`channelCycleHotkey`……、`quickMessages`）是它的镜像 | command / hotkey table |
 | 主会话 | 玩家唯一看得到的对话，语音和打字共用一段、共用一小套马上出结果的工具。界面上就叫“对话” | `kotone_agent::catalog::main_offers` | main conversation |
 | 后台的事 | 主会话交出去的慢的、多步的事，聊天里是一张卡片。代码里叫子代理，界面上不这么说 | `agent.start`、`Subagent`、`kotone_agent::subagents`；它能用的命令和文件工具在 `kotone-exec` | background task |
 
@@ -102,7 +102,7 @@
 | 中文 / English | 代码名 | 含义与边界 |
 | --- | --- | --- |
 | 呼叫 / Call | `assistant_call`、`call_hotkey()`、`HK_ASSISTANT`、`call.rs` | 叫她听你说。触发：呼叫键、唤醒词、聊天页的呼叫按钮、快捷指令。默认呼叫键 `Ctrl+Backquote`（`DEFAULT_CALL_HOTKEY`）；新装的方式是自动（`CallMode::Auto`） |
-| 语音输入 / Voice input | `plugins/voice-input`、`Orchestrator`、`hotkey.key` | 说话，原话打进游戏聊天框，不经过她。默认键 `CapsLock`、按住说话。现在是一个插件，自己管输入条、文字处理、频道；锚点要把它改成一条插件自带的自动化 |
+| 语音输入法 / Voice input | `plugins/voice-input`、`Orchestrator`、`hotkey.key` | 说话，原话打进游戏聊天框，不经过她。默认键 `CapsLock`、按住说话。现在是一个插件，自己管文字处理、游戏方案、频道和自带的自动化 |
 | 停下 / Stop | `kotone_core::stop`、`stop::stop_everything`、`automationStopHotkey` | 停掉一切正在碰玩家的事（ADR 062 的七件，照顺序）：说话队列清空、输入锁收回、自动化（运行中的全停，等待中绑了游戏窗口的取消，等待中的提醒留着）、她这一轮和后台的事、正在发的游戏聊天。标了“玩家开的”（`player_started`：玩家刚在插件页面上点了、或她处理玩家亲口的话时开的，宿主核对；同传 `agent.start` 带 `playerStarted`、音乐 `Host::mark_player_started`）的不停。外部 Agent 正在进行的调用返回 `STOPPED_BY_PLAYER`，总线发 `kotone.stopped`；正在执行的插件入口回调取消、插件的 `stop` 钩子调一遍（ADR 062 第 3 期） |
 | 加载 / 卸下 / Load / Unload | `hearing::load` / `hearing::unload`（工具 `hearing.load` / `hearing.unload`）、`ui.autoStart` | 只和本地语音识别有关：把本地识别模型加载进内存 / 释放。托盘写“加载 / 卸下本地识别”；设置页的按钮这一期照旧写“启动 / 停止本地语音识别”（ADR 056 第 1 期）；启停的热键 ADR 063 第 2 期删了，只在托盘和「设置 → 模型」里点 |
 | 听 / Hearing | `kotone_stt::hearing::Hearing`、`HearingStatus`、`LocalModelPhase`、`foundation/hearing/` | 地基的“听”（ADR 056）：麦克风、识别引擎注册表、识别会话。`ready` = 现在能听（在线识别有 Key / 本地模型加载了），呼叫、唤醒、追问、同传都只问它；`LocalModelPhase`（unloaded → loading → loaded → unloading）只描述本地模型，不管热键（热键一直登记着，没就绪时要听的键照常传给游戏、按了提示）。`HearingStatus.asrLocal` 区分本地 / 在线。以前叫“运行时”（`RuntimePhase`） |

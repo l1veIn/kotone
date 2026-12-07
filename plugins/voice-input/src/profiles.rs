@@ -257,7 +257,7 @@ impl InputProfile {
             return Ok(default);
         }
         Err(format!(
-            "「{}」的聊天设置里没有「{}」频道，这次没发：可以在「语音输入 → 游戏方案」里给它加一个",
+            "「{}」的聊天设置里没有「{}」频道，这次没发：可以在「语音输入法 → 游戏方案」里给它加一个",
             self.name,
             channel_label(id)
         ))
@@ -1144,11 +1144,11 @@ pub fn import_old_profiles(
             Ok(_) => {
                 let mut note = if base.is_some() {
                     format!(
-                        "「{name}」你改过的{}已迁入「语音输入 → 游戏方案」",
+                        "「{name}」你改过的{}已迁入「语音输入法 → 游戏方案」",
                         what.join("、")
                     )
                 } else {
-                    format!("你自己加的「{name}」已迁入「语音输入 → 游戏方案」")
+                    format!("你自己加的「{name}」已迁入「语音输入法 → 游戏方案」")
                 };
                 if clamped {
                     note.push_str(&format!(
@@ -1163,7 +1163,7 @@ pub fn import_old_profiles(
             }
             Err(error) => {
                 notes.push(Said::error(format!(
-                    "「{name}」的{}没迁入语音输入方案（{error}），照默认方案",
+                    "「{name}」的{}没迁入语音输入法方案（{error}），照默认方案",
                     what.join("、")
                 )));
             }

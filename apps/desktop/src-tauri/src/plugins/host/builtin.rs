@@ -583,6 +583,16 @@ pub fn sends_data_out(tool: &str) -> bool {
     BUILTINS.iter().any(|b| b.data_egress.contains(&tool))
 }
 
+/// 这个工具的副作用标了 `speaks-to-teammates`（用麦克风在语音里对队友说话：开黑语音的 `game-voice.say`）：
+/// 插件只在调这样的工具时能经桥合成当前角色的声音（`kotone/voice.synthesize`）。
+pub fn speaks_to_teammates(tool: &str) -> bool {
+    BUILTINS.iter().any(|b| {
+        b.side_effects
+            .iter()
+            .any(|(name, effects)| *name == tool && effects.contains(&"speaks-to-teammates"))
+    })
+}
+
 /// 这个工具的副作用标了 `input`（替玩家往游戏里打字、按键：语音输入的重发）：插件只在调这样的工具时能经桥发到游戏聊天
 /// （`kotone/game_chat.send`，ADR 070 第 2 期审查后）。
 pub fn types_into_games(tool: &str) -> bool {
@@ -1431,7 +1441,7 @@ mod tests {
             .iter()
             .find(|p| p.id == "voice-input")
             .expect("语音输入包成了老插件");
-        assert_eq!(adapter.name, "语音输入");
+        assert_eq!(adapter.name, "语音输入法");
         let tools = adapter.tools();
         let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
@@ -1737,7 +1747,7 @@ mod tests {
         assert_eq!(library["library"], true);
         // 语音输入的四页（概览、识别记录、文字处理、游戏方案）；不是游戏库
         let voice = describe(find("voice-input").unwrap());
-        assert_eq!(voice["i18n"]["messages"]["en"]["语音输入"], "Voice input");
+        assert_eq!(voice["i18n"]["messages"]["en"]["语音输入法"], "Voice input");
         assert_eq!(
             voice["pages"],
             json!([
@@ -1753,7 +1763,7 @@ mod tests {
         let game_voice = describe(find("game-voice").unwrap());
         assert_eq!(
             game_voice["pages"],
-            json!([{"uri": "ui://game-voice/home", "title": "游戏语音"}])
+            json!([{"uri": "ui://game-voice/home", "title": "开黑语音"}])
         );
         assert_eq!(
             game_voice["oldPages"],
@@ -1769,13 +1779,13 @@ mod tests {
         assert_eq!(moved_page("ui://game-voice/home"), None);
         assert_eq!(
             page_of("ui://game-voice/home"),
-            Some(("game-voice".to_string(), "游戏语音".to_string()))
+            Some(("game-voice".to_string(), "开黑语音".to_string()))
         );
         assert_eq!(page_of("ui://game-voice/cards/said"), None);
         // 工具的名字（聊天里工具那一行、后台的事、「设置 → 权限」那一列找不到中文名时用，ADR 066“国际化”经 `i18n` 翻译）
         let tools = game_voice["tools"].as_array().unwrap();
         assert!(tools.contains(&json!({"name": "game-voice.install", "title": "安装虚拟麦克风"})));
-        assert!(tools.contains(&json!({"name": "game-voice.status", "title": "游戏语音的状态"})));
+        assert!(tools.contains(&json!({"name": "game-voice.status", "title": "开黑语音的状态"})));
         assert!(game_voice.get("sidebar").is_none());
         // 网易云音乐（第 4 步 4b）：音乐页、左侧栏底部的小播放条（`[sidebar]`）；两个旧地址（音乐页、以前推送的登录卡片）
         let music = describe(find("music").unwrap());

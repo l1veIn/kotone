@@ -404,13 +404,13 @@ fn saved_programs_calling_voice_chat_tools_are_rewritten_on_open() {
     let renamed = library.get("auto-1").unwrap();
     assert_eq!(
         renamed.action.source(),
-        "tool('game_voice.say', { text = '集合' }) tool('game-library.launch')"
+        "tool('game-voice.say', { text = '集合' }) tool('game-library.launch')"
     );
     assert_eq!(renamed.renamed_in.as_deref(), Some("0.2.0"));
     assert_eq!(
         renamed.confirmed,
         effects(&[
-            ("game_voice.say", &["speaks-to-teammates"]),
+            ("game-voice.say", &["speaks-to-teammates"]),
             ("game-library.launch", &["launches-program"])
         ]),
         "确认跟到新名字上"
@@ -420,7 +420,7 @@ fn saved_programs_calling_voice_chat_tools_are_rewritten_on_open() {
     assert!(saved["automations"][0]["action"]["source"]
         .as_str()
         .unwrap()
-        .starts_with("tool('game_voice.say'"));
+        .starts_with("tool('game-voice.say'"));
     let notes = library.rename_events(&[], &|_| false).unwrap().unwrap();
     assert!(notes.tools_gone.is_empty(), "{:?}", notes.tools_gone);
 }
