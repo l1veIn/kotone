@@ -20,6 +20,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::changer::{ChangerConfig, CompositeVoiceProcessor, MicProcessor};
 use crate::devices::{self, InputChoice, Resampler};
+use crate::rvc::processor::RvcTelemetry;
+use crate::rvc::RvcMetrics;
 
 /// 麦克风缓冲最多多少毫秒（超出丢最旧的）。
 pub const MAX_MIC_LATENCY_MS: u32 = 200;
@@ -153,6 +155,7 @@ struct Shared {
 
 pub struct VoiceRouter {
     shared: Arc<Shared>,
+    rvc_telemetry: Arc<RvcTelemetry>,
     rate: u32,
     /// 系统默认设备有时是虚拟线，保留这次真正打开的物理设备名。
     pub active_mic: Option<String>,
@@ -449,11 +452,13 @@ fn open(config: &RouterConfig, shared: &Arc<Shared>) -> Result<OpenedRoute, Stri
 impl VoiceRouter {
     /// 打开设备开始转发；设备打不开时返回原因。
     pub fn start(config: RouterConfig) -> Result<Self, String> {
-        let processor: Box<dyn MicProcessor> = Box::new(CompositeVoiceProcessor::new(
+        let composite = CompositeVoiceProcessor::new(
             48_000,
             config.changer.clone(),
             config.data_dir.clone(),
-        ));
+        );
+        let rvc_telemetry = composite.telemetry();
+        let processor: Box<dyn MicProcessor> = Box::new(composite);
         let shared = Arc::new(Shared {
             mixer: Mutex::new(Mixer::new(48_000)),
             processor: Mutex::new(processor),
@@ -498,6 +503,7 @@ impl VoiceRouter {
         match ready_rx.recv() {
             Ok(Ok((rate, active_mic))) => Ok(Self {
                 shared,
+                rvc_telemetry,
                 rate,
                 active_mic,
                 stop,
@@ -542,6 +548,11 @@ impl VoiceRouter {
     /// 实时麦克风输入电平（`0.0..=1.0`）。
     pub fn mic_level(&self) -> f32 {
         f32::from_bits(self.shared.mic_level.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    /// 实时 RVC 推理遥测指标（无锁读取，不阻塞音频线程）。
+    pub fn rvc_metrics(&self) -> RvcMetrics {
+        self.rvc_telemetry.snapshot()
     }
 
     /// 通知路由琴音是否在本地出声（触发平滑闪避包络）。

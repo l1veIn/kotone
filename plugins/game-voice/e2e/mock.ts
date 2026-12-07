@@ -52,6 +52,12 @@ export const gameVoiceBridge = {
     { name: "game-voice.say", title: "说给队友听" },
     { name: "game-voice.changer_set", title: "设置变声器" },
     { name: "game-voice.changer_status", title: "变声器状态" },
+    { name: "game-voice.rvc_download", title: "下载 RVC 组件" },
+    { name: "game-voice.rvc_cleanup", title: "清理 RVC 组件" },
+    { name: "game-voice.rvc_voice_import", title: "导入 RVC 声线" },
+    { name: "game-voice.rvc_voice_rename", title: "重命名 RVC 声线" },
+    { name: "game-voice.rvc_voice_delete", title: "删除 RVC 声线" },
+    { name: "game-voice.rvc_voice_update", title: "调整 RVC 声线参数" },
     { name: "game-voice.cleanup", title: "改回默认麦克风" },
   ],
   oldPages: { "ui://kotone/game-voice/home": HOME_PAGE, "ui://kotone/game-voice/said": SAID_CARD },
@@ -61,7 +67,7 @@ const EVERYONE: PluginVisibility[] = ["model", "app"];
 export const gameVoiceTools: { name: string; needs: string[]; visibility: PluginVisibility[]; page: string | null }[] = [
   ...["status", "install", "default_mic", "test", "changer_set", "changer_status"].map((n) => ({ name: `game-voice.${n}`, needs: [], visibility: EVERYONE, page: null })),
   { name: "game-voice.say", needs: [], visibility: ["model"] as PluginVisibility[], page: null },
-  { name: "game-voice.mics", needs: [], visibility: ["app"], page: null },
+  ...["mics", "rvc_download", "rvc_cleanup", "rvc_voice_import", "rvc_voice_rename", "rvc_voice_delete", "rvc_voice_update"].map((n) => ({ name: `game-voice.${n}`, needs: [], visibility: ["app"] as PluginVisibility[], page: null })),
 ];
 
 /** 插件页「设置」里宿主照清单画的表单（后端 `plugin_settings_form` 的样子，和 plugin.toml 的字段一致）。 */
@@ -76,11 +82,12 @@ export function gameVoiceSettingsForm() {
       { key: key("include_mic"), kind: "boolean", label: "混入我的麦克风", description: "开着：你的真麦克风一起转进虚拟麦克风，游戏里只选 CABLE Output 也能正常开麦；关了：虚拟麦克风里只有她的声音", default: true, required: false, common: true, tags: ["麦克风", "转发", "混音"] },
       { key: key("mic_device"), kind: "string", label: "我的麦克风", description: "转发哪个录音设备：default = 跟随 Windows 默认（默认被改成 CABLE Output 时改用上一个默认的真麦克风），或者写设备名", default: "default", required: false, common: true, showIf: withMic, tags: ["麦克风", "设备"] },
       { key: key("mic_gain"), kind: "number", label: "我的麦克风音量", description: "转进虚拟麦克风时你自己声音的音量，百分比（100 = 原样，最大 400）", default: 100, min: 0, max: 400, required: false, common: true, showIf: withMic, tags: ["音量", "麦克风"] },
+      { key: key("changer_mode"), kind: "enum", label: "变声模式", description: "实时变声模式：off 原声（关闭）、dsp 音效预设、rvc AI 变声（RVC）", default: "off", options: ["off", "dsp", "rvc"], required: false, common: true, tags: ["变声", "模式"] },
       { key: key("changer_preset"), kind: "enum", label: "变声预设", description: "实时变声效果：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响", default: "off", options: ["off", "loli", "uncle", "robot", "radio", "ethereal"], required: false, common: true, tags: ["变声", "音效"] },
       { key: key("changer_pitch"), kind: "number", label: "音高微调（半音）", description: "在预设基础上额外微调音高，范围 -12 到 +12 半音（0 = 不微调）", default: 0, min: -12, max: 12, required: false, common: true, tags: ["变声", "音高"] },
       { key: key("changer_monitor"), kind: "boolean", label: "本地耳返试听", description: "把变声后的麦克风声音同时送到默认播放设备试听（建议佩戴耳机，以免公放形成回环啸叫）", default: false, required: false, common: true, tags: ["变声", "耳返"] },
     ],
-    values: { include_mic: true, mic_device: "default", mic_gain: 100, changer_preset: "off", changer_pitch: 0, changer_monitor: false },
+    values: { include_mic: true, mic_device: "default", mic_gain: 100, changer_mode: "off", changer_preset: "off", changer_pitch: 0, changer_monitor: false },
     secrets: {},
   };
 }
@@ -102,19 +109,118 @@ const PRESET_INFO: Record<string, { label: string; baseSemitones: number }> = {
   radio: { label: "无线电", baseSemitones: 0 },
   ethereal: { label: "空灵混响", baseSemitones: 0 },
 };
-const preview = { installed: false, defaultIsCable: false, restorable: false, preset: "off", pitchSemitones: 0, monitor: false };
+type MockVoiceParams = {
+  pitchSemitones: number;
+  rmsMixRate: number;
+  silenceThresholdDb: number;
+  f0Engine: "fcpe" | "rmvpe";
+  device: "auto" | "cpu";
+};
+type MockVoice = {
+  id: string;
+  name: string;
+  modelPath: string;
+  sampleRate: number;
+  description: string;
+  signatureSummary: string;
+  source: string;
+  createdAtMs: number;
+  verified: boolean;
+  params: MockVoiceParams;
+};
+
+const defaultVoiceParams = (): MockVoiceParams => ({
+  pitchSemitones: 0,
+  rmsMixRate: 0.25,
+  silenceThresholdDb: -50,
+  f0Engine: "fcpe",
+  device: "auto",
+});
+
+const preview = {
+  installed: false,
+  defaultIsCable: false,
+  restorable: false,
+  mode: "off" as "off" | "dsp" | "rvc",
+  preset: "off",
+  pitchSemitones: 0,
+  monitor: false,
+  rvc: {
+    runtimeReady: false,
+    contentvecReady: false,
+    fcpeReady: false,
+    rmvpeReady: false,
+    downloadState: { status: "idle" } as Record<string, unknown>,
+    activeVoiceId: null as string | null,
+    voices: [] as MockVoice[],
+    activeParams: defaultVoiceParams(),
+    inferMs: 0,
+    activeDevice: null as string | null,
+    fallbackCount: 0,
+    silenceSkipped: 0,
+  },
+};
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ok = (data: unknown): PluginToolResult =>
   ({ content: { status: "ok", text: JSON.stringify(data) }, structuredContent: data as Record<string, unknown> });
 
-type Prefs = { include_mic?: unknown; mic_device?: unknown; mic_gain?: unknown; changer_preset?: unknown; changer_pitch?: unknown; changer_monitor?: unknown };
+type Prefs = { include_mic?: unknown; mic_device?: unknown; mic_gain?: unknown; changer_mode?: unknown; changer_preset?: unknown; changer_pitch?: unknown; changer_monitor?: unknown };
+
+function syncRvcTelemetry() {
+  if (preview.mode === "rvc" && preview.rvc.activeVoiceId && preview.rvc.runtimeReady && preview.rvc.contentvecReady && preview.rvc.fcpeReady) {
+    const cpu = preview.rvc.activeParams.device === "cpu";
+    preview.rvc.activeDevice = cpu ? "CPU" : "DirectML";
+    preview.rvc.inferMs = cpu ? 28 : 14;
+    preview.rvc.silenceSkipped = 3;
+    preview.rvc.fallbackCount = 0;
+  } else {
+    preview.rvc.activeDevice = null;
+    preview.rvc.inferMs = 0;
+  }
+}
+
+function rvcState(): Record<string, unknown> {
+  const active = preview.rvc.voices.find((v) => v.id === preview.rvc.activeVoiceId) ?? null;
+  const demoInstalled = preview.rvc.voices.some((v) => v.id === "kikoto-mahiro-v2");
+  return {
+    runtimeReady: preview.rvc.runtimeReady,
+    contentvecReady: preview.rvc.contentvecReady,
+    fcpeReady: preview.rvc.fcpeReady,
+    rmvpeReady: preview.rvc.rmvpeReady,
+    modelsReady: preview.rvc.contentvecReady && preview.rvc.fcpeReady,
+    downloadState: preview.rvc.downloadState,
+    activeVoiceId: active ? active.id : null,
+    activeVoiceName: active ? active.name : null,
+    needsVoice: !active,
+    voices: preview.rvc.voices,
+    demoVoices: [
+      {
+        id: "kikoto-mahiro-v2",
+        name: "黄琴まひろ（开源示例 RVC v2）",
+        description: "w-okada 开源 RVC v2 示例声线（40kHz，下载后自动校验 ONNX 签名）",
+        sampleRate: 40000,
+        installed: demoInstalled,
+      },
+    ],
+    inferMs: preview.rvc.inferMs,
+    activeDevice: preview.rvc.activeDevice,
+    fallbackCount: preview.rvc.fallbackCount,
+    silenceSkipped: preview.rvc.silenceSkipped,
+    workerRunning: preview.mode === "rvc" && !!active && preview.rvc.runtimeReady,
+    lastError: null,
+    activeParams: preview.rvc.activeParams,
+  };
+}
 
 function changerState(): Record<string, unknown> {
+  syncRvcTelemetry();
   const meta = PRESET_INFO[preview.preset] ?? PRESET_INFO.off;
   const effective = Math.max(-12, Math.min(12, meta.baseSemitones + preview.pitchSemitones));
+  const rvc = rvcState();
   return {
-    enabled: preview.preset !== "off" || Math.abs(preview.pitchSemitones) > 1e-4,
+    enabled: preview.mode !== "off",
+    mode: preview.mode,
     preset: preview.preset,
     presetLabel: meta.label,
     pitchSemitones: preview.pitchSemitones,
@@ -122,7 +228,9 @@ function changerState(): Record<string, unknown> {
     monitor: preview.monitor,
     micLevel: preview.installed ? 0.25 : 0,
     companionDucking: false,
+    needsVoice: preview.mode === "rvc" && rvc.needsVoice === true,
     presets: Object.entries(PRESET_INFO).map(([id, v]) => ({ id, label: v.label, baseSemitones: v.baseSemitones })),
+    rvc,
   };
 }
 
@@ -202,12 +310,200 @@ export async function gameVoiceCall(tool: string, args: Record<string, unknown>,
     case "game-voice.changer_status":
       return ok(changerState());
     case "game-voice.changer_set": {
-      if (typeof args.preset === "string" && args.preset in PRESET_INFO) preview.preset = args.preset;
-      if (typeof args.pitchSemitones === "number" && Number.isFinite(args.pitchSemitones)) {
-        preview.pitchSemitones = Math.max(-12, Math.min(12, args.pitchSemitones));
+      const modeArg = typeof args.mode === "string" ? args.mode : null;
+      const presetArg = typeof args.preset === "string" && args.preset in PRESET_INFO ? args.preset : null;
+      const voiceIdArg = typeof args.voiceId === "string" && args.voiceId.trim() ? args.voiceId.trim() : null;
+      const voiceNameArg = typeof args.voiceName === "string" && args.voiceName.trim() ? args.voiceName.trim() : null;
+      const pitchArg = typeof args.pitchSemitones === "number" && Number.isFinite(args.pitchSemitones)
+        ? Math.max(-12, Math.min(12, args.pitchSemitones))
+        : null;
+      const rmsArg = typeof args.rmsMixRate === "number" && Number.isFinite(args.rmsMixRate)
+        ? Math.max(0, Math.min(1, args.rmsMixRate))
+        : null;
+      const silArg = typeof args.silenceThresholdDb === "number" && Number.isFinite(args.silenceThresholdDb)
+        ? Math.max(-80, Math.min(-20, args.silenceThresholdDb))
+        : null;
+      const f0Arg = args.f0Engine === "fcpe" || args.f0Engine === "rmvpe" ? args.f0Engine : null;
+      const devArg = args.device === "auto" || args.device === "cpu" ? args.device : null;
+
+      if (voiceIdArg || voiceNameArg) {
+        const q = (voiceIdArg ?? voiceNameArg ?? "").toLowerCase();
+        const found = preview.rvc.voices.find((v) => v.id === voiceIdArg)
+          ?? preview.rvc.voices.find((v) => v.name.toLowerCase() === q)
+          ?? preview.rvc.voices.find((v) => v.name.toLowerCase().includes(q) || v.id.toLowerCase().includes(q));
+        if (!found) throw new Error(`找不到 RVC 声线「${voiceIdArg ?? voiceNameArg}」`);
+        preview.mode = "rvc";
+        preview.rvc.activeVoiceId = found.id;
+        preview.rvc.activeParams = { ...found.params };
+        if (pitchArg !== null) found.params.pitchSemitones = pitchArg;
+        if (rmsArg !== null) found.params.rmsMixRate = rmsArg;
+        if (silArg !== null) found.params.silenceThresholdDb = silArg;
+        if (f0Arg !== null) found.params.f0Engine = f0Arg;
+        if (devArg !== null) found.params.device = devArg;
+        preview.rvc.activeParams = { ...found.params };
+      } else if (modeArg === "rvc") {
+        preview.mode = "rvc";
+        const target = preview.rvc.voices.find((v) => v.id === preview.rvc.activeVoiceId) ?? preview.rvc.voices[0] ?? null;
+        if (target) {
+          preview.rvc.activeVoiceId = target.id;
+          preview.rvc.activeParams = { ...target.params };
+        } else {
+          preview.rvc.activeVoiceId = null;
+        }
+      } else if (modeArg === "off" || (!modeArg && presetArg === "off" && (!pitchArg || Math.abs(pitchArg) <= 1e-4))) {
+        preview.mode = "off";
+        preview.preset = "off";
+        preview.pitchSemitones = 0;
+      } else if (presetArg) {
+        preview.preset = presetArg;
+        if (pitchArg !== null) preview.pitchSemitones = pitchArg;
+        preview.mode = preview.preset !== "off" || Math.abs(preview.pitchSemitones) > 1e-4 ? "dsp" : "off";
+      } else if (modeArg === "dsp") {
+        preview.mode = "dsp";
+        if (pitchArg !== null) preview.pitchSemitones = pitchArg;
+        if (preview.preset === "off" && Math.abs(preview.pitchSemitones) <= 1e-4) preview.preset = "loli";
+      } else if (preview.mode === "rvc" || rmsArg !== null || silArg !== null || f0Arg !== null || devArg !== null) {
+        preview.mode = "rvc";
+        if (pitchArg !== null) preview.rvc.activeParams.pitchSemitones = pitchArg;
+        if (rmsArg !== null) preview.rvc.activeParams.rmsMixRate = rmsArg;
+        if (silArg !== null) preview.rvc.activeParams.silenceThresholdDb = silArg;
+        if (f0Arg !== null) preview.rvc.activeParams.f0Engine = f0Arg;
+        if (devArg !== null) preview.rvc.activeParams.device = devArg;
+        const active = preview.rvc.voices.find((v) => v.id === preview.rvc.activeVoiceId);
+        if (active) active.params = { ...preview.rvc.activeParams };
+      } else if (pitchArg !== null) {
+        preview.pitchSemitones = pitchArg;
+        if (preview.mode === "off" && Math.abs(pitchArg) > 1e-4) preview.mode = "dsp";
       }
+
       if (typeof args.monitor === "boolean") preview.monitor = args.monitor;
       return ok(changerState());
+    }
+    case "game-voice.rvc_download": {
+      const target = String(args.target ?? "all").toLowerCase();
+      if (target === "all") {
+        preview.rvc.downloadState = { status: "downloading", stage: "runtime", asset: "Microsoft.ML.OnnxRuntime.DirectML 1.20.1", completed: 1, total: 3 };
+        await wait(220);
+        preview.rvc.downloadState = { status: "downloading", stage: "models", asset: "vec-768-layer-12.onnx", completed: 2, total: 3 };
+        await wait(220);
+        preview.rvc.downloadState = { status: "downloading", stage: "models", asset: "fcpe.onnx", completed: 3, total: 3 };
+        await wait(160);
+        preview.rvc.runtimeReady = true;
+        preview.rvc.contentvecReady = true;
+        preview.rvc.fcpeReady = true;
+        preview.rvc.downloadState = { status: "ready" };
+        return ok({ downloading: false, completed: true, voice: null, rvc: rvcState() });
+      }
+      if (target === "runtime") {
+        preview.rvc.runtimeReady = true;
+      } else if (target === "contentvec") {
+        preview.rvc.contentvecReady = true;
+      } else if (target === "fcpe") {
+        preview.rvc.fcpeReady = true;
+      } else if (target === "rmvpe") {
+        preview.rvc.rmvpeReady = true;
+      } else if (target === "demo") {
+        await wait(200);
+        const existing = preview.rvc.voices.find((v) => v.id === "kikoto-mahiro-v2");
+        const demo: MockVoice = existing ?? {
+          id: "kikoto-mahiro-v2",
+          name: "黄琴まひろ（开源示例 RVC v2）",
+          modelPath: "data/rvc/voices/kikoto-mahiro-v2.onnx",
+          sampleRate: 40000,
+          description: "w-okada 开源 RVC v2 示例声线（40kHz，下载后自动校验 ONNX 签名）",
+          signatureSummary: "RVC v2 · 40000 Hz · 输入(phone, phone_lengths, pitch, pitchf, ds, rnd) · 输出(audio)",
+          source: "demo",
+          createdAtMs: Date.now(),
+          verified: true,
+          params: defaultVoiceParams(),
+        };
+        if (!existing) preview.rvc.voices.push(demo);
+        if (!preview.rvc.activeVoiceId) {
+          preview.rvc.activeVoiceId = demo.id;
+          preview.rvc.activeParams = { ...demo.params };
+        }
+        preview.rvc.downloadState = { status: "ready" };
+        return ok({ downloading: false, completed: true, voice: demo, rvc: rvcState() });
+      }
+      preview.rvc.downloadState = { status: "ready" };
+      return ok({ downloading: false, completed: true, voice: null, rvc: rvcState() });
+    }
+    case "game-voice.rvc_cleanup": {
+      const target = String(args.target ?? "all").toLowerCase();
+      if (target === "runtime" || target === "all") preview.rvc.runtimeReady = false;
+      if (target === "models" || target === "all") {
+        preview.rvc.contentvecReady = false;
+        preview.rvc.fcpeReady = false;
+        preview.rvc.rmvpeReady = false;
+      }
+      if (target === "all") {
+        preview.rvc.voices = [];
+        preview.rvc.activeVoiceId = null;
+        if (preview.mode === "rvc") preview.mode = "off";
+      }
+      preview.rvc.downloadState = { status: "idle" };
+      return ok({ cleaned: target, rvc: rvcState(), changer: changerState() });
+    }
+    case "game-voice.rvc_voice_import": {
+      const rawPath = typeof args.path === "string" ? args.path.trim() : "";
+      if (!rawPath) throw new Error("请提供本地 .onnx 模型文件路径");
+      if (!rawPath.toLowerCase().endsWith(".onnx")) throw new Error("声线模型必须是 .onnx 文件");
+      const file = rawPath.split(/[/\\]/).pop() ?? "voice.onnx";
+      const stem = file.replace(/\.onnx$/i, "");
+      const baseSlug = stem.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "rvc-voice";
+      let id = baseSlug;
+      let idx = 2;
+      while (preview.rvc.voices.some((v) => v.id === id)) id = `${baseSlug}-${idx++}`;
+      const lower = rawPath.toLowerCase();
+      const sampleRate = lower.includes("48k") || lower.includes("48000") ? 48000 : lower.includes("32k") || lower.includes("32000") ? 32000 : 40000;
+      const name = typeof args.name === "string" && args.name.trim() ? args.name.trim() : stem;
+      const entry: MockVoice = {
+        id,
+        name,
+        modelPath: `data/rvc/voices/${id}.onnx`,
+        sampleRate,
+        description: `本地导入（${file}）`,
+        signatureSummary: `RVC v2 · ${sampleRate} Hz · 输入(phone, phone_lengths, pitch, pitchf, ds, rnd) · 输出(audio)`,
+        source: "local",
+        createdAtMs: Date.now(),
+        verified: true,
+        params: defaultVoiceParams(),
+      };
+      preview.rvc.voices.push(entry);
+      if (!preview.rvc.activeVoiceId) {
+        preview.rvc.activeVoiceId = entry.id;
+        preview.rvc.activeParams = { ...entry.params };
+      }
+      return ok({ voice: entry, rvc: rvcState() });
+    }
+    case "game-voice.rvc_voice_rename": {
+      const id = String(args.id ?? "");
+      const name = String(args.name ?? "").trim();
+      if (!name) throw new Error("声线名称不能为空");
+      const entry = preview.rvc.voices.find((v) => v.id === id);
+      if (!entry) throw new Error(`找不到声线「${id}」`);
+      entry.name = name;
+      return ok({ voice: entry, rvc: rvcState() });
+    }
+    case "game-voice.rvc_voice_delete": {
+      const id = String(args.id ?? "");
+      const idx = preview.rvc.voices.findIndex((v) => v.id === id);
+      if (idx < 0) throw new Error(`找不到声线「${id}」`);
+      preview.rvc.voices.splice(idx, 1);
+      if (preview.rvc.activeVoiceId === id) preview.rvc.activeVoiceId = null;
+      return ok({ deleted: id, rvc: rvcState() });
+    }
+    case "game-voice.rvc_voice_update": {
+      const id = String(args.id ?? "");
+      const entry = preview.rvc.voices.find((v) => v.id === id);
+      if (!entry) throw new Error(`找不到声线「${id}」`);
+      if (typeof args.pitchSemitones === "number") entry.params.pitchSemitones = Math.max(-12, Math.min(12, args.pitchSemitones));
+      if (typeof args.rmsMixRate === "number") entry.params.rmsMixRate = Math.max(0, Math.min(1, args.rmsMixRate));
+      if (typeof args.silenceThresholdDb === "number") entry.params.silenceThresholdDb = Math.max(-80, Math.min(-20, args.silenceThresholdDb));
+      if (args.f0Engine === "fcpe" || args.f0Engine === "rmvpe") entry.params.f0Engine = args.f0Engine;
+      if (args.device === "auto" || args.device === "cpu") entry.params.device = args.device;
+      if (preview.rvc.activeVoiceId === id) preview.rvc.activeParams = { ...entry.params };
+      return ok({ voice: entry, rvc: rvcState(), changer: changerState() });
     }
     default:
       return null;

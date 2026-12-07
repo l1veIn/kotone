@@ -28,10 +28,17 @@ use crate::changer::{
     ChangerConfig, ChangerPreset, MAX_PITCH_SEMITONES, MIN_PITCH_SEMITONES,
 };
 use crate::config::{
-    self, VoiceChatConfig, CHANGER_MONITOR, CHANGER_PITCH, CHANGER_PRESET,
+    self, VoiceChatConfig, CHANGER_MODE, CHANGER_MONITOR, CHANGER_PITCH, CHANGER_PRESET,
 };
 use crate::remembered::{self, Remembered};
 use crate::router::{self, RouterConfig, VoiceRouter};
+use crate::rvc::assets::{self, DownloadProgressState};
+use crate::rvc::voices::{self, VoiceParamsPatch};
+use crate::rvc::{
+    ChangerMode, F0Engine, InferenceDevice, RvcMetrics, RVC_MAX_PITCH_SEMITONES,
+    RVC_MIN_PITCH_SEMITONES, VOICE_MAX_PITCH_SEMITONES, VOICE_MAX_SILENCE_DB,
+    VOICE_MIN_PITCH_SEMITONES, VOICE_MIN_SILENCE_DB,
+};
 
 /// VB-CABLE 官方安装包（VB-Audio 捐赠软件，https://vb-cable.com）。
 pub const PACK_URL: &str = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip";
@@ -100,6 +107,10 @@ pub trait Route: Send + Sync + 'static {
     /// 设置琴音是否正在本地出声（触发平滑闪避）。
     fn set_companion_speaking(&self, speaking: bool);
     fn companion_speaking(&self) -> bool;
+    /// RVC 实时推理遥测。
+    fn rvc_metrics(&self) -> RvcMetrics {
+        RvcMetrics::default()
+    }
 }
 
 /// 真的系统（cpal、MMDevice）。
@@ -159,6 +170,9 @@ impl Route for VoiceRouter {
     fn companion_speaking(&self) -> bool {
         VoiceRouter::companion_speaking(self)
     }
+    fn rvc_metrics(&self) -> RvcMetrics {
+        VoiceRouter::rvc_metrics(self)
+    }
 }
 
 /// 转发器的配置（变了才重开流；变声器参数热更新，不进这个 Key）。
@@ -183,6 +197,9 @@ struct Inner {
     data_dir: Option<PathBuf>,
     /// 琴音正在本地出声（触发闪避）。
     companion_ducking: bool,
+    /// RVC 运行时 / 模型下载状态。
+    rvc_downloading: bool,
+    download_state: DownloadProgressState,
     /// 最近一次写进状态表的。
     published: Option<Map<String, Value>>,
 }
@@ -253,14 +270,105 @@ fn presets_json() -> Vec<Value> {
         .collect()
 }
 
+fn rvc_status_json(
+    data_dir: Option<&Path>,
+    changer: &ChangerConfig,
+    metrics: &RvcMetrics,
+    download_state: DownloadProgressState,
+) -> Value {
+    let assets_status = match data_dir {
+        Some(dir) => assets::inspect_assets_status(
+            dir,
+            download_state.clone(),
+            metrics.active_device.clone(),
+        ),
+        None => crate::rvc::RvcAssetsStatus {
+            runtime: crate::rvc::RvcRuntimeStatus {
+                ready: false,
+                onnxruntime_present: false,
+                directml_present: false,
+                runtime_dir: String::new(),
+                active_device: metrics.active_device.clone(),
+            },
+            contentvec_ready: false,
+            fcpe_ready: false,
+            rmvpe_ready: false,
+            models_dir: String::new(),
+            missing: Vec::new(),
+            download_state: download_state.clone(),
+        },
+    };
+    let reg = data_dir.map(voices::load_voices).unwrap_or_default();
+    let demo_voices = match data_dir {
+        Some(dir) => voices::demo_voices_status(dir),
+        None => assets::DEMO_VOICE_SPECS
+            .iter()
+            .map(|spec| voices::DemoVoiceStatus {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                description: spec.description.to_string(),
+                sample_rate: spec.sample_rate,
+                installed: false,
+            })
+            .collect(),
+    };
+    let active_voice = changer
+        .rvc
+        .voice_id
+        .as_deref()
+        .and_then(|id| reg.voices.iter().find(|v| v.id == id))
+        .or_else(|| {
+            reg.active_voice_id
+                .as_deref()
+                .and_then(|id| reg.voices.iter().find(|v| v.id == id))
+        });
+    let active_voice_id = active_voice.map(|v| v.id.clone());
+    let active_voice_name = active_voice.map(|v| v.name.clone());
+    let clean_rvc = changer.rvc.sanitized();
+    let active_params = json!({
+        "pitchSemitones": clean_rvc.pitch_semitones,
+        "rmsMixRate": clean_rvc.rms_mix_rate,
+        "silenceThresholdDb": clean_rvc.silence_threshold_db,
+        "f0Engine": clean_rvc.f0_engine.id(),
+        "device": clean_rvc.device.id(),
+    });
+    json!({
+        "runtimeReady": assets_status.runtime.ready,
+        "contentvecReady": assets_status.contentvec_ready,
+        "fcpeReady": assets_status.fcpe_ready,
+        "rmvpeReady": assets_status.rmvpe_ready,
+        "modelsReady": assets_status.contentvec_ready && assets_status.fcpe_ready,
+        "downloadState": assets_status.download_state,
+        "activeVoiceId": active_voice_id,
+        "activeVoiceName": active_voice_name,
+        "needsVoice": active_voice_id.is_none(),
+        "voices": reg.voices,
+        "demoVoices": demo_voices,
+        "inferMs": metrics.last_infer_ms,
+        "activeDevice": metrics.active_device,
+        "fallbackCount": metrics.fallback_count,
+        "silenceSkipped": metrics.silence_skipped,
+        "workerRunning": metrics.worker_running,
+        "lastError": metrics.last_error,
+        "activeParams": active_params,
+    })
+}
+
 fn changer_status_json(
     changer: &ChangerConfig,
     mic_level: f32,
     companion_ducking: bool,
+    rvc_metrics: &RvcMetrics,
+    data_dir: Option<&Path>,
+    download_state: DownloadProgressState,
 ) -> Value {
     let mic_level = (f64::from(mic_level.clamp(0.0, 1.0)) * 1000.0).round() / 1000.0;
+    let mode = changer.effective_mode();
+    let rvc_val = rvc_status_json(data_dir, changer, rvc_metrics, download_state);
+    let needs_voice = mode == ChangerMode::Rvc && rvc_val["needsVoice"].as_bool().unwrap_or(true);
     json!({
         "enabled": changer.is_enabled(),
+        "mode": mode.id(),
         "preset": changer.preset.id(),
         "presetLabel": changer.preset.label(),
         "pitchSemitones": changer.sanitized_pitch(),
@@ -268,7 +376,9 @@ fn changer_status_json(
         "monitor": changer.monitor,
         "micLevel": mic_level,
         "companionDucking": companion_ducking,
+        "needsVoice": needs_voice,
         "presets": presets_json(),
+        "rvc": rvc_val,
     })
 }
 
@@ -332,18 +442,64 @@ impl GameVoice {
             Ok(values) => {
                 let mut parsed = VoiceChatConfig::from_settings(&values.values);
                 let changer_fields_edited = changed_keys.is_some_and(|keys| {
-                    keys.iter()
-                        .any(|k| matches!(k.as_str(), CHANGER_PRESET | CHANGER_PITCH | CHANGER_MONITOR))
+                    keys.iter().any(|k| {
+                        matches!(
+                            k.as_str(),
+                            CHANGER_MODE | CHANGER_PRESET | CHANGER_PITCH | CHANGER_MONITOR
+                        )
+                    })
                 });
+                let persisted = data.as_deref().and_then(config::load_changer);
                 if changer_fields_edited {
-                    // 玩家刚在设置页修改了变声设置：覆盖持久化文件并立即热更新
+                    // 玩家刚在设置页修改了变声设置：在现有持久化基础上叠加已修改字段（保留 RVC 声线与独立参数）
+                    let mut merged = persisted.unwrap_or_default();
+                    let edited_mode = changed_keys
+                        .is_some_and(|keys| keys.iter().any(|k| k == CHANGER_MODE));
+                    let edited_preset = changed_keys
+                        .is_some_and(|keys| keys.iter().any(|k| k == CHANGER_PRESET));
+                    let edited_pitch = changed_keys
+                        .is_some_and(|keys| keys.iter().any(|k| k == CHANGER_PITCH));
+                    let edited_monitor = changed_keys
+                        .is_some_and(|keys| keys.iter().any(|k| k == CHANGER_MONITOR));
+                    if edited_preset {
+                        merged.preset = parsed.changer.preset;
+                        if !edited_mode {
+                            merged.mode = if merged.preset != ChangerPreset::Off
+                                || merged.sanitized_pitch().abs() > 1e-4
+                            {
+                                ChangerMode::Dsp
+                            } else {
+                                ChangerMode::Off
+                            };
+                        }
+                    }
+                    if edited_pitch {
+                        merged.pitch_semitones = parsed.changer.pitch_semitones;
+                        if !edited_mode
+                            && merged.mode == ChangerMode::Off
+                            && merged.sanitized_pitch().abs() > 1e-4
+                        {
+                            merged.mode = ChangerMode::Dsp;
+                        }
+                    }
+                    if edited_monitor {
+                        merged.monitor = parsed.changer.monitor;
+                    }
+                    if edited_mode {
+                        merged.mode = parsed.changer.mode;
+                        if merged.mode == ChangerMode::Off {
+                            merged.preset = ChangerPreset::Off;
+                            merged.pitch_semitones = 0.0;
+                        } else if merged.mode == ChangerMode::Dsp && !merged.is_dsp_active() {
+                            merged.preset = ChangerPreset::Loli;
+                        }
+                    }
+                    parsed.changer = merged;
                     if let Some(d) = data.as_deref() {
                         let _ = config::save_changer(d, &parsed.changer);
                     }
-                } else if parsed.changer == ChangerConfig::default() {
-                    if let Some(persisted) = data.as_deref().and_then(config::load_changer) {
-                        parsed.changer = persisted;
-                    }
+                } else if let Some(persisted) = persisted {
+                    parsed.changer = persisted;
                 }
                 let active_changer = parsed.changer.clone();
                 let router = {
@@ -616,7 +772,21 @@ pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, Strin
             .as_ref()
             .map(|(_, r)| r.companion_speaking())
             .unwrap_or(inner.companion_ducking);
-        let changer_val = changer_status_json(&inner.config.changer, mic_level, ducking);
+        let changer_val = {
+            let rvc_metrics = inner
+                .router
+                .as_ref()
+                .map(|(_, r)| r.rvc_metrics())
+                .unwrap_or_default();
+            changer_status_json(
+                &inner.config.changer,
+                mic_level,
+                ducking,
+                &rvc_metrics,
+                data.as_deref(),
+                inner.download_state.clone(),
+            )
+        };
         let mic_level_rounded = changer_val["micLevel"].clone();
         let wake_summary = match (wake_model_ready, &channel_share) {
             (None, None) => Value::Null,
@@ -659,11 +829,13 @@ pub async fn status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, Strin
     .await
 }
 
-/// `game-voice.changer_status`：返回实时变声器状态与内置预设列表。
-pub async fn changer_status(gv: &Arc<GameVoice>) -> Result<Value, String> {
+/// `game-voice.changer_status`：返回实时变声器状态、内置预设列表与 RVC 资产/声线/遥测状态。
+pub async fn changer_status(gv: &Arc<GameVoice>, bridge: &Bridge) -> Result<Value, String> {
+    let data = data_dir(bridge).ok();
     let me = gv.clone();
     blocking(move || {
         let inner = me.inner.lock().unwrap();
+        let effective_data = data.as_deref().or(inner.data_dir.as_deref());
         let mic_level = inner
             .router
             .as_ref()
@@ -674,88 +846,803 @@ pub async fn changer_status(gv: &Arc<GameVoice>) -> Result<Value, String> {
             .as_ref()
             .map(|(_, r)| r.companion_speaking())
             .unwrap_or(inner.companion_ducking);
-        Ok(changer_status_json(&inner.config.changer, mic_level, ducking))
+        let rvc_metrics = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.rvc_metrics())
+            .unwrap_or_default();
+        Ok(changer_status_json(
+            &inner.config.changer,
+            mic_level,
+            ducking,
+            &rvc_metrics,
+            effective_data,
+            inner.download_state.clone(),
+        ))
     })
     .await
 }
 
-/// `game-voice.changer_set`：实时更新变声预设、音高微调或耳返开关，立即生效并持久化。
+fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("{key} 必须是字符串")),
+    }
+}
+
+fn opt_finite_f32(args: &Value, key: &str) -> Result<Option<f32>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| format!("{key} 必须是有效数字"))?;
+            Ok(Some(n as f32))
+        }
+    }
+}
+
+async fn sync_changer_settings(bridge: &Bridge, cfg: &ChangerConfig) {
+    let mut patch = Map::new();
+    patch.insert(CHANGER_MODE.into(), json!(cfg.effective_mode().id()));
+    patch.insert(CHANGER_PRESET.into(), json!(cfg.preset.id()));
+    patch.insert(CHANGER_PITCH.into(), json!(cfg.sanitized_pitch()));
+    patch.insert(CHANGER_MONITOR.into(), json!(cfg.monitor));
+    let _ = bridge.settings_update(patch).await;
+}
+
+/// `game-voice.changer_set`：实时更新变声模式、预设、RVC 声线与参数或耳返开关，立即生效并持久化。
 pub async fn changer_set(
     gv: &Arc<GameVoice>,
     bridge: &Bridge,
     args: &Value,
 ) -> Result<Value, String> {
-    let preset_arg = match args.get("preset") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => {
-            let p = ChangerPreset::from_id(s).ok_or_else(|| {
-                format!(
-                    "不支持的变声预设「{s}」，可选：off、loli、uncle、robot、radio、ethereal"
-                )
-            })?;
-            Some(p)
-        }
-        Some(_) => return Err("preset 必须是字符串".into()),
+    let mode_arg = match opt_str(args, "mode")? {
+        None => None,
+        Some(s) => Some(ChangerMode::from_id(s).ok_or_else(|| {
+            format!("不支持的变声模式「{s}」，可选：off、dsp、rvc")
+        })?),
     };
-    let pitch_arg = match args.get("pitchSemitones") {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let p = v
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .ok_or_else(|| "pitchSemitones 必须是有效数字".to_string())?;
-            let clamped = (p as f32).clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES);
-            Some(if clamped == 0.0 { 0.0 } else { clamped })
-        }
+    let preset_arg = match opt_str(args, "preset")? {
+        None => None,
+        Some(s) => Some(ChangerPreset::from_id(s).ok_or_else(|| {
+            format!(
+                "不支持的变声预设「{s}」，可选：off、loli、uncle、robot、radio、ethereal"
+            )
+        })?),
     };
+    let pitch_arg = opt_finite_f32(args, "pitchSemitones")?;
     let monitor_arg = match args.get("monitor") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err("monitor 必须是布尔值".into()),
     };
+    let voice_id_arg = opt_str(args, "voiceId")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let voice_name_arg = opt_str(args, "voiceName")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let rms_mix_arg = opt_finite_f32(args, "rmsMixRate")?.map(|v| v.clamp(0.0, 1.0));
+    let silence_db_arg = opt_finite_f32(args, "silenceThresholdDb")?
+        .map(|v| v.clamp(VOICE_MIN_SILENCE_DB, VOICE_MAX_SILENCE_DB));
+    let f0_arg = match opt_str(args, "f0Engine")? {
+        None => None,
+        Some(s) => Some(F0Engine::from_id(s).ok_or_else(|| {
+            format!("不支持的 F0 提取引擎「{s}」，可选：fcpe、rmvpe")
+        })?),
+    };
+    let device_arg = match opt_str(args, "device")? {
+        None => None,
+        Some(s) => Some(InferenceDevice::from_id(s).ok_or_else(|| {
+            format!("不支持的推理设备「{s}」，可选：auto、cpu")
+        })?),
+    };
 
     let data = data_dir(bridge).ok();
     let me = gv.clone();
     let (new_cfg, status_val) = blocking(move || {
-        let (router, new_cfg, mic_level, ducking) = {
-            let mut inner = me.inner.lock().unwrap();
-            let mut next = inner.config.changer.clone();
-            if let Some(p) = preset_arg {
-                next.preset = p;
+        let mut inner = me.inner.lock().unwrap();
+        let data_ref = data.as_deref().or(inner.data_dir.as_deref()).map(Path::to_path_buf);
+        let mut next = inner.config.changer.clone();
+
+        let has_rvc_override = rms_mix_arg.is_some()
+            || silence_db_arg.is_some()
+            || f0_arg.is_some()
+            || device_arg.is_some();
+
+        if voice_id_arg.is_some() || voice_name_arg.is_some() {
+            let d = data_ref
+                .as_deref()
+                .ok_or_else(|| "Kotone 没给游戏语音数据目录".to_string())?;
+            let entry = if let Some(ref vid) = voice_id_arg {
+                voices::find_voice_by_id_or_name(d, vid)
+                    .ok_or_else(|| format!("找不到 ID 为「{vid}」的 RVC 声线"))?
+            } else {
+                let vname = voice_name_arg.as_deref().unwrap_or("");
+                voices::find_voice_by_id_or_name(d, vname).ok_or_else(|| {
+                    format!("找不到名为「{vname}」的 RVC 声线，请先导入本地 .onnx 模型")
+                })?
+            };
+            voices::select_voice(d, &entry.id)?;
+            next.mode = ChangerMode::Rvc;
+            next.rvc.apply_voice_params(&entry.id, &entry.params);
+
+            let clamped_pitch = pitch_arg.map(|p| {
+                let c = p.clamp(VOICE_MIN_PITCH_SEMITONES, VOICE_MAX_PITCH_SEMITONES);
+                if c == 0.0 { 0.0 } else { c }
+            });
+            if clamped_pitch.is_some() || has_rvc_override {
+                let updated = voices::update_voice_params(
+                    d,
+                    &entry.id,
+                    VoiceParamsPatch {
+                        pitch_semitones: clamped_pitch,
+                        rms_mix_rate: rms_mix_arg,
+                        silence_threshold_db: silence_db_arg,
+                        f0_engine: f0_arg,
+                        device: device_arg,
+                    },
+                )?;
+                next.rvc.apply_voice_params(&updated.id, &updated.params);
             }
+        } else if mode_arg == Some(ChangerMode::Rvc) {
+            next.mode = ChangerMode::Rvc;
+            if let Some(d) = data_ref.as_deref() {
+                let reg = voices::load_voices(d);
+                let target_entry = next
+                    .rvc
+                    .voice_id
+                    .as_deref()
+                    .and_then(|id| reg.voices.iter().find(|v| v.id == id))
+                    .or_else(|| {
+                        reg.active_voice_id
+                            .as_deref()
+                            .and_then(|id| reg.voices.iter().find(|v| v.id == id))
+                    })
+                    .or_else(|| reg.voices.first())
+                    .cloned();
+                if let Some(entry) = target_entry {
+                    if reg.active_voice_id.as_deref() != Some(&entry.id) {
+                        let _ = voices::select_voice(d, &entry.id);
+                    }
+                    next.rvc.apply_voice_params(&entry.id, &entry.params);
+                    let clamped_pitch = pitch_arg.map(|p| {
+                        let c = p.clamp(VOICE_MIN_PITCH_SEMITONES, VOICE_MAX_PITCH_SEMITONES);
+                        if c == 0.0 { 0.0 } else { c }
+                    });
+                    if clamped_pitch.is_some() || has_rvc_override {
+                        let updated = voices::update_voice_params(
+                            d,
+                            &entry.id,
+                            VoiceParamsPatch {
+                                pitch_semitones: clamped_pitch,
+                                rms_mix_rate: rms_mix_arg,
+                                silence_threshold_db: silence_db_arg,
+                                f0_engine: f0_arg,
+                                device: device_arg,
+                            },
+                        )?;
+                        next.rvc.apply_voice_params(&updated.id, &updated.params);
+                    }
+                } else {
+                    next.rvc.voice_id = None;
+                    if let Some(p) = pitch_arg {
+                        next.rvc.pitch_semitones =
+                            p.clamp(RVC_MIN_PITCH_SEMITONES, RVC_MAX_PITCH_SEMITONES);
+                    }
+                    if let Some(r) = rms_mix_arg {
+                        next.rvc.rms_mix_rate = r;
+                    }
+                    if let Some(s) = silence_db_arg {
+                        next.rvc.silence_threshold_db = s;
+                    }
+                    if let Some(f0) = f0_arg {
+                        next.rvc.f0_engine = f0;
+                    }
+                    if let Some(dev) = device_arg {
+                        next.rvc.device = dev;
+                    }
+                }
+            }
+        } else if mode_arg == Some(ChangerMode::Off)
+            || (mode_arg.is_none()
+                && preset_arg == Some(ChangerPreset::Off)
+                && pitch_arg.is_none_or(|p| p.abs() <= 1e-4)
+                && !has_rvc_override)
+        {
+            next.mode = ChangerMode::Off;
+            next.preset = ChangerPreset::Off;
+            if pitch_arg.is_none() || pitch_arg.is_some_and(|p| p.abs() <= 1e-4) {
+                next.pitch_semitones = 0.0;
+            }
+        } else if let Some(p) = preset_arg {
+            next.preset = p;
             if let Some(pitch) = pitch_arg {
-                next.pitch_semitones = pitch;
+                let c = pitch.clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES);
+                next.pitch_semitones = if c == 0.0 { 0.0 } else { c };
             }
-            if let Some(mon) = monitor_arg {
-                next.monitor = mon;
+            next.mode = if next.is_dsp_active() {
+                ChangerMode::Dsp
+            } else {
+                ChangerMode::Off
+            };
+        } else if mode_arg == Some(ChangerMode::Dsp) {
+            next.mode = ChangerMode::Dsp;
+            if let Some(pitch) = pitch_arg {
+                let c = pitch.clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES);
+                next.pitch_semitones = if c == 0.0 { 0.0 } else { c };
             }
-            inner.config.changer = next.clone();
-            let router = inner.router.as_ref().map(|(_, r)| r.clone());
-            let mic_level = router.as_ref().map(|r| r.mic_level()).unwrap_or(0.0);
-            let ducking = router
-                .as_ref()
-                .map(|r| r.companion_speaking())
-                .unwrap_or(inner.companion_ducking);
-            (router, next, mic_level, ducking)
-        };
-        if let Some(r) = router {
-            r.set_changer(new_cfg.clone());
+            if !next.is_dsp_active() {
+                next.preset = ChangerPreset::Loli;
+            }
+        } else if next.effective_mode() == ChangerMode::Rvc || has_rvc_override {
+            next.mode = ChangerMode::Rvc;
+            let clamped_pitch = pitch_arg.map(|p| {
+                let c = p.clamp(VOICE_MIN_PITCH_SEMITONES, VOICE_MAX_PITCH_SEMITONES);
+                if c == 0.0 { 0.0 } else { c }
+            });
+            if let Some(p) = clamped_pitch {
+                next.rvc.pitch_semitones = p;
+            }
+            if let Some(r) = rms_mix_arg {
+                next.rvc.rms_mix_rate = r;
+            }
+            if let Some(s) = silence_db_arg {
+                next.rvc.silence_threshold_db = s;
+            }
+            if let Some(f0) = f0_arg {
+                next.rvc.f0_engine = f0;
+            }
+            if let Some(dev) = device_arg {
+                next.rvc.device = dev;
+            }
+            if let (Some(d), Some(vid)) = (data_ref.as_deref(), next.rvc.voice_id.as_deref()) {
+                if let Ok(updated) = voices::update_voice_params(
+                    d,
+                    vid,
+                    VoiceParamsPatch {
+                        pitch_semitones: clamped_pitch,
+                        rms_mix_rate: rms_mix_arg,
+                        silence_threshold_db: silence_db_arg,
+                        f0_engine: f0_arg,
+                        device: device_arg,
+                    },
+                ) {
+                    next.rvc.apply_voice_params(&updated.id, &updated.params);
+                }
+            }
+        } else if let Some(pitch) = pitch_arg {
+            let c = pitch.clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES);
+            next.pitch_semitones = if c == 0.0 { 0.0 } else { c };
+            if next.mode == ChangerMode::Off && next.sanitized_pitch().abs() > 1e-4 {
+                next.mode = ChangerMode::Dsp;
+            }
         }
-        if let Some(d) = data.as_deref() {
-            config::save_changer(d, &new_cfg)?;
+
+        if let Some(mon) = monitor_arg {
+            next.monitor = mon;
         }
-        Ok((new_cfg.clone(), changer_status_json(&new_cfg, mic_level, ducking)))
+
+        inner.config.changer = next.clone();
+        let router = inner.router.as_ref().map(|(_, r)| r.clone());
+        let mic_level = router.as_ref().map(|r| r.mic_level()).unwrap_or(0.0);
+        let ducking = router
+            .as_ref()
+            .map(|r| r.companion_speaking())
+            .unwrap_or(inner.companion_ducking);
+        let dl_state = inner.download_state.clone();
+        drop(inner);
+
+        if let Some(ref r) = router {
+            r.set_changer(next.clone());
+        }
+        if let Some(d) = data_ref.as_deref() {
+            config::save_changer(d, &next)?;
+        }
+        let rvc_metrics = router
+            .as_ref()
+            .map(|r| r.rvc_metrics())
+            .unwrap_or_default();
+        Ok((
+            next.clone(),
+            changer_status_json(
+                &next,
+                mic_level,
+                ducking,
+                &rvc_metrics,
+                data_ref.as_deref(),
+                dl_state,
+            ),
+        ))
     })
     .await?;
 
     // 同步写入宿主插件设置，保证设置表单与重启后一致（失败不阻塞热更新）
-    let mut patch = Map::new();
-    patch.insert(CHANGER_PRESET.into(), json!(new_cfg.preset.id()));
-    patch.insert(CHANGER_PITCH.into(), json!(new_cfg.sanitized_pitch()));
-    patch.insert(CHANGER_MONITOR.into(), json!(new_cfg.monitor));
-    let _ = bridge.settings_update(patch).await;
+    sync_changer_settings(bridge, &new_cfg).await;
 
     Ok(status_val)
+}
+
+struct RvcDownloadGuard(Arc<GameVoice>);
+
+impl Drop for RvcDownloadGuard {
+    fn drop(&mut self) {
+        self.0.inner.lock().unwrap().rvc_downloading = false;
+    }
+}
+
+/// `game-voice.rvc_download`：按需下载 RVC 运行时（DirectML）、基础模型（ContentVec / FCPE / RMVPE）或开源示例声线。
+pub async fn rvc_download(
+    gv: &Arc<GameVoice>,
+    ctx: &Context,
+    args: &Value,
+) -> Result<Value, String> {
+    let target = opt_str(args, "target")?
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| "target 不能为空".to_string())?;
+    let demo_id = opt_str(args, "demoId")?.map(str::to_string);
+    if !matches!(
+        target.as_str(),
+        "runtime" | "contentvec" | "fcpe" | "rmvpe" | "all" | "demo"
+    ) {
+        return Err(format!(
+            "不支持的下载目标「{target}」，可选：runtime、contentvec、fcpe、rmvpe、all、demo"
+        ));
+    }
+
+    let bridge = ctx.bridge().clone();
+    let data = data_dir(&bridge)?;
+    {
+        let mut inner = gv.inner.lock().unwrap();
+        if inner.rvc_downloading {
+            return Err("正在下载 RVC 组件，请稍候".into());
+        }
+        inner.rvc_downloading = true;
+        inner.data_dir = Some(data.clone());
+        inner.download_state = DownloadProgressState::Downloading {
+            stage: target.clone(),
+            asset: target.clone(),
+            completed: 0,
+            total: 1,
+        };
+    }
+
+    let guard = RvcDownloadGuard(gv.clone());
+    let me = gv.clone();
+    let bridge_c = bridge.clone();
+    let data_c = data.clone();
+    let target_c = target.clone();
+    let mut task = tokio::spawn(async move {
+        let _guard = guard;
+        let set_state = |st: DownloadProgressState| {
+            me.inner.lock().unwrap().download_state = st;
+        };
+        let res: Result<Option<Value>, String> = match target_c.as_str() {
+            "runtime" => assets::ensure_runtime(&bridge_c, &data_c, set_state)
+                .await
+                .map(|_| None),
+            "contentvec" | "fcpe" | "rmvpe" => {
+                assets::ensure_single_model(&bridge_c, &data_c, &target_c, set_state)
+                    .await
+                    .map(|_| None)
+            }
+            "all" => {
+                assets::ensure_runtime(&bridge_c, &data_c, |st| {
+                    if !matches!(st, DownloadProgressState::Ready) {
+                        set_state(st);
+                    }
+                })
+                .await?;
+                assets::ensure_models(&bridge_c, &data_c, false, set_state)
+                    .await
+                    .map(|_| None)
+            }
+            "demo" => voices::download_demo_voice(&bridge_c, &data_c, demo_id.as_deref(), set_state)
+                .await
+                .map(|entry| Some(serde_json::to_value(entry).unwrap_or(Value::Null))),
+            _ => unreachable!(),
+        };
+        match res {
+            Ok(imported_voice) => {
+                // 若正在等待选择声线，自动填入刚下载的示例声线
+                if let Some(ref v) = imported_voice {
+                    if let Some(vid) = v.get("id").and_then(Value::as_str) {
+                        let cfg_to_save = {
+                            let mut inner = me.inner.lock().unwrap();
+                            if inner.config.changer.rvc.voice_id.is_none() {
+                                inner.config.changer.rvc.voice_id = Some(vid.to_string());
+                                Some(inner.config.changer.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(cfg) = cfg_to_save {
+                            let _ = config::save_changer(&data_c, &cfg);
+                        }
+                    }
+                }
+                Ok(imported_voice)
+            }
+            Err(e) => {
+                set_state(DownloadProgressState::Error { message: e.clone() });
+                Err(e)
+            }
+        }
+    });
+
+    let deadline = tokio::time::Instant::now() + gv.install_wait;
+    loop {
+        tokio::select! {
+            joined = &mut task => {
+                let voice_val = joined.map_err(|e| format!("RVC 下载任务异常：{e}"))??;
+                let st = changer_status(gv, &bridge).await?;
+                return Ok(json!({
+                    "downloading": false,
+                    "completed": true,
+                    "voice": voice_val,
+                    "rvc": st["rvc"],
+                }));
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                let st = changer_status(gv, &bridge).await?;
+                return Ok(json!({
+                    "downloading": true,
+                    "completed": false,
+                    "rvc": st["rvc"],
+                }));
+            }
+            _ = tokio::time::sleep(Duration::from_secs(4)) => {
+                ctx.progress("正在下载 RVC 组件").await;
+            }
+        }
+    }
+}
+
+/// `game-voice.rvc_cleanup`：一键清理 RVC 运行时、基础模型或全部资产（会先停用工作进程以释放文件锁）。
+pub async fn rvc_cleanup(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    args: &Value,
+) -> Result<Value, String> {
+    let target = opt_str(args, "target")?
+        .map(|s| s.trim().to_ascii_lowercase())
+        .ok_or_else(|| "target 不能为空".to_string())?;
+    if !matches!(target.as_str(), "runtime" | "models" | "all") {
+        return Err(format!(
+            "不支持的清理目标「{target}」，可选：runtime、models、all"
+        ));
+    }
+
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+    let target_c = target.clone();
+    let (new_cfg, st_val) = blocking(move || {
+        let mut inner = me.inner.lock().unwrap();
+        if inner.rvc_downloading {
+            return Err("正在下载 RVC 组件，请先等待下载结束".into());
+        }
+        let mut switched_off = None;
+        if inner.config.changer.effective_mode() == ChangerMode::Rvc {
+            let mut next = inner.config.changer.clone();
+            next.mode = ChangerMode::Off;
+            if target_c == "all" {
+                next.rvc.voice_id = None;
+            }
+            inner.config.changer = next.clone();
+            switched_off = Some((inner.router.as_ref().map(|(_, r)| r.clone()), next));
+        } else if target_c == "all" {
+            inner.config.changer.rvc.voice_id = None;
+        }
+        inner.download_state = DownloadProgressState::Idle;
+        let router = inner.router.as_ref().map(|(_, r)| r.clone());
+        drop(inner);
+
+        if let Some((Some(r), next)) = switched_off {
+            r.set_changer(next);
+            // 给 Windows 子进程退出一点时间以释放 DLL/ONNX 文件句柄
+            std::thread::sleep(Duration::from_millis(80));
+        } else if let Some(r) = &router {
+            if target_c == "all" {
+                let cfg = me.inner.lock().unwrap().config.changer.clone();
+                r.set_changer(cfg);
+            }
+        }
+
+        match target_c.as_str() {
+            "runtime" => assets::clear_runtime(&data)?,
+            "models" => assets::clear_models(&data)?,
+            "all" => assets::clear_all(&data)?,
+            _ => unreachable!(),
+        }
+
+        let inner = me.inner.lock().unwrap();
+        let cfg = inner.config.changer.clone();
+        let mic_level = inner.router.as_ref().map(|(_, r)| r.mic_level()).unwrap_or(0.0);
+        let ducking = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.companion_speaking())
+            .unwrap_or(inner.companion_ducking);
+        let rvc_metrics = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.rvc_metrics())
+            .unwrap_or_default();
+        let dl_state = inner.download_state.clone();
+        drop(inner);
+
+        config::save_changer(&data, &cfg)?;
+        let status = changer_status_json(&cfg, mic_level, ducking, &rvc_metrics, Some(&data), dl_state);
+        Ok((cfg, status))
+    })
+    .await?;
+
+    sync_changer_settings(bridge, &new_cfg).await;
+    Ok(json!({
+        "cleaned": target,
+        "rvc": st_val["rvc"],
+        "changer": st_val,
+    }))
+}
+
+/// `game-voice.rvc_voice_import`：导入本地 `.onnx` RVC v2 声线模型并校验输入签名。
+pub async fn rvc_voice_import(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    args: &Value,
+) -> Result<Value, String> {
+    let path = opt_str(args, "path")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "请提供本地 .onnx 模型文件路径".to_string())?
+        .to_string();
+    let name = opt_str(args, "name")?.map(str::to_string);
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+
+    blocking(move || {
+        let entry = voices::import_local_onnx(&data, Path::new(&path), name.as_deref())?;
+        let mut inner = me.inner.lock().unwrap();
+        inner.data_dir = Some(data.clone());
+        if inner.config.changer.rvc.voice_id.is_none() {
+            inner
+                .config
+                .changer
+                .rvc
+                .apply_voice_params(&entry.id, &entry.params);
+            let _ = config::save_changer(&data, &inner.config.changer);
+        }
+        let cfg = inner.config.changer.clone();
+        let mic_level = inner.router.as_ref().map(|(_, r)| r.mic_level()).unwrap_or(0.0);
+        let ducking = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.companion_speaking())
+            .unwrap_or(inner.companion_ducking);
+        let rvc_metrics = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.rvc_metrics())
+            .unwrap_or_default();
+        let dl_state = inner.download_state.clone();
+        drop(inner);
+
+        let st = changer_status_json(&cfg, mic_level, ducking, &rvc_metrics, Some(&data), dl_state);
+        Ok(json!({
+            "voice": entry,
+            "rvc": st["rvc"],
+        }))
+    })
+    .await
+}
+
+/// `game-voice.rvc_voice_rename`：重命名已导入的声线。
+pub async fn rvc_voice_rename(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    args: &Value,
+) -> Result<Value, String> {
+    let id = opt_str(args, "id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "声线 id 不能为空".to_string())?
+        .to_string();
+    let name = opt_str(args, "name")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "声线名称不能为空".to_string())?
+        .to_string();
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+
+    blocking(move || {
+        let entry = voices::rename_voice(&data, &id, &name)?;
+        let inner = me.inner.lock().unwrap();
+        let cfg = inner.config.changer.clone();
+        let mic_level = inner.router.as_ref().map(|(_, r)| r.mic_level()).unwrap_or(0.0);
+        let ducking = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.companion_speaking())
+            .unwrap_or(inner.companion_ducking);
+        let rvc_metrics = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.rvc_metrics())
+            .unwrap_or_default();
+        let dl_state = inner.download_state.clone();
+        drop(inner);
+
+        let st = changer_status_json(&cfg, mic_level, ducking, &rvc_metrics, Some(&data), dl_state);
+        Ok(json!({
+            "voice": entry,
+            "rvc": st["rvc"],
+        }))
+    })
+    .await
+}
+
+/// `game-voice.rvc_voice_delete`：删除已导入的声线及其 `.onnx` 文件。
+pub async fn rvc_voice_delete(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    args: &Value,
+) -> Result<Value, String> {
+    let id = opt_str(args, "id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "声线 id 不能为空".to_string())?
+        .to_string();
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+
+    let (new_cfg, out) = blocking(move || {
+        let mut router_update = None;
+        {
+            let mut inner = me.inner.lock().unwrap();
+            if inner.config.changer.rvc.voice_id.as_deref() == Some(id.as_str()) {
+                inner.config.changer.rvc.voice_id = None;
+                if inner.config.changer.effective_mode() == ChangerMode::Rvc {
+                    router_update = Some((
+                        inner.router.as_ref().map(|(_, r)| r.clone()),
+                        inner.config.changer.clone(),
+                    ));
+                }
+            }
+        }
+        if let Some((Some(r), next)) = router_update {
+            r.set_changer(next);
+            std::thread::sleep(Duration::from_millis(80));
+        }
+
+        voices::delete_voice(&data, &id)?;
+
+        let inner = me.inner.lock().unwrap();
+        let cfg = inner.config.changer.clone();
+        let mic_level = inner.router.as_ref().map(|(_, r)| r.mic_level()).unwrap_or(0.0);
+        let ducking = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.companion_speaking())
+            .unwrap_or(inner.companion_ducking);
+        let rvc_metrics = inner
+            .router
+            .as_ref()
+            .map(|(_, r)| r.rvc_metrics())
+            .unwrap_or_default();
+        let dl_state = inner.download_state.clone();
+        drop(inner);
+
+        config::save_changer(&data, &cfg)?;
+        let st = changer_status_json(&cfg, mic_level, ducking, &rvc_metrics, Some(&data), dl_state);
+        Ok((cfg, json!({ "deleted": id, "rvc": st["rvc"] })))
+    })
+    .await?;
+
+    sync_changer_settings(bridge, &new_cfg).await;
+    Ok(out)
+}
+
+/// `game-voice.rvc_voice_update`：更新单条声线的独立参数并热更新到正在运行的 RVC 路由。
+pub async fn rvc_voice_update(
+    gv: &Arc<GameVoice>,
+    bridge: &Bridge,
+    args: &Value,
+) -> Result<Value, String> {
+    let id = opt_str(args, "id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "声线 id 不能为空".to_string())?
+        .to_string();
+    let pitch = opt_finite_f32(args, "pitchSemitones")?;
+    let rms_mix = opt_finite_f32(args, "rmsMixRate")?;
+    let silence_db = opt_finite_f32(args, "silenceThresholdDb")?;
+    let f0_engine = match opt_str(args, "f0Engine")? {
+        None => None,
+        Some(s) => Some(F0Engine::from_id(s).ok_or_else(|| {
+            format!("不支持的 F0 提取引擎「{s}」，可选：fcpe、rmvpe")
+        })?),
+    };
+    let device = match opt_str(args, "device")? {
+        None => None,
+        Some(s) => Some(InferenceDevice::from_id(s).ok_or_else(|| {
+            format!("不支持的推理设备「{s}」，可选：auto、cpu")
+        })?),
+    };
+    let data = data_dir(bridge)?;
+    let me = gv.clone();
+
+    blocking(move || {
+        let entry = voices::update_voice_params(
+            &data,
+            &id,
+            VoiceParamsPatch {
+                pitch_semitones: pitch,
+                rms_mix_rate: rms_mix,
+                silence_threshold_db: silence_db,
+                f0_engine,
+                device,
+            },
+        )?;
+
+        let (router, active_cfg, mic_level, ducking, rvc_metrics, dl_state) = {
+            let mut inner = me.inner.lock().unwrap();
+            let reg = voices::load_voices(&data);
+            let is_active = inner.config.changer.rvc.voice_id.as_deref() == Some(entry.id.as_str())
+                || reg.active_voice_id.as_deref() == Some(entry.id.as_str());
+            let mut router_to_update = None;
+            if is_active {
+                inner
+                    .config
+                    .changer
+                    .rvc
+                    .apply_voice_params(&entry.id, &entry.params);
+                router_to_update = inner.router.as_ref().map(|(_, r)| r.clone());
+            }
+            let mic_level = inner.router.as_ref().map(|(_, r)| r.mic_level()).unwrap_or(0.0);
+            let ducking = inner
+                .router
+                .as_ref()
+                .map(|(_, r)| r.companion_speaking())
+                .unwrap_or(inner.companion_ducking);
+            let rvc_metrics = inner
+                .router
+                .as_ref()
+                .map(|(_, r)| r.rvc_metrics())
+                .unwrap_or_default();
+            (
+                router_to_update,
+                inner.config.changer.clone(),
+                mic_level,
+                ducking,
+                rvc_metrics,
+                inner.download_state.clone(),
+            )
+        };
+        if let Some(r) = router {
+            r.set_changer(active_cfg.clone());
+        }
+        config::save_changer(&data, &active_cfg)?;
+        let st = changer_status_json(
+            &active_cfg,
+            mic_level,
+            ducking,
+            &rvc_metrics,
+            Some(&data),
+            dl_state,
+        );
+        Ok(json!({
+            "voice": entry,
+            "rvc": st["rvc"],
+            "changer": st,
+        }))
+    })
+    .await
 }
 
 /// 解压官方安装包（只取包里的普通文件，防路径穿越）。

@@ -10,6 +10,7 @@ pub mod assets;
 pub mod ort_ffi;
 pub mod processor;
 pub mod sola;
+pub mod voices;
 pub mod worker;
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,13 @@ pub const DEFAULT_RVC_CHUNK_MS: u32 = 200;
 pub const DEFAULT_SILENCE_THRESHOLD_DB: f32 = -55.0;
 /// 默认 RMS 响度混合比例（0.0 = 紧跟输入包络，1.0 = 保持合成输出包络）。
 pub const DEFAULT_RMS_MIX_RATE: f32 = 0.5;
+/// 单个 RVC 声线预设的默认 RMS 响度混合比例与静音门限。
+pub const DEFAULT_VOICE_RMS_MIX_RATE: f32 = 0.25;
+pub const DEFAULT_VOICE_SILENCE_THRESHOLD_DB: f32 = -50.0;
+pub const VOICE_MIN_PITCH_SEMITONES: f32 = -12.0;
+pub const VOICE_MAX_PITCH_SEMITONES: f32 = 12.0;
+pub const VOICE_MIN_SILENCE_DB: f32 = -80.0;
+pub const VOICE_MAX_SILENCE_DB: f32 = -20.0;
 
 /// 变声器运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -199,35 +207,90 @@ impl RvcActiveConfig {
         RvcVoiceParams {
             pitch_semitones: clean.pitch_semitones,
             rms_mix_rate: clean.rms_mix_rate,
+            silence_threshold_db: clean.silence_threshold_db,
             f0_engine: clean.f0_engine,
+            device: clean.device,
         }
+    }
+
+    pub fn apply_voice_params(&mut self, voice_id: &str, params: &RvcVoiceParams) {
+        let p = params.sanitized();
+        self.voice_id = Some(voice_id.to_string());
+        self.pitch_semitones = p.pitch_semitones;
+        self.rms_mix_rate = p.rms_mix_rate;
+        self.silence_threshold_db = p.silence_threshold_db;
+        self.f0_engine = p.f0_engine;
+        self.device = p.device;
     }
 }
 
-/// 热更新给 RVC 工作进程的音色推理参数。
+fn default_voice_rms_mix_rate() -> f32 {
+    DEFAULT_VOICE_RMS_MIX_RATE
+}
+
+fn default_voice_silence_threshold_db() -> f32 {
+    DEFAULT_VOICE_SILENCE_THRESHOLD_DB
+}
+
+/// 音色独立推理参数（持久化在 `data/rvc/voices.json` 中，并热更新给 RVC 工作进程）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RvcVoiceParams {
     #[serde(default)]
     pub pitch_semitones: f32,
-    #[serde(default = "default_rms_mix_rate")]
+    #[serde(default = "default_voice_rms_mix_rate")]
     pub rms_mix_rate: f32,
+    #[serde(default = "default_voice_silence_threshold_db")]
+    pub silence_threshold_db: f32,
     #[serde(default)]
     pub f0_engine: F0Engine,
+    #[serde(default)]
+    pub device: InferenceDevice,
 }
 
 impl Default for RvcVoiceParams {
     fn default() -> Self {
         Self {
             pitch_semitones: 0.0,
-            rms_mix_rate: DEFAULT_RMS_MIX_RATE,
+            rms_mix_rate: DEFAULT_VOICE_RMS_MIX_RATE,
+            silence_threshold_db: DEFAULT_VOICE_SILENCE_THRESHOLD_DB,
             f0_engine: F0Engine::Fcpe,
+            device: InferenceDevice::Auto,
+        }
+    }
+}
+
+impl RvcVoiceParams {
+    pub fn sanitized(&self) -> Self {
+        let pitch = if self.pitch_semitones.is_finite() {
+            self.pitch_semitones
+                .clamp(VOICE_MIN_PITCH_SEMITONES, VOICE_MAX_PITCH_SEMITONES)
+        } else {
+            0.0
+        };
+        let rms = if self.rms_mix_rate.is_finite() {
+            self.rms_mix_rate.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_VOICE_RMS_MIX_RATE
+        };
+        let silence = if self.silence_threshold_db.is_finite() {
+            self.silence_threshold_db
+                .clamp(VOICE_MIN_SILENCE_DB, VOICE_MAX_SILENCE_DB)
+        } else {
+            DEFAULT_VOICE_SILENCE_THRESHOLD_DB
+        };
+        Self {
+            pitch_semitones: if pitch == 0.0 { 0.0 } else { pitch },
+            rms_mix_rate: rms,
+            silence_threshold_db: silence,
+            f0_engine: self.f0_engine,
+            device: self.device,
         }
     }
 }
 
 /// 音色包条目描述。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RvcVoiceEntry {
     pub id: String,
@@ -236,7 +299,15 @@ pub struct RvcVoiceEntry {
     pub sample_rate: u32,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub signature_summary: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub created_at_ms: u64,
     pub verified: bool,
+    #[serde(default)]
+    pub params: RvcVoiceParams,
 }
 
 /// ONNX Runtime DirectML 运行时就绪状态。

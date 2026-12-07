@@ -19,7 +19,7 @@ activation = "always"
 [[tools]]
 name = "game-voice.status"
 title = "开黑语音的状态"
-description = "Squad voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the squad voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game), micLevel (0-1 live input level), companionDucking, changer {enabled, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel, companionDucking, presets}, and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game-voice.say."
+description = "Squad voice chat (the companion speaks to teammates through a virtual mic). Returns driverInstalled (VB-CABLE, a VB-Audio donationware virtual audio cable), installing, devices {cableInput, cableOutput}, enabled (the squad voice plugin is on = the mic router runs), includeMic / micDeviceId / micGain (the plugin's settings plugin.game-voice.include_mic / mic_device / mic_gain), running (the mic + speech router is open), activeMic (the actual routed input device, or null), error, windowsDefaultMic / windowsCommunicationsMic, windowsDefaultIsCable, canRestoreDefaultMic, ttsCanSpeak (the Windows system voice cannot be sent into the game), micLevel (0-1 live input level), companionDucking, changer {enabled, mode, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel, companionDucking, presets, rvc}, and attribution. Setup order: game-voice.install if not installed → in the game / voice app pick 'CABLE Output' as the microphone, or game-voice.default_mic for games that only use the Windows default → game-voice.test. To say something to teammates use game-voice.say."
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
@@ -69,18 +69,66 @@ input_schema = { type = "object", additionalProperties = false, required = ["tex
 [[tools]]
 name = "game-voice.changer_set"
 title = "设置变声器"
-description = "Switch or configure the real-time voice changer (pure-Rust DSP). Optional fields: preset (off | loli | uncle | robot | radio | ethereal), pitchSemitones (-12..12 fine-tuning added to preset base pitch), monitor (local headphone sidetone). Takes effect immediately without restarting the audio router and persists across restarts. Returns the updated changer status."
+description = "Switch or configure the real-time voice changer (pure-Rust DSP or RVC v2 AI voice). Optional fields: mode (off | dsp | rvc), preset (off | loli | uncle | robot | radio | ethereal), pitchSemitones (-12..12), monitor (local headphone sidetone), voiceId / voiceName (select an imported RVC voice by id or name and switch to rvc mode), rmsMixRate (0..1), silenceThresholdDb (-80..-20), f0Engine (fcpe | rmvpe), device (auto | cpu). Takes effect immediately without restarting the audio router and persists across restarts. Returns the updated changer status."
 effect = "local"
 visible_to = ["companion", "automation", "external", "page"]
-input_schema = { type = "object", additionalProperties = false, properties = { preset = { type = "string", enum = ["off", "loli", "uncle", "robot", "radio", "ethereal"], description = "变声预设：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响" }, pitchSemitones = { type = "number", minimum = -12, maximum = 12, description = "音高微调（半音，-12 到 +12，叠加在预设基础音高上）" }, monitor = { type = "boolean", description = "是否开启本地耳返试听" } } }
+input_schema = { type = "object", additionalProperties = false, properties = { mode = { type = "string", enum = ["off", "dsp", "rvc"], description = "变声模式：off 关闭、dsp 音效预设、rvc AI 变声（RVC）" }, preset = { type = "string", enum = ["off", "loli", "uncle", "robot", "radio", "ethereal"], description = "变声预设：off 原声（关闭）、loli 萝莉（升调）、uncle 大叔（降调）、robot 机器人、radio 无线电、ethereal 空灵混响" }, pitchSemitones = { type = "number", minimum = -12, maximum = 12, description = "音高微调（半音，-12 到 +12）" }, monitor = { type = "boolean", description = "是否开启本地耳返试听" }, voiceId = { type = "string", description = "RVC 声线 ID（传入后自动切到 rvc 模式并加载该声线参数）" }, voiceName = { type = "string", description = "RVC 声线名称（支持模糊匹配，传入后自动切到 rvc 模式）" }, rmsMixRate = { type = "number", minimum = 0, maximum = 1, description = "RVC 响度包络混合比例（0 到 1）" }, silenceThresholdDb = { type = "number", minimum = -80, maximum = -20, description = "RVC 静音门限（dBFS，-80 到 -20）" }, f0Engine = { type = "string", enum = ["fcpe", "rmvpe"], description = "RVC 基频提取模型：fcpe 或 rmvpe" }, device = { type = "string", enum = ["auto", "cpu"], description = "RVC 推理设备：auto（自动 GPU/CPU）或 cpu（仅 CPU）" } } }
 
 [[tools]]
 name = "game-voice.changer_status"
 title = "变声器状态"
-description = "Return the real-time voice changer status: enabled, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel (0-1), companionDucking, and presets."
+description = "Return the real-time voice changer status: enabled, mode, preset, presetLabel, pitchSemitones, effectiveSemitones, monitor, micLevel (0-1), companionDucking, presets, and rvc (runtimeReady, contentvecReady, fcpeReady, rmvpeReady, modelsReady, downloadState, activeVoiceId, activeVoiceName, voices, demoVoices, inferMs, activeDevice, fallbackCount, silenceSkipped, activeParams)."
 effect = "read"
 visible_to = ["companion", "automation", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
+
+[[tools]]
+name = "game-voice.rvc_download"
+title = "下载 RVC 组件"
+description = "Download RVC DirectML runtime, base models (ContentVec / FCPE / RMVPE), or optional open-source demo voice into plugin data directory with mirror fallback and hash/ONNX verification."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["target"], properties = { target = { type = "string", enum = ["runtime", "contentvec", "fcpe", "rmvpe", "all", "demo"], description = "下载目标：runtime / contentvec / fcpe / rmvpe / all / demo" }, demoId = { type = "string", description = "可选示例声线 ID（target 为 demo 时使用）" } } }
+
+[[tools]]
+name = "game-voice.rvc_cleanup"
+title = "清理 RVC 组件"
+description = "Clean up downloaded RVC runtime DLLs, base models, or all RVC data (runtime + models + voices)."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["target"], properties = { target = { type = "string", enum = ["runtime", "models", "all"], description = "清理目标：runtime / models / all" } } }
+
+[[tools]]
+name = "game-voice.rvc_voice_import"
+title = "导入 RVC 声线"
+description = "Validate a local RVC v2 .onnx voice file (phone, phone_lengths, pitch, pitchf, ds, rnd), infer sample rate, copy it into plugin data, and register it in voices.json."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["path"], properties = { path = { type = "string", minLength = 1, description = "本地 .onnx 模型文件路径" }, name = { type = "string", description = "声线显示名称（可选）" } } }
+
+[[tools]]
+name = "game-voice.rvc_voice_rename"
+title = "重命名 RVC 声线"
+description = "Rename an imported RVC voice entry."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["id", "name"], properties = { id = { type = "string", minLength = 1, description = "声线 ID" }, name = { type = "string", minLength = 1, description = "新的声线名称" } } }
+
+[[tools]]
+name = "game-voice.rvc_voice_delete"
+title = "删除 RVC 声线"
+description = "Delete an imported RVC voice entry and its .onnx model file."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["id"], properties = { id = { type = "string", minLength = 1, description = "声线 ID" } } }
+
+[[tools]]
+name = "game-voice.rvc_voice_update"
+title = "调整 RVC 声线参数"
+description = "Update per-voice RVC inference parameters (pitchSemitones, rmsMixRate, silenceThresholdDb, f0Engine, device) and hot-update the active audio router."
+effect = "local"
+visible_to = ["page"]
+input_schema = { type = "object", additionalProperties = false, required = ["id"], properties = { id = { type = "string", minLength = 1, description = "声线 ID" }, pitchSemitones = { type = "number", minimum = -12, maximum = 12, description = "音高微调（半音）" }, rmsMixRate = { type = "number", minimum = 0, maximum = 1, description = "响度包络混合比例（0 到 1）" }, silenceThresholdDb = { type = "number", minimum = -80, maximum = -20, description = "静音门限（dBFS）" }, f0Engine = { type = "string", enum = ["fcpe", "rmvpe"], description = "基频提取模型" }, device = { type = "string", enum = ["auto", "cpu"], description = "推理设备" } } }
 
 # 卸载时（[declares] cleanup）：Windows 默认麦克风是插件改的就改回去。VB-CABLE 不卸（别的软件可能也在用它，卸载要管理员权限、
 # 可能要重启；玩家要卸在 Windows 的“应用”里卸）。
@@ -160,6 +208,15 @@ min = 0
 max = 400
 show_if = { field = "include_mic", equals = true }
 tags = ["音量", "麦克风"]
+
+[[settings.fields]]
+id = "changer_mode"
+type = "enum"
+label = "变声模式"
+description = "实时变声模式：off 原声（关闭）、dsp 音效预设、rvc AI 变声（RVC）"
+default = "off"
+options = ["off", "dsp", "rvc"]
+tags = ["变声", "模式"]
 
 [[settings.fields]]
 id = "changer_preset"

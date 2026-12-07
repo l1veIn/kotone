@@ -736,6 +736,17 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
             "{tool}：和以前的 voice_chat.* 一样谁都给"
         );
     }
+    for tool in [
+        gv::TOOL_RVC_DOWNLOAD,
+        gv::TOOL_RVC_CLEANUP,
+        gv::TOOL_RVC_VOICE_IMPORT,
+        gv::TOOL_RVC_VOICE_RENAME,
+        gv::TOOL_RVC_VOICE_DELETE,
+        gv::TOOL_RVC_VOICE_UPDATE,
+    ] {
+        let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
+        assert_eq!(declared.visible_to, [Audience::Page], "{tool}");
+    }
     let say_declared = manifest.tools.iter().find(|t| t.name == gv::TOOL_SAY).unwrap();
     assert_eq!(
         say_declared.visible_to,
@@ -779,6 +790,7 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
             "include_mic",
             "mic_device",
             "mic_gain",
+            "changer_mode",
             "changer_preset",
             "changer_pitch",
             "changer_monitor"
@@ -961,6 +973,12 @@ fn the_card_carries_its_translations() {
         gv::TOOL_TEST,
         gv::TOOL_MICS,
         gv::TOOL_CHANGER_SET,
+        gv::TOOL_RVC_DOWNLOAD,
+        gv::TOOL_RVC_CLEANUP,
+        gv::TOOL_RVC_VOICE_IMPORT,
+        gv::TOOL_RVC_VOICE_RENAME,
+        gv::TOOL_RVC_VOICE_DELETE,
+        gv::TOOL_RVC_VOICE_UPDATE,
     ] {
         assert!(gv::HOME_APP.contains(&format!("call(\"{tool}\"")), "{tool}");
         let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
@@ -1125,4 +1143,209 @@ async fn status_reads_kotone_channel_share_state_from_host() {
     assert_eq!(st["channelShare"]["mirrorReady"], true);
     assert_eq!(st["channelShare"]["permissionMode"], "chat-only");
     host.close().await;
+}
+
+fn encode_varint_test(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (v & 0x7F) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            break;
+        } else {
+            out.push(byte | 0x80);
+        }
+    }
+}
+
+fn encode_len_field_test(field: u32, data: &[u8], out: &mut Vec<u8>) {
+    encode_varint_test((u64::from(field) << 3) | 2, out);
+    encode_varint_test(data.len() as u64, out);
+    out.extend_from_slice(data);
+}
+
+fn encode_varint_field_test(field: u32, val: u64, out: &mut Vec<u8>) {
+    encode_varint_test(u64::from(field) << 3, out);
+    encode_varint_test(val, out);
+}
+
+fn synthetic_rvc_v2_onnx_bytes(sr: &str) -> Vec<u8> {
+    let mut graph = Vec::new();
+    encode_len_field_test(2, b"rvc_v2_synth", &mut graph);
+    for (name, ty, dims) in [
+        ("phone", 1, &[-1_i64, -1, 768][..]),
+        ("phone_lengths", 7, &[1][..]),
+        ("pitch", 7, &[1, -1][..]),
+        ("pitchf", 1, &[1, -1][..]),
+        ("ds", 7, &[1][..]),
+        ("rnd", 1, &[1, 192, -1][..]),
+    ] {
+        let mut shape = Vec::new();
+        for &d in dims {
+            let mut dim = Vec::new();
+            if d >= 0 {
+                encode_varint_field_test(1, d as u64, &mut dim);
+            } else {
+                encode_len_field_test(2, b"T", &mut dim);
+            }
+            encode_len_field_test(1, &dim, &mut shape);
+        }
+        let mut tensor_type = Vec::new();
+        encode_varint_field_test(1, ty as u64, &mut tensor_type);
+        encode_len_field_test(2, &shape, &mut tensor_type);
+        let mut type_proto = Vec::new();
+        encode_len_field_test(1, &tensor_type, &mut type_proto);
+        let mut vi = Vec::new();
+        encode_len_field_test(1, name.as_bytes(), &mut vi);
+        encode_len_field_test(2, &type_proto, &mut vi);
+        encode_len_field_test(11, &vi, &mut graph);
+    }
+    let mut shape = Vec::new();
+    let mut dim = Vec::new();
+    encode_varint_field_test(1, 1, &mut dim);
+    encode_len_field_test(1, &dim, &mut shape);
+    let mut tt = Vec::new();
+    encode_varint_field_test(1, 1, &mut tt);
+    encode_len_field_test(2, &shape, &mut tt);
+    let mut tp = Vec::new();
+    encode_len_field_test(1, &tt, &mut tp);
+    let mut out_vi = Vec::new();
+    encode_len_field_test(1, b"audio", &mut out_vi);
+    encode_len_field_test(2, &tp, &mut out_vi);
+    encode_len_field_test(12, &out_vi, &mut graph);
+
+    let mut model = Vec::new();
+    encode_len_field_test(3, b"pytorch", &mut model);
+    encode_len_field_test(8, &graph, &mut model);
+    let mut meta = Vec::new();
+    encode_len_field_test(1, b"sample_rate", &mut meta);
+    encode_len_field_test(2, sr.as_bytes(), &mut meta);
+    encode_len_field_test(14, &meta, &mut model);
+    model
+}
+
+#[tokio::test]
+async fn rvc_voice_management_mode_switching_persistence_and_cleanup() {
+    let root = tempfile::tempdir().unwrap();
+    let system = FakeSystem::new(true);
+    let host = host_with(
+        system.clone(),
+        root.path(),
+        Fake {
+            settings_version: 1,
+            ..Fake::default()
+        },
+    )
+    .await;
+    eventually("转发开起来", || system.route().is_some()).await;
+    let route = system.route().unwrap();
+
+    // 1. 尚无声线时切入 RVC 模式：允许切换并标记 needsVoice = true
+    let empty_rvc = call(&host, gv::TOOL_CHANGER_SET, json!({"mode": "rvc"})).await;
+    assert_eq!(empty_rvc["mode"], "rvc");
+    assert_eq!(empty_rvc["needsVoice"], true);
+
+    // 2. 导入两个本地 .onnx 声线（非 RVC 模型拒收）
+    let bad_path = root.path().join("bad.txt");
+    std::fs::write(&bad_path, b"not onnx").unwrap();
+    let err = host
+        .call_tool(gv::TOOL_RVC_VOICE_IMPORT, json!({"path": bad_path}))
+        .await
+        .unwrap();
+    assert!(err.is_error);
+
+    let v1_src = root.path().join("Kotone_48k.onnx");
+    std::fs::write(&v1_src, synthetic_rvc_v2_onnx_bytes("48000")).unwrap();
+    let imp1 = call(
+        &host,
+        gv::TOOL_RVC_VOICE_IMPORT,
+        json!({"path": v1_src, "name": "琴音少女"}),
+    )
+    .await;
+    assert_eq!(imp1["voice"]["id"], "kotone-48k");
+    assert_eq!(imp1["voice"]["sampleRate"], 48_000);
+
+    let v2_src = root.path().join("Uncle_32k.onnx");
+    std::fs::write(&v2_src, synthetic_rvc_v2_onnx_bytes("32000")).unwrap();
+    let imp2 = call(
+        &host,
+        gv::TOOL_RVC_VOICE_IMPORT,
+        json!({"path": v2_src, "name": "磁性低音"}),
+    )
+    .await;
+    assert_eq!(imp2["voice"]["id"], "uncle-32k");
+    assert_eq!(imp2["voice"]["sampleRate"], 32_000);
+
+    // 3. 重命名与独立参数调整
+    let renamed = call(
+        &host,
+        gv::TOOL_RVC_VOICE_RENAME,
+        json!({"id": "uncle-32k", "name": "低沉大叔"}),
+    )
+    .await;
+    assert_eq!(renamed["voice"]["name"], "低沉大叔");
+
+    let updated = call(
+        &host,
+        gv::TOOL_RVC_VOICE_UPDATE,
+        json!({
+            "id": "uncle-32k",
+            "pitchSemitones": -3.5,
+            "rmsMixRate": 0.6,
+            "silenceThresholdDb": -42.0,
+            "f0Engine": "rmvpe",
+            "device": "cpu"
+        }),
+    )
+    .await;
+    assert_eq!(updated["voice"]["params"]["pitchSemitones"], -3.5);
+    assert_eq!(updated["voice"]["params"]["f0Engine"], "rmvpe");
+    assert_eq!(updated["voice"]["params"]["device"], "cpu");
+
+    // 4. 通过 voiceName 模糊切换声线：自动进 RVC 模式并加载该声线参数
+    let sw = call(
+        &host,
+        gv::TOOL_CHANGER_SET,
+        json!({"voiceName": "大叔"}),
+    )
+    .await;
+    assert_eq!(sw["mode"], "rvc");
+    assert_eq!(sw["rvc"]["activeVoiceId"], "uncle-32k");
+    assert_eq!(sw["rvc"]["activeVoiceName"], "低沉大叔");
+    assert_eq!(sw["rvc"]["activeParams"]["pitchSemitones"], -3.5);
+    assert_eq!(sw["rvc"]["activeParams"]["f0Engine"], "rmvpe");
+    assert_eq!(
+        route.changers.lock().unwrap().last().unwrap().rvc.voice_id.as_deref(),
+        Some("uncle-32k")
+    );
+
+    // 切到 DSP、再切回 Off、再切回 RVC
+    let dsp = call(&host, gv::TOOL_CHANGER_SET, json!({"preset": "loli"})).await;
+    assert_eq!(dsp["mode"], "dsp");
+    let off = call(&host, gv::TOOL_CHANGER_SET, json!({"preset": "off"})).await;
+    assert_eq!(off["mode"], "off");
+    let back_rvc = call(&host, gv::TOOL_CHANGER_SET, json!({"mode": "rvc"})).await;
+    assert_eq!(back_rvc["mode"], "rvc");
+    assert_eq!(back_rvc["rvc"]["activeVoiceId"], "uncle-32k");
+    host.close().await;
+
+    // 5. 重启后保留 RVC 模式与声线独立参数
+    let system2 = FakeSystem::new(true);
+    let host2 = self::host(system2.clone(), root.path()).await;
+    eventually("重启后开转发", || system2.route().is_some()).await;
+    let restored = call(&host2, gv::TOOL_CHANGER_STATUS, json!({})).await;
+    assert_eq!(restored["mode"], "rvc");
+    assert_eq!(restored["rvc"]["activeVoiceId"], "uncle-32k");
+    assert_eq!(restored["rvc"]["activeParams"]["pitchSemitones"], -3.5);
+
+    // 6. 删除一条声线并验证清理全部 RVC 资产
+    let del = call(&host2, gv::TOOL_RVC_VOICE_DELETE, json!({"id": "uncle-32k"})).await;
+    assert_eq!(del["deleted"], "uncle-32k");
+    assert_eq!(del["rvc"]["activeVoiceId"], Value::Null);
+
+    let cleaned = call(&host2, gv::TOOL_RVC_CLEANUP, json!({"target": "all"})).await;
+    assert_eq!(cleaned["cleaned"], "all");
+    assert_eq!(cleaned["changer"]["mode"], "off");
+    assert!(!root.path().join("data/rvc").exists());
+    host2.close().await;
 }

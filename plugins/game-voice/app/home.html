@@ -199,13 +199,77 @@
     overflow-wrap: anywhere;
   }
   .switch-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; cursor: pointer; user-select: none; }
+  .seg-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--color-background-tertiary, ButtonFace);
+    align-self: flex-start;
+  }
+  button.seg-btn {
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font: inherit;
+    font-size: 12px;
+    background: transparent;
+    color: var(--color-text-secondary, GrayText);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.seg-btn:hover:not(:disabled) { color: var(--color-text-primary, CanvasText); }
+  button.seg-btn.active {
+    background: var(--color-background-secondary, Canvas);
+    color: var(--color-text-info, Highlight);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
+  }
+  button.seg-btn:disabled { opacity: .55; cursor: default; }
+  .rvc-stack { display: flex; flex-direction: column; gap: 10px; }
+  .rvc-subcard {
+    border: 1px solid var(--color-border-secondary, ButtonBorder);
+    border-radius: 8px;
+    padding: 11px 13px;
+    background: var(--color-background-tertiary, ButtonFace);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .rvc-voice-list { display: flex; flex-direction: column; gap: 6px; }
+  .rvc-voice-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border-secondary, ButtonBorder);
+    background: var(--color-background-secondary, ButtonFace);
+    flex-wrap: wrap;
+  }
+  .rvc-voice-row.active { border-color: var(--color-text-info, Highlight); }
+  input.text-input {
+    flex: 1;
+    min-width: 140px;
+    min-height: 28px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--color-border-primary, ButtonBorder);
+    background: var(--color-background-secondary, ButtonFace);
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+  }
+  .param-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .param-box { display: flex; flex-direction: column; gap: 4px; }
   .foot { margin-top: 14px; }
   #toast { margin-top: 10px; min-height: 1.4em; font-size: 12px; }
   #toast.error { color: var(--color-text-danger, red); }
   #toast.ok { color: var(--color-text-success, green); }
 
   @media (max-width: 700px) {
-    .metrics, .guide, .two-col, .preset-grid { grid-template-columns: 1fr; }
+    .metrics, .guide, .two-col, .preset-grid, .param-grid { grid-template-columns: 1fr; }
     .route { grid-template-columns: 1fr; }
     .route .arrow { display: none; }
   }
@@ -393,7 +457,13 @@
       loadError: "",
       busy: "",
       changerBusy: false,
+      rvcBusy: "",
       lastPreset: "loli",
+      lastMode: "dsp",
+      importPath: "",
+      importName: "",
+      renamingId: "",
+      renameDraft: "",
       result: null,
       installerNotice: "",
       mics: null,
@@ -434,11 +504,32 @@
       var s = state.status;
       return (s && s.changer) || {
         enabled: false,
+        mode: "off",
         preset: "off",
         presetLabel: N("原声（关闭）"),
         pitchSemitones: 0,
         effectiveSemitones: 0,
         monitor: false,
+        rvc: {
+          runtimeReady: false,
+          contentvecReady: false,
+          fcpeReady: false,
+          rmvpeReady: false,
+          modelsReady: false,
+          downloadState: { status: "idle" },
+          activeVoiceId: null,
+          activeVoiceName: null,
+          needsVoice: true,
+          voices: [],
+          demoVoices: [],
+          inferMs: 0,
+          activeDevice: null,
+          fallbackCount: 0,
+          silenceSkipped: 0,
+          workerRunning: false,
+          lastError: null,
+          activeParams: { pitchSemitones: 0, rmsMixRate: 0.25, silenceThresholdDb: -50, f0Engine: "fcpe", device: "auto" },
+        },
       };
     }
     function fmtSemi(v) {
@@ -529,13 +620,29 @@
 
       // 3. 变声器状态
       var ch = changerObj();
-      if (ch.preset && ch.preset !== "off") state.lastPreset = ch.preset;
+      var mode = ch.mode || (ch.enabled ? "dsp" : "off");
+      var rvc = ch.rvc || {};
+      if (mode === "dsp" && ch.preset && ch.preset !== "off") {
+        state.lastPreset = ch.preset;
+        state.lastMode = "dsp";
+      } else if (mode === "rvc") {
+        state.lastMode = "rvc";
+      }
       var chPresetMeta = PRESETS.find(function (p) { return p.id === ch.preset; }) || PRESETS[0];
+      var activeVoiceObj = (rvc.voices || []).find(function (v) { return v.id === rvc.activeVoiceId; });
+      var summaryText = mode === "rvc"
+        ? (rvc.activeVoiceName || t("AI 变声（未选声线）"))
+        : t(chPresetMeta.label);
+      var chipText = mode === "rvc"
+        ? (activeVoiceObj
+          ? t("当前声线运行中 · {rate} kHz", { rate: String(Math.round((activeVoiceObj.sampleRate || 40000) / 1000)) })
+          : t("待导入声线"))
+        : (ch.enabled ? t("生效 {semi} 半音", { semi: fmtSemi(ch.effectiveSemitones) }) : t("未开启"));
       box.appendChild(el("div", { class: "card", "data-testid": "voice-changer-card" }, [
         el("span", { class: "card-label", text: t("实时变声器") }),
-        el("span", { class: "card-value", "data-testid": "voice-changer-summary", text: t(chPresetMeta.label) }),
+        el("span", { class: "card-value", "data-testid": "voice-changer-summary", text: summaryText }),
         el("div", { class: "row" }, [
-          el("span", { class: "chip " + (ch.enabled ? "on" : ""), text: ch.enabled ? t("生效 {semi} 半音", { semi: fmtSemi(ch.effectiveSemitones) }) : t("未开启") }),
+          el("span", { class: "chip " + (ch.enabled ? "on" : ""), text: chipText }),
           ch.monitor ? el("span", { class: "chip warn", text: t("耳返开启") }) : null,
           el("button", {
             type: "button",
@@ -544,57 +651,443 @@
             disabled: state.changerBusy,
             text: ch.enabled ? t("一键关闭") : t("快速开启"),
             onclick: function () {
-              if (ch.enabled) setChanger({ preset: "off", pitchSemitones: 0 });
-              else setChanger({ preset: state.lastPreset || "loli" });
+              if (ch.enabled) {
+                setChanger({ mode: "off", preset: "off", pitchSemitones: 0 });
+              } else if (state.lastMode === "rvc" && rvc.activeVoiceId) {
+                setChanger({ mode: "rvc", voiceId: rvc.activeVoiceId });
+              } else {
+                setChanger({ mode: "dsp", preset: state.lastPreset || "loli" });
+              }
             },
           }),
         ]),
-        el("span", { class: "card-foot", text: t("纯本地实时处理，热切换不断麦") }),
+        el("span", {
+          class: "card-foot",
+          text: mode === "rvc" ? t("独立进程 ONNX 推理，切出即释放显存") : t("纯本地实时处理，热切换不断麦"),
+        }),
       ]));
     }
 
     function renderChanger(s) {
       document.getElementById("changer-title").textContent = t("实时变声器控制");
-      document.getElementById("changer-subtitle").textContent = t("支持 6 种内置预设与连续音高微调");
+      document.getElementById("changer-subtitle").textContent = t("支持 DSP 音效预设与 RVC AI 变声热切换");
       var box = document.getElementById("changer-box");
       box.textContent = "";
       if (!s) return;
 
       var ch = changerObj();
-      var presetGrid = el("div", { class: "preset-grid", "data-testid": "voice-changer-presets" }, PRESETS.map(function (p) {
-        var active = ch.preset === p.id;
-        return el("button", {
-          type: "button",
-          class: "preset-btn" + (active ? " active" : ""),
-          "data-testid": "voice-changer-preset-" + p.id,
-          disabled: state.changerBusy,
-          onclick: function () { setChanger({ preset: p.id }); },
-        }, [
-          el("div", { class: "grow" }, [
-            el("div", { class: "small", text: t(p.label) }),
-            el("div", { class: "tiny muted", text: t(p.hint) }),
-          ]),
-          active ? el("span", { class: "chip on", text: t("当前") }) : null,
-        ]);
-      }));
+      var mode = ch.mode || (ch.enabled ? "dsp" : "off");
+      var rvc = ch.rvc || {};
+      var rvcBusy = state.changerBusy || state.rvcBusy !== "";
 
-      var pitchVal = Number(ch.pitchSemitones) || 0;
-      var slider = el("input", {
-        type: "range",
-        min: "-12",
-        max: "12",
-        step: "0.5",
-        value: String(pitchVal),
-        "data-testid": "voice-changer-pitch",
-        disabled: state.changerBusy,
-      });
-      var pitchValueText = el("span", { class: "mono small", "data-testid": "voice-changer-pitch-value", text: fmtSemi(pitchVal) + " st" });
-      slider.addEventListener("input", function () {
-        pitchValueText.textContent = fmtSemi(slider.value) + " st";
-      });
-      slider.addEventListener("change", function () {
-        setChanger({ pitchSemitones: Number(slider.value) });
-      });
+      // 3-state segmented mode tabs: 关闭 | DSP 音效 | AI 变声（RVC）
+      var tabs = el("div", { class: "seg-tabs", role: "tablist", "data-testid": "voice-changer-tabs" }, [
+        el("button", {
+          type: "button",
+          role: "tab",
+          class: "seg-btn" + (mode === "off" ? " active" : ""),
+          "aria-selected": mode === "off" ? "true" : "false",
+          "data-testid": "voice-changer-tab-off",
+          disabled: state.changerBusy,
+          text: t("关闭"),
+          onclick: function () { setChanger({ mode: "off", preset: "off", pitchSemitones: 0 }); },
+        }),
+        el("button", {
+          type: "button",
+          role: "tab",
+          class: "seg-btn" + (mode === "dsp" ? " active" : ""),
+          "aria-selected": mode === "dsp" ? "true" : "false",
+          "data-testid": "voice-changer-tab-dsp",
+          disabled: state.changerBusy,
+          text: t("DSP 音效"),
+          onclick: function () {
+            setChanger({ mode: "dsp", preset: (ch.preset && ch.preset !== "off") ? ch.preset : (state.lastPreset || "loli") });
+          },
+        }),
+        el("button", {
+          type: "button",
+          role: "tab",
+          class: "seg-btn" + (mode === "rvc" ? " active" : ""),
+          "aria-selected": mode === "rvc" ? "true" : "false",
+          "data-testid": "voice-changer-tab-rvc",
+          disabled: state.changerBusy,
+          text: t("AI 变声（RVC）"),
+          onclick: function () { setChanger({ mode: "rvc" }); },
+        }),
+      ]);
+      box.appendChild(tabs);
+
+      if (mode !== "rvc") {
+        if (mode === "off") {
+          box.appendChild(el("p", { class: "tiny muted", text: t("当前为原声直通，点击任意音效预设或切换上方标签即可开启") }));
+        }
+        var presetGrid = el("div", { class: "preset-grid", "data-testid": "voice-changer-presets" }, PRESETS.map(function (p) {
+          var active = ch.preset === p.id;
+          return el("button", {
+            type: "button",
+            class: "preset-btn" + (active ? " active" : ""),
+            "data-testid": "voice-changer-preset-" + p.id,
+            disabled: state.changerBusy,
+            onclick: function () { setChanger({ mode: p.id === "off" ? "off" : "dsp", preset: p.id }); },
+          }, [
+            el("div", { class: "grow" }, [
+              el("div", { class: "small", text: t(p.label) }),
+              el("div", { class: "tiny muted", text: t(p.hint) }),
+            ]),
+            active ? el("span", { class: "chip on", text: t("当前") }) : null,
+          ]);
+        }));
+
+        var pitchVal = Number(ch.pitchSemitones) || 0;
+        var slider = el("input", {
+          type: "range",
+          min: "-12",
+          max: "12",
+          step: "0.5",
+          value: String(pitchVal),
+          "data-testid": "voice-changer-pitch",
+          disabled: state.changerBusy,
+        });
+        var pitchValueText = el("span", { class: "mono small", "data-testid": "voice-changer-pitch-value", text: fmtSemi(pitchVal) + " st" });
+        slider.addEventListener("input", function () {
+          pitchValueText.textContent = fmtSemi(slider.value) + " st";
+        });
+        slider.addEventListener("change", function () {
+          setChanger({ mode: ch.preset === "off" && Number(slider.value) === 0 ? "off" : "dsp", pitchSemitones: Number(slider.value) });
+        });
+
+        box.appendChild(presetGrid);
+        box.appendChild(el("div", { class: "slider-row" }, [
+          el("span", { class: "small", text: t("音高微调") }),
+          slider,
+          pitchValueText,
+          el("button", {
+            type: "button",
+            class: "btn compact",
+            "data-testid": "voice-changer-pitch-reset",
+            disabled: state.changerBusy || pitchVal === 0,
+            text: t("归零"),
+            onclick: function () { setChanger({ pitchSemitones: 0 }); },
+          }),
+        ]));
+      } else {
+        var rvcStack = el("div", { class: "rvc-stack", "data-testid": "rvc-panel" });
+
+        // 1. 运行时与基础模型状态卡片
+        var dl = rvc.downloadState || { status: "idle" };
+        var isDownloading = dl.status === "downloading" || state.rvcBusy.indexOf("download") === 0;
+        var assetsChildren = [
+          el("div", { class: "row" }, [
+            el("span", { class: "small", text: t("运行时与基础模型") }),
+            el("span", { class: "chip " + (rvc.runtimeReady ? "ok" : "warn"), "data-testid": "rvc-badge-runtime", text: rvc.runtimeReady ? t("onnxruntime + DirectML 已就绪") : t("onnxruntime + DirectML 未下载") }),
+            el("span", { class: "chip " + (rvc.contentvecReady ? "ok" : "warn"), "data-testid": "rvc-badge-contentvec", text: rvc.contentvecReady ? t("ContentVec 已就绪") : t("ContentVec 未下载") }),
+            el("span", { class: "chip " + (rvc.fcpeReady ? "ok" : "warn"), "data-testid": "rvc-badge-fcpe", text: rvc.fcpeReady ? t("FCPE 已就绪") : t("FCPE 未下载") }),
+            el("span", { class: "chip " + (rvc.rmvpeReady ? "ok" : ""), "data-testid": "rvc-badge-rmvpe", text: rvc.rmvpeReady ? t("RMVPE 已就绪") : t("RMVPE 可选") }),
+          ]),
+          el("div", { class: "row" }, [
+            el("button", {
+              type: "button",
+              class: "btn compact primary",
+              "data-testid": "rvc-download-all",
+              disabled: rvcBusy || isDownloading || (!!rvc.runtimeReady && !!rvc.modelsReady),
+              text: isDownloading ? t("下载中…") : t("一键下载底座"),
+              onclick: function () { rvcDownload("all"); },
+            }),
+            !rvc.rmvpeReady ? el("button", {
+              type: "button",
+              class: "btn compact",
+              "data-testid": "rvc-download-rmvpe",
+              disabled: rvcBusy || isDownloading,
+              text: t("下载 RMVPE"),
+              onclick: function () { rvcDownload("rmvpe"); },
+            }) : null,
+            el("button", {
+              type: "button",
+              class: "btn compact",
+              "data-testid": "rvc-cleanup-all",
+              disabled: rvcBusy || isDownloading,
+              text: t("清理运行时与模型"),
+              onclick: function () { rvcCleanup("all"); },
+            }),
+          ]),
+        ];
+        if (dl.status === "downloading") {
+          var total = Math.max(1, Number(dl.total) || 1);
+          var comp = Math.max(0, Number(dl.completed) || 0);
+          var pct = Math.min(100, Math.round((comp / total) * 100));
+          assetsChildren.push(el("div", { "data-testid": "rvc-download-progress" }, [
+            el("p", { class: "tiny muted", text: t("正在下载：{asset}（{percent}%）", { asset: String(dl.asset || "RVC"), percent: String(pct) }) }),
+            el("div", { class: "bar light" }, [el("i", { style: "width:" + pct + "%" })]),
+          ]));
+        } else if (dl.status === "error" && dl.message) {
+          assetsChildren.push(el("p", { class: "tiny desc err", "data-testid": "rvc-download-error", text: String(dl.message) }));
+        }
+        rvcStack.appendChild(el("div", { class: "rvc-subcard", "data-testid": "rvc-assets-card" }, assetsChildren));
+
+        // 2. 声线管理（列表 + 重命名/删除 + 导入 .onnx + 示例声线下载）
+        var voices = rvc.voices || [];
+        var voiceRows = voices.length
+          ? voices.map(function (v) {
+              var active = v.id === rvc.activeVoiceId;
+              var renaming = state.renamingId === v.id;
+              var rowChildren = [];
+              if (renaming) {
+                var renameInput = el("input", {
+                  type: "text",
+                  class: "text-input",
+                  value: state.renameDraft,
+                  "data-testid": "rvc-voice-rename-input-" + v.id,
+                  oninput: function (e) { state.renameDraft = e.target.value; },
+                });
+                rowChildren.push(renameInput);
+                rowChildren.push(el("button", {
+                  type: "button",
+                  class: "btn compact primary",
+                  "data-testid": "rvc-voice-rename-save-" + v.id,
+                  disabled: rvcBusy,
+                  text: t("保存"),
+                  onclick: function () { rvcRenameVoice(v.id, state.renameDraft); },
+                }));
+                rowChildren.push(el("button", {
+                  type: "button",
+                  class: "btn compact",
+                  "data-testid": "rvc-voice-rename-cancel-" + v.id,
+                  text: t("取消"),
+                  onclick: function () { state.renamingId = ""; state.renameDraft = ""; render(); },
+                }));
+              } else {
+                rowChildren.push(el("div", { class: "grow" }, [
+                  el("div", { class: "row" }, [
+                    el("strong", { class: "small", "data-testid": "rvc-voice-name-" + v.id, text: v.name }),
+                    el("span", { class: "chip", text: String(Math.round((v.sampleRate || 40000) / 1000)) + " kHz" }),
+                    active ? el("span", { class: "chip on", text: t("当前声线") }) : null,
+                  ]),
+                  v.signatureSummary ? el("div", { class: "tiny muted", text: v.signatureSummary }) : null,
+                ]));
+                if (!active) {
+                  rowChildren.push(el("button", {
+                    type: "button",
+                    class: "btn compact primary",
+                    "data-testid": "rvc-voice-select-" + v.id,
+                    disabled: rvcBusy,
+                    text: t("使用"),
+                    onclick: function () { setChanger({ mode: "rvc", voiceId: v.id }); },
+                  }));
+                }
+                rowChildren.push(el("button", {
+                  type: "button",
+                  class: "btn compact",
+                  "data-testid": "rvc-voice-rename-" + v.id,
+                  disabled: rvcBusy,
+                  text: t("重命名"),
+                  onclick: function () { state.renamingId = v.id; state.renameDraft = v.name; render(); },
+                }));
+                rowChildren.push(el("button", {
+                  type: "button",
+                  class: "btn compact",
+                  "data-testid": "rvc-voice-delete-" + v.id,
+                  disabled: rvcBusy,
+                  text: t("删除"),
+                  onclick: function () { rvcDeleteVoice(v.id); },
+                }));
+              }
+              return el("div", {
+                class: "rvc-voice-row" + (active ? " active" : ""),
+                "data-testid": "rvc-voice-item",
+                "data-voice-id": v.id,
+              }, rowChildren);
+            })
+          : [el("p", { class: "tiny muted", "data-testid": "rvc-voice-empty", text: t("还没有导入 RVC 声线，可在下方导入本地 .onnx 模型或下载示例声线") })];
+
+        var filePicker = el("input", {
+          type: "file",
+          accept: ".onnx",
+          style: "display:none",
+          "data-testid": "rvc-import-file",
+          onchange: function () {
+            var f = filePicker.files && filePicker.files[0];
+            if (f) {
+              state.importPath = f.path || f.name || "";
+              if (!state.importName && f.name) state.importName = f.name.replace(/\.onnx$/i, "");
+              render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
+            }
+          },
+        });
+        var pathInput = el("input", {
+          type: "text",
+          class: "text-input",
+          value: state.importPath,
+          placeholder: t("输入本地 RVC v2 .onnx 模型路径…"),
+          "data-testid": "rvc-import-path",
+          oninput: function (e) { state.importPath = e.target.value; },
+        });
+        var nameInput = el("input", {
+          type: "text",
+          class: "text-input",
+          style: "max-width:160px",
+          value: state.importName,
+          placeholder: t("声线名称（可选）"),
+          "data-testid": "rvc-import-name",
+          oninput: function (e) { state.importName = e.target.value; },
+        });
+
+        var demoRows = (rvc.demoVoices || []).map(function (d) {
+          return el("div", { class: "row" }, [
+            el("span", { class: "tiny muted grow", text: d.name + " · " + d.description }),
+            d.installed
+              ? el("span", { class: "chip ok", text: t("已安装") })
+              : el("button", {
+                  type: "button",
+                  class: "btn compact",
+                  "data-testid": "rvc-download-demo-" + d.id,
+                  disabled: rvcBusy || isDownloading,
+                  text: t("下载示例声线"),
+                  onclick: function () { rvcDownload("demo", d.id); },
+                }),
+          ]);
+        });
+
+        var voicesChildren = [
+          el("div", { class: "row" }, [
+            el("span", { class: "small grow", text: t("声线管理（RVC v2 .onnx）") }),
+            el("span", { class: "tiny muted", text: t("输入路径或使用文件选择器挑选 .onnx 模型") }),
+          ]),
+          el("div", { class: "rvc-voice-list", "data-testid": "rvc-voice-list" }, voiceRows),
+          el("div", { class: "row" }, [
+            pathInput,
+            nameInput,
+            filePicker,
+            el("button", {
+              type: "button",
+              class: "btn compact",
+              "data-testid": "rvc-import-browse",
+              disabled: rvcBusy,
+              text: t("浏览文件"),
+              onclick: function () { filePicker.click(); },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn compact primary",
+              "data-testid": "rvc-import-btn",
+              disabled: rvcBusy,
+              text: t("导入声线"),
+              onclick: function () { rvcImportVoice(state.importPath, state.importName); },
+            }),
+          ]),
+        ];
+        if (demoRows.length) {
+          voicesChildren.push(el("div", { class: "rvc-voice-list", "data-testid": "rvc-demo-voices" }, demoRows));
+        }
+        rvcStack.appendChild(el("div", { class: "rvc-subcard", "data-testid": "rvc-voices-card" }, voicesChildren));
+
+        // 3. 声线独立参数控制 + 实时遥测
+        var params = rvc.activeParams || {};
+        var rvcPitch = Number(params.pitchSemitones) || 0;
+        var rvcRms = params.rmsMixRate !== undefined ? Number(params.rmsMixRate) : 0.25;
+        var rvcRmsPct = Math.round(rvcRms * 100);
+        var rvcSilence = params.silenceThresholdDb !== undefined ? Number(params.silenceThresholdDb) : -50;
+        var rvcF0 = params.f0Engine || "fcpe";
+        var rvcDev = params.device || "auto";
+
+        var rvcPitchSlider = el("input", {
+          type: "range", min: "-12", max: "12", step: "0.5", value: String(rvcPitch),
+          "data-testid": "rvc-param-pitch", disabled: rvcBusy,
+        });
+        var rvcPitchVal = el("span", { class: "mono small", "data-testid": "rvc-param-pitch-value", text: fmtSemi(rvcPitch) + " st" });
+        rvcPitchSlider.addEventListener("input", function () { rvcPitchVal.textContent = fmtSemi(rvcPitchSlider.value) + " st"; });
+        rvcPitchSlider.addEventListener("change", function () { updateRvcParams({ pitchSemitones: Number(rvcPitchSlider.value) }); });
+
+        var rmsSlider = el("input", {
+          type: "range", min: "0", max: "100", step: "5", value: String(rvcRmsPct),
+          "data-testid": "rvc-param-rms-mix", disabled: rvcBusy,
+        });
+        var rmsVal = el("span", { class: "mono small", "data-testid": "rvc-param-rms-mix-value", text: String(rvcRmsPct) + "%" });
+        rmsSlider.addEventListener("input", function () { rmsVal.textContent = String(rmsSlider.value) + "%"; });
+        rmsSlider.addEventListener("change", function () { updateRvcParams({ rmsMixRate: Number(rmsSlider.value) / 100 }); });
+
+        var silSlider = el("input", {
+          type: "range", min: "-80", max: "-20", step: "1", value: String(rvcSilence),
+          "data-testid": "rvc-param-silence-db", disabled: rvcBusy,
+        });
+        var silVal = el("span", { class: "mono small", "data-testid": "rvc-param-silence-db-value", text: String(rvcSilence) + " dB" });
+        silSlider.addEventListener("input", function () { silVal.textContent = String(silSlider.value) + " dB"; });
+        silSlider.addEventListener("change", function () { updateRvcParams({ silenceThresholdDb: Number(silSlider.value) }); });
+
+        var paramsChildren = [
+          el("div", { class: "row" }, [
+            el("span", { class: "small grow", text: t("声线独立参数") }),
+            el("div", { class: "row", "data-testid": "rvc-telemetry" }, [
+              el("span", { class: "chip " + (rvc.activeDevice ? "ok" : ""), "data-testid": "rvc-telemetry-device", text: rvc.activeDevice || (rvcDev === "cpu" ? "CPU" : t("待推理")) }),
+              el("span", { class: "chip", "data-testid": "rvc-telemetry-latency", text: t("推理 {ms} ms", { ms: String(rvc.inferMs || 0) }) }),
+              el("span", { class: "chip", "data-testid": "rvc-telemetry-gate", text: t("回退 {fallbacks} · 静音跳过 {skipped}", { fallbacks: String(rvc.fallbackCount || 0), skipped: String(rvc.silenceSkipped || 0) }) }),
+            ]),
+          ]),
+          el("div", { class: "param-grid" }, [
+            el("div", { class: "param-box" }, [
+              el("span", { class: "tiny muted", text: t("音高偏移") }),
+              el("div", { class: "slider-row" }, [rvcPitchSlider, rvcPitchVal]),
+            ]),
+            el("div", { class: "param-box" }, [
+              el("span", { class: "tiny muted", text: t("响度混合") }),
+              el("div", { class: "slider-row" }, [rmsSlider, rmsVal]),
+            ]),
+            el("div", { class: "param-box" }, [
+              el("span", { class: "tiny muted", text: t("静音门限") }),
+              el("div", { class: "slider-row" }, [silSlider, silVal]),
+            ]),
+            el("div", { class: "param-box" }, [
+              el("span", { class: "tiny muted", text: t("F0 提取模型") }),
+              el("div", { class: "row" }, [
+                el("button", {
+                  type: "button",
+                  class: "btn compact" + (rvcF0 === "fcpe" ? " primary" : ""),
+                  "data-testid": "rvc-param-f0-fcpe",
+                  disabled: rvcBusy,
+                  text: "FCPE",
+                  onclick: function () { updateRvcParams({ f0Engine: "fcpe" }); },
+                }),
+                el("button", {
+                  type: "button",
+                  class: "btn compact" + (rvcF0 === "rmvpe" ? " primary" : ""),
+                  "data-testid": "rvc-param-f0-rmvpe",
+                  disabled: rvcBusy,
+                  text: "RMVPE",
+                  onclick: function () { updateRvcParams({ f0Engine: "rmvpe" }); },
+                }),
+              ]),
+            ]),
+          ]),
+          el("div", { class: "row" }, [
+            el("span", { class: "tiny muted", text: t("推理设备") }),
+            el("button", {
+              type: "button",
+              class: "btn compact" + (rvcDev === "auto" ? " primary" : ""),
+              "data-testid": "rvc-param-device-auto",
+              disabled: rvcBusy,
+              text: t("自动 GPU/CPU"),
+              onclick: function () { updateRvcParams({ device: "auto" }); },
+            }),
+            el("button", {
+              type: "button",
+              class: "btn compact" + (rvcDev === "cpu" ? " primary" : ""),
+              "data-testid": "rvc-param-device-cpu",
+              disabled: rvcBusy,
+              text: t("仅 CPU"),
+              onclick: function () { updateRvcParams({ device: "cpu" }); },
+            }),
+          ]),
+        ];
+        if (rvc.lastError) {
+          paramsChildren.push(el("p", { class: "tiny desc err", "data-testid": "rvc-telemetry-error", text: String(rvc.lastError) }));
+        }
+        rvcStack.appendChild(el("div", { class: "rvc-subcard", "data-testid": "rvc-params-card" }, paramsChildren));
+
+        box.appendChild(rvcStack);
+      }
 
       var monitorCheck = el("input", {
         type: "checkbox",
@@ -603,21 +1096,6 @@
         disabled: state.changerBusy,
         onchange: function () { setChanger({ monitor: monitorCheck.checked }); },
       });
-
-      box.appendChild(presetGrid);
-      box.appendChild(el("div", { class: "slider-row" }, [
-        el("span", { class: "small", text: t("音高微调") }),
-        slider,
-        pitchValueText,
-        el("button", {
-          type: "button",
-          class: "btn compact",
-          "data-testid": "voice-changer-pitch-reset",
-          disabled: state.changerBusy || pitchVal === 0,
-          text: t("归零"),
-          onclick: function () { setChanger({ pitchSemitones: 0 }); },
-        }),
-      ]));
       box.appendChild(el("div", { class: "row" }, [
         el("label", { class: "switch-label" }, [
           monitorCheck,
@@ -815,12 +1293,20 @@
         state.loadError = "";
         if (next.includeMic && (state.mics === null || Date.now() - state.micsAt > 15000)) loadMics();
         render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
       }).catch(function (error) {
         if (id !== requestId || stopped) return;
         state.status = null;
         state.result = null;
         state.loadError = t("读取开黑语音状态失败：{error}", { error: errText(error) });
         render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
       });
     }
 
@@ -830,6 +1316,10 @@
       call("game-voice.mics", {}).then(function (out) {
         state.mics = (out && out.mics) || [];
         render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
       }).catch(function () { state.mics = null; });
     }
 
@@ -843,6 +1333,10 @@
         state.busy = "";
         state.micsAt = 0;
         render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
         load();
       });
     }
@@ -853,15 +1347,116 @@
       render();
       call("game-voice.changer_set", patch).then(function (changer) {
         if (state.status) state.status.changer = changer;
-        toast(true, changer && changer.enabled
-          ? t("变声器已切换为 {preset}", { preset: changer.presetLabel ? t(changer.presetLabel) : changer.preset })
-          : t("变声器已关闭"));
+        var mode = changer && (changer.mode || (changer.enabled ? "dsp" : "off"));
+        if (mode === "rvc") {
+          var vname = changer.rvc && changer.rvc.activeVoiceName;
+          toast(true, vname
+            ? t("变声器已切换为 {preset}", { preset: vname })
+            : t("变声模式已切换为 AI 变声（RVC）"));
+        } else {
+          toast(true, changer && changer.enabled
+            ? t("变声器已切换为 {preset}", { preset: changer.presetLabel ? t(changer.presetLabel) : changer.preset })
+            : t("变声器已关闭"));
+        }
       }).catch(function (error) {
         toast(false, errText(error));
       }).then(function () {
         state.changerBusy = false;
         render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
         load();
+      });
+    }
+
+    function runRvc(kind, promise, onDone) {
+      if (state.rvcBusy) return;
+      state.rvcBusy = kind;
+      render();
+      Promise.resolve().then(promise).then(onDone).catch(function (error) {
+        toast(false, errText(error));
+      }).then(function () {
+        state.rvcBusy = "";
+        render();
+        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
+        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
+          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+        }
+        load();
+      });
+    }
+
+    function rvcDownload(target, demoId) {
+      var args = demoId ? { target: target, demoId: demoId } : { target: target };
+      setTimeout(function () { if (!stopped && !document.hidden && state.rvcBusy.indexOf("download") === 0) load(); }, 180);
+      runRvc("download-" + target, function () {
+        return call("game-voice.rvc_download", args);
+      }, function (out) {
+        if (state.status && state.status.changer && out && out.rvc) state.status.changer.rvc = out.rvc;
+        if (out && out.completed) {
+          toast(true, target === "demo" ? t("RVC 示例声线已就绪") : t("RVC 底座组件已就绪"));
+        }
+      });
+    }
+
+    function rvcCleanup(target) {
+      runRvc("cleanup", function () {
+        return call("game-voice.rvc_cleanup", { target: target });
+      }, function (out) {
+        if (state.status && out && out.changer) state.status.changer = out.changer;
+        toast(true, t("已清理 RVC 组件"));
+      });
+    }
+
+    function rvcImportVoice(path, name) {
+      var trimmed = String(path || "").trim();
+      var args = name && String(name).trim() ? { path: trimmed, name: String(name).trim() } : { path: trimmed };
+      runRvc("import", function () {
+        return call("game-voice.rvc_voice_import", args);
+      }, function (out) {
+        if (state.status && state.status.changer && out && out.rvc) state.status.changer.rvc = out.rvc;
+        state.importPath = "";
+        state.importName = "";
+        toast(true, t("已导入声线「{voice}」", { voice: (out && out.voice && out.voice.name) || trimmed }));
+      });
+    }
+
+    function rvcRenameVoice(id, name) {
+      runRvc("rename", function () {
+        return call("game-voice.rvc_voice_rename", { id: id, name: String(name || "").trim() });
+      }, function (out) {
+        if (state.status && state.status.changer && out && out.rvc) state.status.changer.rvc = out.rvc;
+        state.renamingId = "";
+        state.renameDraft = "";
+        toast(true, t("声线已重命名为「{voice}」", { voice: (out && out.voice && out.voice.name) || "" }));
+      });
+    }
+
+    function rvcDeleteVoice(id) {
+      runRvc("delete", function () {
+        return call("game-voice.rvc_voice_delete", { id: id });
+      }, function (out) {
+        if (state.status && state.status.changer && out && out.rvc) state.status.changer.rvc = out.rvc;
+        toast(true, t("已删除声线"));
+      });
+    }
+
+    function updateRvcParams(patch) {
+      var ch = changerObj();
+      var rvc = ch.rvc || {};
+      if (!rvc.activeVoiceId) {
+        setChanger(patch);
+        return;
+      }
+      var args = { id: rvc.activeVoiceId };
+      for (var k in patch) args[k] = patch[k];
+      runRvc("params", function () {
+        return call("game-voice.rvc_voice_update", args);
+      }, function (out) {
+        if (state.status && out && out.changer) state.status.changer = out.changer;
+        toast(true, t("RVC 参数已更新"));
       });
     }
 

@@ -72,7 +72,7 @@ pub enum DownloadProgressState {
         total: u64,
     },
     Ready,
-    Error(String),
+    Error { message: String },
 }
 
 /// 单个模型资产规格。
@@ -112,6 +112,48 @@ pub const BASE_MODEL_SPECS: &[ModelAssetSpec] = &[
         required: false,
     },
 ];
+
+/// 可选开源示例 RVC v2 声线规格（国内镜像优先 + 官方源回退）。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DemoVoiceSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub sample_rate: u32,
+    pub dest: &'static str,
+    #[serde(skip)]
+    pub urls: &'static [&'static str],
+    #[serde(skip)]
+    pub sha256: Option<&'static str>,
+}
+
+pub const DEMO_VOICE_URLS_MAHIRO: &[&str] = &[
+    "https://hf-mirror.com/wok000/vcclient_model/resolve/main/rvc_v2_alpha/kikoto_mahiro/kikoto_mahiro_v2_40k_simple.onnx",
+    "https://huggingface.co/wok000/vcclient_model/resolve/main/rvc_v2_alpha/kikoto_mahiro/kikoto_mahiro_v2_40k_simple.onnx",
+];
+
+pub const DEMO_VOICE_SPECS: &[DemoVoiceSpec] = &[DemoVoiceSpec {
+    id: "kikoto-mahiro-v2",
+    name: "黄琴まひろ（开源示例 RVC v2）",
+    description: "w-okada 开源 RVC v2 示例声线（40kHz，下载后自动校验 ONNX 签名）",
+    sample_rate: 40_000,
+    dest: "data/rvc/voices/kikoto-mahiro-v2.onnx",
+    urls: DEMO_VOICE_URLS_MAHIRO,
+    sha256: None,
+}];
+
+pub fn find_demo_voice(id: Option<&str>) -> Result<&'static DemoVoiceSpec, String> {
+    match id.map(str::trim).filter(|s| !s.is_empty()) {
+        None => DEMO_VOICE_SPECS
+            .first()
+            .ok_or_else(|| "没有可用的示例声线".to_string()),
+        Some(q) => DEMO_VOICE_SPECS
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(q))
+            .ok_or_else(|| format!("找不到示例声线「{q}」")),
+    }
+}
 
 pub fn rvc_root(data_dir: &Path) -> PathBuf {
     data_dir.join("rvc")
@@ -349,19 +391,19 @@ pub async fn ensure_runtime(
     {
         Ok(p) => p,
         Err(e) => {
-            on_progress(DownloadProgressState::Error(e.clone()));
+            on_progress(DownloadProgressState::Error { message: e.clone() });
             return Err(e);
         }
     };
 
     if let Err(e) = verify_sha512_b64_file(&nupkg_path, ORT_DML_NUPKG_SHA512_B64) {
         let _ = std::fs::remove_file(&nupkg_path);
-        on_progress(DownloadProgressState::Error(e.clone()));
+        on_progress(DownloadProgressState::Error { message: e.clone() });
         return Err(e);
     }
 
     if let Err(e) = extract_runtime_nupkg(&nupkg_path, &rt_dir) {
-        on_progress(DownloadProgressState::Error(e.clone()));
+        on_progress(DownloadProgressState::Error { message: e.clone() });
         return Err(e);
     }
     let _ = std::fs::remove_file(&nupkg_path);
@@ -401,11 +443,47 @@ pub async fn ensure_models(
         if let Err(e) =
             download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
         {
-            on_progress(DownloadProgressState::Error(e.clone()));
+            on_progress(DownloadProgressState::Error { message: e.clone() });
             return Err(e);
         }
     }
 
+    on_progress(DownloadProgressState::Ready);
+    Ok(inspect_assets_status(
+        data_dir,
+        DownloadProgressState::Ready,
+        None,
+    ))
+}
+
+/// 按需下载单个基础模型（`contentvec` / `fcpe` / `rmvpe`）。
+pub async fn ensure_single_model(
+    bridge: &Bridge,
+    data_dir: &Path,
+    model_id: &str,
+    mut on_progress: impl FnMut(DownloadProgressState),
+) -> Result<RvcAssetsStatus, String> {
+    let spec = BASE_MODEL_SPECS
+        .iter()
+        .find(|s| s.id.eq_ignore_ascii_case(model_id))
+        .ok_or_else(|| format!("未知基础模型：{model_id}"))?;
+    let mdir = models_dir(data_dir);
+    std::fs::create_dir_all(&mdir).map_err(|e| format!("创建模型目录失败：{e}"))?;
+    let target = mdir.join(spec.filename);
+    if !target.is_file() {
+        on_progress(DownloadProgressState::Downloading {
+            stage: "models".into(),
+            asset: spec.filename.to_string(),
+            completed: 0,
+            total: 1,
+        });
+        if let Err(e) =
+            download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
+        {
+            on_progress(DownloadProgressState::Error { message: e.clone() });
+            return Err(e);
+        }
+    }
     on_progress(DownloadProgressState::Ready);
     Ok(inspect_assets_status(
         data_dir,

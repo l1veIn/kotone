@@ -32,12 +32,13 @@
 
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::rvc::processor::RvcOnnxProcessor;
+use crate::rvc::processor::{RvcOnnxProcessor, RvcTelemetry};
 use crate::rvc::worker::{RvcWorkerClient, WorkerLaunchConfig};
-use crate::rvc::{assets, ChangerMode, F0Engine, InferenceDevice, RvcActiveConfig};
+use crate::rvc::{assets, voices, ChangerMode, F0Engine, InferenceDevice, RvcActiveConfig};
 
 /// 音高微调范围（半音）。
 pub const MIN_PITCH_SEMITONES: f32 = -12.0;
@@ -805,22 +806,39 @@ pub struct CompositeVoiceProcessor {
     rvc_factory: Option<RvcProcessorFactory>,
     active_rvc_key: Option<RvcKey>,
     last_rvc_error: Option<String>,
+    telemetry: Arc<RvcTelemetry>,
 }
 
 impl CompositeVoiceProcessor {
     pub fn new(sample_rate: u32, config: ChangerConfig, data_dir: Option<PathBuf>) -> Self {
+        let telemetry = Arc::new(RvcTelemetry::default());
+        let tel_c = telemetry.clone();
         let factory: Option<RvcProcessorFactory> = data_dir.map(|dir| {
             Box::new(move |rate: u32, rvc: &RvcActiveConfig| {
-                spawn_rvc_processor(&dir, rate, rvc)
+                spawn_rvc_processor(&dir, rate, rvc, tel_c.clone())
             }) as RvcProcessorFactory
         });
-        Self::with_factory(sample_rate, config, factory)
+        Self::with_factory_and_telemetry(sample_rate, config, factory, telemetry)
     }
 
     pub fn with_factory(
         sample_rate: u32,
         config: ChangerConfig,
         rvc_factory: Option<RvcProcessorFactory>,
+    ) -> Self {
+        Self::with_factory_and_telemetry(
+            sample_rate,
+            config,
+            rvc_factory,
+            Arc::new(RvcTelemetry::default()),
+        )
+    }
+
+    pub fn with_factory_and_telemetry(
+        sample_rate: u32,
+        config: ChangerConfig,
+        rvc_factory: Option<RvcProcessorFactory>,
+        telemetry: Arc<RvcTelemetry>,
     ) -> Self {
         let rate = sample_rate.max(8_000);
         let dsp = DspVoiceChanger::new(rate, config.clone());
@@ -832,6 +850,7 @@ impl CompositeVoiceProcessor {
             rvc_factory,
             active_rvc_key: None,
             last_rvc_error: None,
+            telemetry,
         };
         proc.update_config(&config);
         proc
@@ -844,12 +863,17 @@ impl CompositeVoiceProcessor {
     pub fn last_rvc_error(&self) -> Option<&str> {
         self.last_rvc_error.as_deref()
     }
+
+    pub fn telemetry(&self) -> Arc<RvcTelemetry> {
+        self.telemetry.clone()
+    }
 }
 
 fn spawn_rvc_processor(
     data_dir: &PathBuf,
     sample_rate: u32,
     rvc: &RvcActiveConfig,
+    telemetry: Arc<RvcTelemetry>,
 ) -> Result<Box<dyn MicProcessor>, String> {
     let clean = rvc.sanitized();
     let voice_id = clean
@@ -861,19 +885,25 @@ fn spawn_rvc_processor(
     let contentvec_path = models_dir.join(assets::CONTENTVEC_FILENAME);
     let f0_path = models_dir.join(clean.f0_engine.model_filename());
 
-    let voices_dir = assets::voices_dir(data_dir);
-    let candidate = PathBuf::from(voice_id);
-    let voice_path = if candidate.is_absolute() {
-        candidate
-    } else if voice_id.ends_with(".onnx") {
-        voices_dir.join(voice_id)
+    let reg = voices::load_voices(data_dir);
+    let (voice_path, model_sr) = if let Some(entry) = reg.voices.iter().find(|v| v.id == voice_id) {
+        (voices::resolve_voice_path(data_dir, entry), entry.sample_rate)
     } else {
-        let direct = voices_dir.join(format!("{voice_id}.onnx"));
-        if direct.is_file() {
-            direct
+        let voices_dir = assets::voices_dir(data_dir);
+        let candidate = PathBuf::from(voice_id);
+        let path = if candidate.is_absolute() {
+            candidate
+        } else if voice_id.ends_with(".onnx") {
+            voices_dir.join(voice_id)
         } else {
-            voices_dir.join(voice_id).join("model.onnx")
-        }
+            let direct = voices_dir.join(format!("{voice_id}.onnx"));
+            if direct.is_file() {
+                direct
+            } else {
+                voices_dir.join(voice_id).join("model.onnx")
+            }
+        };
+        (path, 40_000)
     };
 
     let client = RvcWorkerClient::spawn(&WorkerLaunchConfig {
@@ -882,14 +912,15 @@ fn spawn_rvc_processor(
         f0_path,
         f0_engine: clean.f0_engine,
         voice_path,
-        sample_rate: 40_000,
+        sample_rate: model_sr,
         device: clean.device,
     })?;
 
-    Ok(Box::new(RvcOnnxProcessor::new(
+    Ok(Box::new(RvcOnnxProcessor::with_telemetry(
         sample_rate,
         clean,
         Box::new(client),
+        telemetry,
     )))
 }
 
@@ -941,6 +972,22 @@ impl MicProcessor for CompositeVoiceProcessor {
             self.rvc.take();
             self.active_rvc_key = None;
             self.last_rvc_error = None;
+            self.telemetry
+                .worker_running
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            self.telemetry
+                .last_infer_ms
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            *self
+                .telemetry
+                .active_device
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
+            *self
+                .telemetry
+                .last_error
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = None;
             return;
         }
 
@@ -965,9 +1012,19 @@ impl MicProcessor for CompositeVoiceProcessor {
                     self.rvc = Some(proc);
                     self.active_rvc_key = Some(want_key);
                     self.last_rvc_error = None;
+                    *self
+                        .telemetry
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
                 }
                 Err(e) => {
-                    self.last_rvc_error = Some(e);
+                    self.last_rvc_error = Some(e.clone());
+                    *self
+                        .telemetry
+                        .last_error
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = Some(e);
                 }
             }
         }

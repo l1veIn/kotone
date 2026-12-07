@@ -275,7 +275,7 @@ const TOOL_CALLS = [
 /** 聊天页或悬浮窗（`window`）：对话里有一张“她对队友说了”的卡片（`uri`，默认是现在的地址），游戏语音开着（`on: false` 关着）；
  * `extra` 放在卡片前面的消息；`tools` 是 `agent_tools` 回的工具（「设置 → 权限」那一列）。字符串形式求值（见 `settings`）。 */
 async function openWithCard(page: Page, window: "settings" | "floating",
-  options: { uri?: string; on?: boolean; extra?: unknown[]; tools?: unknown[] } = {}) {
+  options: { uri?: string; on?: boolean; extra?: unknown[]; tools?: unknown[]; cardMode?: "full" | "summary" } = {}) {
   const conversation = conversationWith(options.uri ?? SAID, options.extra);
   const path = window === "floating" ? "/__game-voice-floating-test" : "/__game-voice-chat-test";
   await page.route(`**${path}`, (route) => route.fulfill({
@@ -289,7 +289,7 @@ async function openWithCard(page: Page, window: "settings" | "floating",
     const { emit } = await import("/node_modules/@tauri-apps/api/event.js");
     const browser = await import("/src/lib/ipc/browserMock.ts");
     const plugins = await import("/src/lib/ipc/pluginsMock.ts");
-    await browser.updateSettings({ assistant: { connectionId: "test-ai" }, plugins: { "game-voice": { enabled: ${options.on !== false} } } });
+    await browser.updateSettings({ assistant: { connectionId: "test-ai" }, plugins: { "game-voice": { enabled: ${options.on !== false} } }${options.cardMode ? `, output: { bubble: { cardMode: ${JSON.stringify(options.cardMode)} } }` : ""} });
     const state = { current: "c1", running: null, notReadyReason: null, permissions: { mode: "default", rules: {} },
       conversations: [{ id: "c1", title: conversation.title, createdAtMs: conversation.createdAtMs, updatedAtMs: T, messageCount: conversation.messages.length }] };
     mockWindows(${JSON.stringify(window)});
@@ -351,7 +351,7 @@ test("the 她对队友说了 card is the plugin's own app in the chat, one line 
 
 test("in the floating window (and so in game) the 她对队友说了 card is only its summary: no iframe", async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 640 });
-  await openWithCard(page, "floating");
+  await openWithCard(page, "floating", { cardMode: "summary" });
   await expect(page.getByTestId("floating")).toBeAttached();
   await page.evaluate("window.showSaid()");
   const turn = page.locator(`[data-testid="floating-turn"][data-push="game-voice:${KEY}"]`);
@@ -402,4 +402,86 @@ test("game voice tools show their names from the plugin's manifest in the chat a
   const english = await page.evaluate(`Promise.all([import("/src/lib/ipc/pluginsMock.ts"), import("/src/lib/pluginI18n.ts"), import("/src/lib/pluginUi.ts")])
     .then(async ([plugins, i18n, ui]) => ui.pluginToolLabel("game-voice.install", i18n.localizePlugins(await plugins.listPlugins(), "en")))`);
   expect(english).toBe("Install the virtual mic");
+});
+
+test("RVC voice changer: 3-state tabs, download & cleanup base assets, import/rename/switch/delete .onnx voices, per-voice params and telemetry", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/#/settings?onboarding=never");
+  await expect(page.getByTestId("app-sidebar")).toBeVisible();
+
+  await page.evaluate(`import("/src/lib/plugins.ts").then((plugins) => plugins.setPluginEnabled("game-voice", true))`);
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-game-voice-open").click();
+  const app = await appFrame(page, "home");
+
+  // 1. 三态切换：关闭 -> DSP 音效 -> AI 变声（RVC）
+  await expect(app.getByTestId("voice-changer-tab-off")).toHaveAttribute("aria-selected", "true");
+  await app.getByTestId("voice-changer-tab-dsp").click();
+  await expect(app.getByTestId("voice-changer-tab-dsp")).toHaveAttribute("aria-selected", "true");
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("萝莉（升调）");
+
+  await app.getByTestId("voice-changer-tab-rvc").click();
+  await expect(app.getByTestId("voice-changer-tab-rvc")).toHaveAttribute("aria-selected", "true");
+  await expect(app.getByTestId("rvc-panel")).toBeVisible();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("AI 变声（未选声线）");
+  await expect(app.getByTestId("rvc-badge-runtime")).toContainText("未下载");
+  await expect(app.getByTestId("rvc-voice-empty")).toBeVisible();
+
+  // 2. 一键下载底座（DirectML 运行时 + ContentVec + FCPE），观察进度并确认就绪
+  await app.getByTestId("rvc-download-all").click();
+  await expect(app.getByTestId("rvc-badge-runtime")).toContainText("已就绪", { timeout: 10_000 });
+  await expect(app.getByTestId("rvc-badge-contentvec")).toContainText("已就绪");
+  await expect(app.getByTestId("rvc-badge-fcpe")).toContainText("已就绪");
+  await expect(app.getByTestId("voice-chat-toast")).toHaveText("RVC 底座组件已就绪");
+
+  // 3. 导入两条本地 .onnx 声线，重命名、切换并分别调整独立参数
+  await app.getByTestId("rvc-import-path").fill("C:\\models\\kotone_48k.onnx");
+  await app.getByTestId("rvc-import-name").fill("琴音初号");
+  await app.getByTestId("rvc-import-btn").click();
+  await expect(app.getByTestId("rvc-voice-name-kotone-48k")).toHaveText("琴音初号");
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("琴音初号");
+  await expect(app.getByTestId("rvc-telemetry-device")).toHaveText("DirectML");
+  await expect(app.getByTestId("rvc-telemetry-latency")).toHaveText("推理 14 ms");
+  await expect(app.getByTestId("rvc-telemetry-gate")).toContainText("静音跳过 3");
+
+  await app.getByTestId("rvc-import-path").fill("C:\\models\\uncle_32k.onnx");
+  await app.getByTestId("rvc-import-name").fill("大叔原声");
+  await app.getByTestId("rvc-import-btn").click();
+  await expect(app.getByTestId("rvc-voice-name-uncle-32k")).toHaveText("大叔原声");
+
+  // 重命名第二条声线并选中它
+  await app.getByTestId("rvc-voice-rename-uncle-32k").click();
+  await app.getByTestId("rvc-voice-rename-input-uncle-32k").fill("磁性大叔音");
+  await app.getByTestId("rvc-voice-rename-save-uncle-32k").click();
+  await expect(app.getByTestId("rvc-voice-name-uncle-32k")).toHaveText("磁性大叔音");
+
+  await app.getByTestId("rvc-voice-select-uncle-32k").click();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("磁性大叔音");
+
+  // 调整第二条声线参数为 RMVPE + CPU，验证遥测变成 CPU / 28 ms
+  await app.getByTestId("rvc-param-f0-rmvpe").click();
+  await app.getByTestId("rvc-param-device-cpu").click();
+  await expect(app.getByTestId("rvc-telemetry-device")).toHaveText("CPU");
+  await expect(app.getByTestId("rvc-telemetry-latency")).toHaveText("推理 28 ms");
+
+  // 切回第一条声线，确认第一条仍保持默认 FCPE + DirectML（独立持久化）
+  await app.getByTestId("rvc-voice-select-kotone-48k").click();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("琴音初号");
+  await expect(app.getByTestId("rvc-telemetry-device")).toHaveText("DirectML");
+  await expect(app.getByTestId("rvc-telemetry-latency")).toHaveText("推理 14 ms");
+  await screenshot(page, { path: shot(testInfo, "game-voice-rvc-panel") });
+
+  // 4. 删除声线、一键关闭、清理运行时与模型
+  await app.getByTestId("rvc-voice-delete-uncle-32k").click();
+  await expect(app.getByTestId("rvc-voice-item")).toHaveCount(1);
+
+  await app.getByTestId("voice-changer-tab-off").click();
+  await expect(app.getByTestId("voice-changer-summary")).toHaveText("原声（关闭）");
+
+  await app.getByTestId("voice-changer-tab-rvc").click();
+  await app.getByTestId("rvc-cleanup-all").click();
+  await expect(app.getByTestId("voice-changer-tab-off")).toHaveAttribute("aria-selected", "true");
+  await app.getByTestId("voice-changer-tab-rvc").click();
+  await expect(app.getByTestId("rvc-badge-runtime")).toContainText("未下载");
+  await expect(app.getByTestId("rvc-voice-empty")).toBeVisible();
 });

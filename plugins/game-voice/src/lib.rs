@@ -78,6 +78,13 @@ pub const TOOL_SAY: &str = "game-voice.say";
 /// 实时变声器设置与状态工具。
 pub const TOOL_CHANGER_SET: &str = "game-voice.changer_set";
 pub const TOOL_CHANGER_STATUS: &str = "game-voice.changer_status";
+/// RVC 运行时、基础模型与声线管理工具（仅首页）。
+pub const TOOL_RVC_DOWNLOAD: &str = "game-voice.rvc_download";
+pub const TOOL_RVC_CLEANUP: &str = "game-voice.rvc_cleanup";
+pub const TOOL_RVC_VOICE_IMPORT: &str = "game-voice.rvc_voice_import";
+pub const TOOL_RVC_VOICE_RENAME: &str = "game-voice.rvc_voice_rename";
+pub const TOOL_RVC_VOICE_DELETE: &str = "game-voice.rvc_voice_delete";
+pub const TOOL_RVC_VOICE_UPDATE: &str = "game-voice.rvc_voice_update";
 /// 卸载时调（清单 `[declares] cleanup`）。
 pub const TOOL_CLEANUP: &str = "game-voice.cleanup";
 /// 0.2 以前的工具名（`voice_chat.*`，老插件表的 `tool_prefix`）和现在的名字：参数前后一样，是改名（`kotone_core::upgrade::RENAMED_TOOLS`
@@ -114,7 +121,29 @@ pub fn server_with_install_wait(
 
 fn server_of(gv: Arc<GameVoice>) -> PluginServer {
     let with = |gv: &Arc<GameVoice>| gv.clone();
-    let (status, install, default_mic, test, say, cleanup, mics, changer_set, changer_status) = (
+    let (
+        status,
+        install,
+        default_mic,
+        test,
+        say,
+        cleanup,
+        mics,
+        changer_set,
+        changer_status,
+        rvc_download,
+        rvc_cleanup,
+        rvc_voice_import,
+        rvc_voice_rename,
+        rvc_voice_delete,
+        rvc_voice_update,
+    ) = (
+        with(&gv),
+        with(&gv),
+        with(&gv),
+        with(&gv),
+        with(&gv),
+        with(&gv),
         with(&gv),
         with(&gv),
         with(&gv),
@@ -163,9 +192,33 @@ fn server_of(gv: Arc<GameVoice>) -> PluginServer {
             let gv = changer_set.clone();
             async move { done(voice_chat::changer_set(&gv, ctx.bridge(), &args).await) }
         })
-        .tool(TOOL_CHANGER_STATUS, move |_ctx: Context, _args: Value| {
+        .tool(TOOL_CHANGER_STATUS, move |ctx: Context, _args: Value| {
             let gv = changer_status.clone();
-            async move { done(voice_chat::changer_status(&gv).await) }
+            async move { done(voice_chat::changer_status(&gv, ctx.bridge()).await) }
+        })
+        .tool(TOOL_RVC_DOWNLOAD, move |ctx: Context, args: Value| {
+            let gv = rvc_download.clone();
+            async move { done(voice_chat::rvc_download(&gv, &ctx, &args).await) }
+        })
+        .tool(TOOL_RVC_CLEANUP, move |ctx: Context, args: Value| {
+            let gv = rvc_cleanup.clone();
+            async move { done(voice_chat::rvc_cleanup(&gv, ctx.bridge(), &args).await) }
+        })
+        .tool(TOOL_RVC_VOICE_IMPORT, move |ctx: Context, args: Value| {
+            let gv = rvc_voice_import.clone();
+            async move { done(voice_chat::rvc_voice_import(&gv, ctx.bridge(), &args).await) }
+        })
+        .tool(TOOL_RVC_VOICE_RENAME, move |ctx: Context, args: Value| {
+            let gv = rvc_voice_rename.clone();
+            async move { done(voice_chat::rvc_voice_rename(&gv, ctx.bridge(), &args).await) }
+        })
+        .tool(TOOL_RVC_VOICE_DELETE, move |ctx: Context, args: Value| {
+            let gv = rvc_voice_delete.clone();
+            async move { done(voice_chat::rvc_voice_delete(&gv, ctx.bridge(), &args).await) }
+        })
+        .tool(TOOL_RVC_VOICE_UPDATE, move |ctx: Context, args: Value| {
+            let gv = rvc_voice_update.clone();
+            async move { done(voice_chat::rvc_voice_update(&gv, ctx.bridge(), &args).await) }
         })
         .tool(TOOL_CLEANUP, move |ctx: Context, _args: Value| {
             let gv = cleanup.clone();
