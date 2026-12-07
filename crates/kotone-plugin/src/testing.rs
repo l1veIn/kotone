@@ -184,6 +184,8 @@ pub struct Fake {
     pub automations: Option<BTreeMap<String, bool>>,
     /// 假 `kotone` 共享状态（`kotone/state.get` 读 `"kotone"` 时返回）。
     pub kotone_state: Option<Value>,
+    /// 假其他内置插件命名空间的共享状态（如 `"game-library"`）。
+    pub states: BTreeMap<String, Value>,
 }
 
 impl Default for Fake {
@@ -226,6 +228,7 @@ impl Default for Fake {
             model_download_busy: false,
             automations: None,
             kotone_state: None,
+            states: BTreeMap::new(),
         }
     }
 }
@@ -725,10 +728,19 @@ impl FakeClient {
             }
             method::STATE_GET => {
                 let p: bridge::StateGetParams = params(&request)?;
-                if p.namespace != self.shared.manifest.id && p.namespace != "kotone" {
+                let declared_dep = self
+                    .shared
+                    .manifest
+                    .uses
+                    .iter()
+                    .chain(&self.shared.manifest.requires)
+                    .any(|id| id == &p.namespace);
+                let is_shared =
+                    p.namespace == "kotone" || p.namespace == "game-library" || declared_dep;
+                if p.namespace != self.shared.manifest.id && !is_shared {
                     return Err(refuse(ErrorKind::NotYours, "只能读自己的状态或 kotone"));
                 }
-                if p.namespace == "kotone" && !fake.builtin {
+                if is_shared && !fake.builtin {
                     return Err(refuse(
                         ErrorKind::Denied,
                         "读取 kotone 共享状态只给内置插件",
@@ -736,8 +748,13 @@ impl FakeClient {
                 }
                 let value = if p.namespace == "kotone" {
                     fake.kotone_state.clone().unwrap_or(Value::Null)
-                } else {
+                } else if p.namespace == self.shared.manifest.id {
                     self.shared.lock().state.clone().unwrap_or(Value::Null)
+                } else {
+                    fake.states
+                        .get(&p.namespace)
+                        .cloned()
+                        .unwrap_or(Value::Null)
                 };
                 reply(value)
             }

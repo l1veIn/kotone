@@ -60,55 +60,53 @@ fn interpreter_tools_keep_their_old_cells() {
         (
             interpreter::TOOL_SPEAKER_START.into(),
             s(&["listens-to-game-audio"]),
-            model.clone(),
-            false,
-            false,
-            vec![],
-        ),
-        (
-            interpreter::TOOL_SPEAKER_READ.into(),
-            vec![],
-            model.clone(),
-            false,
+            both.clone(),
             true,
+            false,
             vec![],
         ),
         (
             interpreter::TOOL_MIC_START.into(),
             s(&["listens-to-microphone"]),
-            model.clone(),
-            false,
-            false,
-            vec![],
-        ),
-        (
-            interpreter::TOOL_MIC_READ.into(),
-            vec![],
-            model.clone(),
-            false,
+            both.clone(),
             true,
+            false,
             vec![],
         ),
-        // 6b 起也给首页（“停止”）
         (
             interpreter::TOOL_STOP.into(),
             vec![],
             both.clone(),
-            false,
+            true,
             false,
             vec![],
         ),
         (
             interpreter::TOOL_STATUS.into(),
             vec![],
+            both.clone(),
+            true,
+            false,
+            vec![],
+        ),
+        (
+            interpreter::TOOL_RECORD.into(),
+            s(&["records-run"]),
             model.clone(),
             false,
             false,
             vec![],
         ),
-        // 6b：只给首页
         (
             interpreter::TOOL_HOME.into(),
+            vec![],
+            page.clone(),
+            false,
+            false,
+            vec![],
+        ),
+        (
+            interpreter::TOOL_PROCESSES.into(),
             vec![],
             page.clone(),
             false,
@@ -126,30 +124,26 @@ fn interpreter_tools_keep_their_old_cells() {
     ];
     let now: Vec<Cells> = adapter().tools().iter().map(cells).collect();
     assert_eq!(now, expected);
-    // 给谁：开始、读、停只给她（后台的事；程序本来就拿不到别人的话，自动化用每句的事件）；在听什么也给自动化；都不给外部
-    // Agent（听到的是别人、玩家自己说的话）；停也给首页；首页的只给页面
+    // 给谁：speaker.start / mic.start / stop / status 给主会话 + 自动化 + 页面；record 只给自动化；home / processes / home.save 只给页面
     let audiences = audiences();
     for tool in [
         interpreter::TOOL_SPEAKER_START,
-        interpreter::TOOL_SPEAKER_READ,
         interpreter::TOOL_MIC_START,
-        interpreter::TOOL_MIC_READ,
         interpreter::TOOL_STOP,
         interpreter::TOOL_STATUS,
     ] {
         assert!(audiences.sees(tool, Audience::Companion), "{tool}");
-        assert_eq!(
-            audiences.sees(tool, Audience::Automation),
-            tool == interpreter::TOOL_STATUS || tool == interpreter::TOOL_STOP,
-            "{tool}"
-        );
+        assert!(audiences.sees(tool, Audience::Automation), "{tool}");
         assert!(!audiences.sees(tool, Audience::External), "{tool}");
-        assert_eq!(
-            audiences.sees(tool, Audience::Page),
-            tool == interpreter::TOOL_STOP,
-            "{tool}"
-        );
+        assert!(audiences.sees(tool, Audience::Page), "{tool}");
     }
+    assert!(audiences.sees(interpreter::TOOL_RECORD, Audience::Automation));
+    assert!(!audiences.sees(interpreter::TOOL_RECORD, Audience::Companion));
+    assert!(!audiences.sees(interpreter::TOOL_RECORD, Audience::External));
+    assert!(!audiences.sees(interpreter::TOOL_RECORD, Audience::Page));
+    assert!(!audiences.0.contains_key("interpreter.speaker.read"));
+    assert!(!audiences.0.contains_key("interpreter.mic.read"));
+    let _ = model;
     // 6c：旧的显示一句的工具没了：给谁那张表里没有它、老表里没有（外部 Agent、自动化、热键调它得到“没有这个工具”；升级时
     // 绑了它的热键、程序记一笔，`kotone_core::upgrade::REMOVED_TOOLS`）
     assert!(!audiences.0.contains_key("interpreter.show"));
@@ -158,7 +152,11 @@ fn interpreter_tools_keep_their_old_cells() {
         .iter()
         .all(|t| t.name != "interpreter.show"));
     assert!(kotone_core::upgrade::removed_tool("interpreter.show").is_some());
-    for tool in [interpreter::TOOL_HOME, interpreter::TOOL_HOME_SAVE] {
+    for tool in [
+        interpreter::TOOL_HOME,
+        interpreter::TOOL_PROCESSES,
+        interpreter::TOOL_HOME_SAVE,
+    ] {
         assert!(audiences.sees(tool, Audience::Page), "{tool}");
         assert!(!audiences.sees(tool, Audience::Companion), "{tool}");
         assert!(!audiences.sees(tool, Audience::External), "{tool}");
@@ -216,7 +214,6 @@ fn the_old_manifest_parts_carry_over() {
         "agent.start",
         "`playerStarted` 填 true",
         interpreter::TOOL_SPEAKER_START,
-        interpreter::TOOL_SPEAKER_READ,
         "card {key: \"interpreter.match\"",
         "danmaku",
         "agent.stop",
@@ -252,11 +249,13 @@ fn the_old_manifest_parts_carry_over() {
     // 没有适配器（老清单的 `adapter`；事件的范围就是插件 id）：发给界面的清单里这一项是 null，不是缺着
     assert_eq!(view.get("adapter"), Some(&Value::Null));
     assert!(m.games.is_empty());
-    // 新清单：只有“听到一句”（不可信、不给外部 Agent）
+    // 新清单：“听到一句”（不可信、不给外部 Agent）和“同传已停止”（可信、不给外部 Agent）
     let names: Vec<&str> = bridge.events.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, [interpreter::EVENT_HEARD]);
+    assert_eq!(names, [interpreter::EVENT_HEARD, interpreter::EVENT_STOPPED]);
     let heard = &bridge.events[0];
     assert!(heard.untrusted && !heard.external);
+    let stopped = &bridge.events[1];
+    assert!(!stopped.untrusted && !stopped.external);
     // 她的设置说明里写着同传（以前 `plugins::tests::every_push_switch_is_in_her_settings_guide` 照老插件表查，第 9b 期改名 `every_plugin_is_in_her_settings_guide`），不再写它的推送
     crate::plugins::host::builtin::guide_her_settings();
     let guide = kotone_core::config::foundation::describe(None)
@@ -357,7 +356,14 @@ async fn the_home_page_reads_its_own_state_and_the_old_buttons_are_gone() {
     let home = out.structured_content.unwrap_or(out.content);
     assert_eq!(
         home["prefs"],
-        json!({"app": "KOOK.exe", "target": "中文", "display": "danmaku"})
+        json!({
+            "app": "KOOK.exe",
+            "target": "中文",
+            "display": "danmaku",
+            "speakOutput": "chat",
+            "speakTarget": "",
+            "engineTool": "llm.complete"
+        })
     );
     assert_eq!(home["targets"], json!(interpreter::TARGETS));
     assert_eq!(home["sessions"], json!([]));
@@ -382,7 +388,7 @@ async fn a_switched_off_interpreter_answers_not_running_and_the_skill_says_stop(
     let (scope, _end) = Scope::new(&Caller::companion());
     host.stop(interpreter::ID).await;
     for (tool, args) in [
-        (interpreter::TOOL_SPEAKER_READ, json!({"session": "s-1"})),
+        (interpreter::TOOL_SPEAKER_START, json!({"apps": ["Discord.exe"]})),
         (interpreter::TOOL_STATUS, json!({})),
     ] {
         let error = call(&host, &scope, tool, args).await.unwrap_err();
@@ -416,11 +422,11 @@ fn only_the_start_tools_may_open_their_own_kind_of_listening() {
     assert!(!listens(interpreter::TOOL_SPEAKER_START, Mic));
     assert!(!listens(interpreter::TOOL_MIC_START, Speaker));
     for tool in [
-        interpreter::TOOL_SPEAKER_READ,
-        interpreter::TOOL_MIC_READ,
         interpreter::TOOL_STOP,
         interpreter::TOOL_STATUS,
+        interpreter::TOOL_RECORD,
         interpreter::TOOL_HOME,
+        interpreter::TOOL_PROCESSES,
         interpreter::TOOL_HOME_SAVE,
     ] {
         assert!(!listens(tool, Speaker) && !listens(tool, Mic), "{tool}");

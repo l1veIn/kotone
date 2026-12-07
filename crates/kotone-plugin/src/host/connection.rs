@@ -1359,10 +1359,19 @@ impl BridgeHandler {
             }
             method::STATE_GET => {
                 let p: StateGetParams = params(&request)?;
-                if p.namespace != self.id() && p.namespace != "kotone" {
+                let declared_dep = self
+                    .managed
+                    .manifest
+                    .uses
+                    .iter()
+                    .chain(&self.managed.manifest.requires)
+                    .any(|id| id == &p.namespace);
+                let is_shared =
+                    p.namespace == "kotone" || p.namespace == "game-library" || declared_dep;
+                if p.namespace != self.id() && !is_shared {
                     return Err(self.not_yours("状态的命名空间"));
                 }
-                if p.namespace == "kotone" && !self.managed.launch.builtin() {
+                if is_shared && !self.managed.launch.builtin() {
                     return Err(bridge_error(
                         ErrorKind::Denied,
                         "读取 kotone 共享状态这一版只给 Kotone 自己带的插件",

@@ -1,47 +1,25 @@
-//! 听（ADR 071 第 1 期“两类工具”）：经地基的“听”（插件桥的 `kotone/listen.start`）听某几个程序的声音、玩家的麦克风，收下一句
-//! 一句的原文，攒着等读。
-//!
-//! - **开始**（`interpreter.speaker.start` / `interpreter.mic.start`）：请宿主开一路（宿主放行：只给 Kotone 自己带的插件、只在工具
-//!   调用里、而且是外壳标了这一路副作用的这两个工具里，清单声明了扬声器 / 麦克风、插件开着、权限表“只读”让）。录音、切句、
-//!   识别、麦克风让着呼叫和说话键、要听的程序都退出了收掉这一路、悬浮窗上写明谁在听都是地基的事。
-//! - **收**（`on_heard`）：每一句进这一路的队列（最多 [`MAX_UNREAD`] 句，再多丢最早的、记着丢了几句），叫醒在等的读，发事件
-//!   `interpreter.heard`（原文是别人 / 玩家说的话：清单里标不可信，不给外部 Agent）。
-//! - **读**（`*.read`）：长轮询——有没读的马上全给；没有就等（`waitMs`，默认 [`DEFAULT_WAIT_MS`]，最多 [`MAX_WAIT_MS`]），一有新句子
-//!   就返回；等的时候每 [`PROGRESS_EVERY`] 报一次进度（宿主的工具时限从那时起重新算）。这一路被宿主停了（本地语音识别停了、识别
-//!   起不来）、被 `interpreter.stop` 停了读到 `ended`，读完这一路就没了。
-//! - **停**（`interpreter.stop`）：请宿主停（录音马上停，不留）；没写 `session` 就停开着的全部（自动化“游戏关了就停同传”、首页的
-//!   “停止”用）。停掉的那一路留一个“停了”的记号（[`STOPPED`]），她的后台的事下一次读到 `ended` 就知道收尾。插件停了、崩了、
-//!   被关了，宿主把开着的全停掉。
-//! - **最近几句**（[`Listening::recent`]，只给首页）：听程序的、听麦克风的，最近 [`RECENT`] 句原文。
-//! - **没人用不一直开着**：一路过 [`IDLE_STOP`] 没人读就自己停（她的后台的事结束了、忘了停），每 [`IDLE_CHECK`] 看一次，
-//!   没开着的一路都没有时不看。
-//! - **状态表**（ADR 075）：在听什么（[`Listening::snapshot`]，`interpreter.status` 回的也是它）开、停、宿主停了时写一次。
+//! 听（事件驱动 + 分块滑动窗口）：经地基的“听”（插件桥的 `kotone/listen.start`）听某几个程序的声音、玩家的麦克风，
+//! 每听到一句直接发事件 `interpreter.heard`（附带分块滑动窗口双语历史 `history` 和最近原话 `recent`），由自动化翻译、
+//! 输出并调 `interpreter.record` 记入双语字幕与滑动窗口。
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kotone_plugin::bridge::{Heard, ListenEnded, ListenSource, ListenStartParams};
-use kotone_plugin::sdk::{Bridge, Context};
+use kotone_plugin::sdk::Bridge;
 use serde_json::{json, Map, Value};
-use tokio::sync::Notify;
 
-/// 读的时候没有新句子默认等多久。
-pub const DEFAULT_WAIT_MS: u64 = 3_000;
-/// 最多等多久（清单里 `waitMs` 的上限）：比宿主一次工具调用的总上限（60 秒）短。等的时候报进度，宿主的时限（10 秒）重新算。
-pub const MAX_WAIT_MS: u64 = 50_000;
-/// 等新句子时多久报一次进度。
-pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+use crate::prefs::{split_apps, MAX_APPS};
+
+/// 分块滑动窗口上限（满时截断保留最近 [`HISTORY_KEEP`] 对）。
+pub const HISTORY_MAX: usize = 20;
+/// 截断后保留的最近双语字幕对数。
+pub const HISTORY_KEEP: usize = 5;
 /// 首页上显示最近几句。
-pub const RECENT: usize = 10;
-/// 被 `interpreter.stop` 停掉的那一路，读的时候 `ended` 写的原因。
-pub const STOPPED: &str = "停了（玩家在同传首页点了停止，或者调了 interpreter.stop）";
-/// 一路最多攒几句没读的（再多丢最早的）。
-pub const MAX_UNREAD: usize = 50;
-/// 一路多久没人读就自己停。
-pub const IDLE_STOP: Duration = Duration::from_secs(60);
-/// 多久看一次有没有没人读的。
-const IDLE_CHECK: Duration = Duration::from_secs(5);
+pub const RECENT: usize = 30;
+/// `heard` 事件里附带的最近原话条数上限。
+const RECENT_ORIG_MAX: usize = 5;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -50,12 +28,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// 听到的一句。
+/// 一对双语字幕（写入滑动窗口历史）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BilingualPair {
+    pub orig: String,
+    pub trans: String,
+}
+
+/// 最近听到的一句（首页展示，翻好后由 `interpreter.record` 回填 `trans`）。
 #[derive(Debug, Clone)]
-struct Line {
-    text: String,
-    language: Option<String>,
+struct RecentLine {
+    orig: String,
+    trans: Option<String>,
+    source: ListenSource,
     app: Option<String>,
+    language: Option<String>,
     at_ms: u64,
 }
 
@@ -66,27 +53,15 @@ struct Session {
     language: Option<String>,
     recognizer: String,
     online: bool,
-    unread: VecDeque<Line>,
-    /// 读得太慢丢掉的句数（读的时候交出去、清零）。
-    dropped: usize,
-    /// 宿主停了这一路（原因）：读到它以后这一路就没了。
-    ended: Option<String>,
-    /// 最近一次有人读（开始也算）。
-    last_read: Instant,
-    /// 有新句子、停了时叫醒在等的读。
-    wake: Arc<Notify>,
-    /// 第几次读（每次读加一）：只有最新的那一次读取句子，旧的（调用方已经不等了、又来读了）马上回空的，不拿走句子。
-    reader: u64,
+    history: Vec<BilingualPair>,
+    recent_orig: VecDeque<String>,
 }
 
-/// 这个插件开着的几路。
+/// 这个插件开着的几路与最近双语字幕。
 pub struct Listening {
     sessions: Mutex<BTreeMap<String, Session>>,
-    /// 最近听到的几句（首页用，[`RECENT`] 句）：（哪一路的来源，这一句）。
-    recent: Mutex<VecDeque<(ListenSource, Line)>>,
-    idle: Duration,
-    /// 看有没有没人读的那个循环在不在跑（有开着的一路才跑）。
-    watching: Mutex<bool>,
+    recent: Mutex<VecDeque<RecentLine>>,
+    detected_teammate_language: Mutex<Option<String>>,
 }
 
 fn source_name(source: ListenSource) -> &'static str {
@@ -96,7 +71,14 @@ fn source_name(source: ListenSource) -> &'static str {
     }
 }
 
-/// 开始 / 读的参数里的字符串（去掉两头空白；空的当没写）。
+fn parse_source(s: &str) -> Result<ListenSource, String> {
+    match s {
+        "speaker" => Ok(ListenSource::Speaker),
+        "mic" => Ok(ListenSource::Mic),
+        other => Err(format!("source 只能是 speaker 或 mic，收到 {other}")),
+    }
+}
+
 fn text_arg(args: &Value, key: &str) -> Option<String> {
     args.get(key)
         .and_then(Value::as_str)
@@ -105,26 +87,112 @@ fn text_arg(args: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-impl Listening {
-    pub fn new(idle: Duration) -> Arc<Self> {
-        Arc::new(Self {
+/// 判断识别到的语种码（如 `en`、`zh-CN`、`ja`）是否与用户设置的目标语言（如 `中文`、`英语`、`日语`）一致。
+fn language_matches_target(lang: &str, target: &str) -> bool {
+    let lang = lang.trim();
+    let target = target.trim();
+    if lang.is_empty() || target.is_empty() {
+        return false;
+    }
+    if lang.eq_ignore_ascii_case(target) {
+        return true;
+    }
+    let code = lang
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(lang)
+        .to_ascii_lowercase();
+    let target_lower = target.to_ascii_lowercase();
+    match code.as_str() {
+        "zh" | "cmn" | "yue" => {
+            matches!(
+                target_lower.as_str(),
+                "中文" | "汉语" | "国语" | "普通话" | "chinese" | "zh"
+            )
+        }
+        "en" => matches!(target_lower.as_str(), "英语" | "英文" | "english" | "en"),
+        "ja" | "jp" => matches!(target_lower.as_str(), "日语" | "日文" | "japanese" | "ja"),
+        "ko" | "kr" => matches!(target_lower.as_str(), "韩语" | "韩文" | "korean" | "ko"),
+        "ru" => matches!(target_lower.as_str(), "俄语" | "俄文" | "russian" | "ru"),
+        "fr" => matches!(target_lower.as_str(), "法语" | "法文" | "french" | "fr"),
+        "de" => matches!(target_lower.as_str(), "德语" | "德文" | "german" | "de"),
+        "es" => matches!(
+            target_lower.as_str(),
+            "西班牙语" | "西语" | "spanish" | "es"
+        ),
+        _ => false,
+    }
+}
+
+fn game_library_process_names(lib: &Value) -> Vec<String> {
+    let game_id = lib
+        .get("foreground")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            lib.get("running")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find_map(Value::as_str))
+                .filter(|s| !s.is_empty())
+        });
+    let Some(game_id) = game_id else {
+        return Vec::new();
+    };
+    let Some(known) = lib.get("known").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let Some(entry) = known
+        .iter()
+        .find(|g| g.get("id").and_then(Value::as_str) == Some(game_id))
+    else {
+        return Vec::new();
+    };
+    entry
+        .get("processNames")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .take(MAX_APPS)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl Default for Listening {
+    fn default() -> Self {
+        Self {
             sessions: Mutex::new(BTreeMap::new()),
             recent: Mutex::new(VecDeque::new()),
-            idle,
-            watching: Mutex::new(false),
-        })
+            detected_teammate_language: Mutex::new(None),
+        }
+    }
+}
+
+impl Listening {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Session>> {
         self.sessions.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// 在听什么（状态表里的那一份，`interpreter.status` 回的也是它）：还在听的几路（宿主停了、还没读走的不算）。
+    pub fn detected_language(&self) -> Option<String> {
+        self.detected_teammate_language
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// 正在听哪几路（不含偏好设置）。
     pub fn snapshot(&self) -> Value {
         let sessions = self.lock();
         let list: Vec<Value> = sessions
             .iter()
-            .filter(|(_, s)| s.ended.is_none())
             .map(|(id, s)| {
                 let mut entry = json!({
                     "session": id,
@@ -143,16 +211,33 @@ impl Listening {
         json!({"sessions": list, "listeningToMic": mic})
     }
 
-    /// 最近听到的几句（首页的“最近几句”），新的在后：`[{text, source, app?, language?, atMs}]`。原文是别人（或者玩家自己）说的话：
-    /// 只给首页显示，不给她、不给自动化。
+    /// 完整状态（包含 `prefs` 和 `detectedTeammateLanguage`，与 `[state]` schema 和 `interpreter.status` 一致）。
+    pub async fn full_state(&self, bridge: &Bridge) -> Value {
+        let mut out = self.snapshot();
+        out["prefs"] = crate::prefs(bridge).await.to_json();
+        out["detectedTeammateLanguage"] = match self.detected_language() {
+            Some(lang) => json!(lang),
+            None => Value::Null,
+        };
+        out
+    }
+
+    /// 最近听到的几句（首页用），新的在后：`[{text, orig, trans?, source, app?, language?, atMs}]`。
     pub fn recent(&self) -> Vec<Value> {
         self.recent
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
-            .map(|(source, l)| {
-                let mut line =
-                    json!({"text": l.text, "source": source_name(*source), "atMs": l.at_ms});
+            .map(|l| {
+                let mut line = json!({
+                    "text": l.orig,
+                    "orig": l.orig,
+                    "source": source_name(l.source),
+                    "atMs": l.at_ms,
+                });
+                if let Some(trans) = &l.trans {
+                    line["trans"] = json!(trans);
+                }
                 if let Some(language) = &l.language {
                     line["language"] = json!(language);
                 }
@@ -165,8 +250,9 @@ impl Listening {
     }
 
     /// 写一次状态表（写不进去不影响听）。
-    async fn publish(&self, bridge: &Bridge) {
-        let _ = bridge.state_patch(self.snapshot()).await;
+    pub async fn publish(&self, bridge: &Bridge) {
+        let state = self.full_state(bridge).await;
+        let _ = bridge.state_put(state).await;
     }
 
     /// `interpreter.speaker.start` / `interpreter.mic.start`。
@@ -177,16 +263,34 @@ impl Listening {
         args: &Value,
     ) -> Result<Value, String> {
         let apps: Vec<String> = match source {
-            ListenSource::Speaker => args
-                .get("apps")
-                .and_then(Value::as_array)
-                .map(|apps| {
-                    apps.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            ListenSource::Speaker => {
+                let mut list: Vec<String> = args
+                    .get("apps")
+                    .and_then(Value::as_array)
+                    .map(|apps| {
+                        apps.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .take(MAX_APPS)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if list.is_empty() {
+                    let prefs = crate::prefs(bridge).await;
+                    list = split_apps(&prefs.app);
+                }
+                if list.is_empty() {
+                    if let Ok(lib) = bridge.state_get("game-library").await {
+                        list = game_library_process_names(&lib);
+                    }
+                }
+                if list.is_empty() {
+                    return Err("没有指定要听的程序，当前也没有在运行的游戏".to_string());
+                }
+                list
+            }
             ListenSource::Mic => Vec::new(),
         };
         let language = text_arg(args, "language");
@@ -206,22 +310,16 @@ impl Listening {
                 language: language.clone(),
                 recognizer: started.recognizer.clone(),
                 online: started.online,
-                unread: VecDeque::new(),
-                dropped: 0,
-                ended: None,
-                last_read: Instant::now(),
-                wake: Arc::new(Notify::new()),
-                reader: 0,
+                history: Vec::new(),
+                recent_orig: VecDeque::new(),
             },
         );
         self.publish(bridge).await;
-        self.watch_idle(bridge.clone());
         let mut out = json!({
             "session": started.session,
             "source": source_name(source),
             "recognizer": started.recognizer,
             "online": started.online,
-            "idleStopSec": self.idle.as_secs(),
         });
         if source == ListenSource::Speaker {
             out["apps"] = json!(started.apps);
@@ -238,126 +336,96 @@ impl Listening {
         Ok(out)
     }
 
-    /// `interpreter.speaker.read` / `interpreter.mic.read`：上次读以后听到的；没有就等（见模块说明）。
-    pub async fn read(
-        &self,
-        source: ListenSource,
-        args: &Value,
-        ctx: Option<&Context>,
-    ) -> Result<Value, String> {
-        let id = text_arg(args, "session").ok_or("要写 session（开始时回的那个）")?;
-        let wait = Duration::from_millis(
-            args.get("waitMs")
-                .and_then(Value::as_u64)
-                .unwrap_or(DEFAULT_WAIT_MS)
-                .min(MAX_WAIT_MS),
-        );
-        let deadline = tokio::time::Instant::now() + wait;
-        let mut me: Option<u64> = None;
-        loop {
-            let wake = {
-                let mut sessions = self.lock();
-                let session = sessions.get_mut(&id).ok_or_else(|| {
-                    format!("没有 {id} 这一路（停了、没开过，或者很久没人读自己停了）")
-                })?;
-                if session.source != source {
-                    let (tool, other) = match session.source {
-                        ListenSource::Speaker => (crate::TOOL_SPEAKER_READ, "程序的声音"),
-                        ListenSource::Mic => (crate::TOOL_MIC_READ, "麦克风"),
-                    };
-                    return Err(format!("{id} 听的是{other}：用 {tool} 读"));
-                }
-                // 这一路只认最新的一次读：新的一次来了，还在等的旧的那次（调用方被停下、超时以后没再等它）马上回空的
-                let mine = *me.get_or_insert_with(|| {
-                    session.reader += 1;
-                    session.wake.notify_waiters();
-                    session.reader
-                });
-                if mine != session.reader {
-                    return Ok(json!({"session": id, "lines": [], "superseded": true}));
-                }
-                session.last_read = Instant::now();
-                let due = tokio::time::Instant::now() >= deadline;
-                if !session.unread.is_empty() || session.ended.is_some() || due {
-                    let lines: Vec<Value> = session
-                        .unread
-                        .drain(..)
-                        .map(|l| {
-                            let mut line = json!({"text": l.text, "atMs": l.at_ms});
-                            if let Some(language) = l.language {
-                                line["language"] = json!(language);
-                            }
-                            if let Some(app) = l.app {
-                                line["app"] = json!(app);
-                            }
-                            line
-                        })
-                        .collect();
-                    let mut out = json!({"session": id, "lines": lines});
-                    if session.dropped > 0 {
-                        out["dropped"] = json!(std::mem::take(&mut session.dropped));
-                    }
-                    if let Some(reason) = session.ended.clone() {
-                        out["ended"] = json!(reason);
-                        sessions.remove(&id);
-                    }
-                    return Ok(out);
-                }
-                session.wake.clone()
-            };
-            // 没有新句子：等一句（或者停了），最多等到时候；每 PROGRESS_EVERY 报一次进度（宿主的时限重新算）
-            let tick = deadline.min(tokio::time::Instant::now() + PROGRESS_EVERY);
-            if tokio::time::timeout_at(tick, wake.notified())
-                .await
-                .is_err()
-                && tick < deadline
+    /// `interpreter.record`：自动化翻好一句后写入双语字幕并推进分块滑动窗口。
+    pub fn record(&self, _bridge: &Bridge, args: &Value) -> Result<Value, String> {
+        let orig = text_arg(args, "orig").ok_or("要写 orig（原话）")?;
+        let trans = text_arg(args, "trans").ok_or("要写 trans（译文）")?;
+        let source_str = text_arg(args, "source").ok_or("要写 source（speaker 或 mic）")?;
+        let source = parse_source(&source_str)?;
+        let session_id = text_arg(args, "session");
+        let app = text_arg(args, "app");
+        let language = text_arg(args, "language");
+        let at_ms = args.get("atMs").and_then(Value::as_u64).unwrap_or_else(now_ms);
+
+        {
+            let mut recent = self.recent.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(found) = recent
+                .iter_mut()
+                .rev()
+                .find(|r| r.source == source && r.orig == orig && r.trans.is_none())
             {
-                if let Some(ctx) = ctx {
-                    ctx.progress("还在等新的一句").await;
+                found.trans = Some(trans.clone());
+                if found.app.is_none() {
+                    found.app = app.clone();
                 }
+                if found.language.is_none() {
+                    found.language = language.clone();
+                }
+            } else {
+                if recent.len() >= RECENT {
+                    recent.pop_front();
+                }
+                recent.push_back(RecentLine {
+                    orig: orig.clone(),
+                    trans: Some(trans.clone()),
+                    source,
+                    app,
+                    language,
+                    at_ms,
+                });
             }
         }
+
+        let (history_len, truncated) = {
+            let mut sessions = self.lock();
+            let target_session = match session_id {
+                Some(id) => sessions.get_mut(&id),
+                None => sessions.values_mut().rev().find(|s| s.source == source),
+            };
+            if let Some(session) = target_session {
+                session.history.push(BilingualPair { orig, trans });
+                let truncated = if session.history.len() >= HISTORY_MAX {
+                    let drain_count = session.history.len() - HISTORY_KEEP;
+                    session.history.drain(..drain_count);
+                    true
+                } else {
+                    false
+                };
+                (session.history.len(), truncated)
+            } else {
+                (0, false)
+            }
+        };
+
+        Ok(json!({
+            "recorded": true,
+            "historyLen": history_len,
+            "truncated": truncated,
+        }))
     }
 
-    /// `interpreter.stop`。
+    /// `interpreter.stop`：立即移除会话、停录音、写状态并发 `interpreter.stopped`。
     pub async fn stop(&self, bridge: &Bridge, args: &Value) -> Result<Value, String> {
-        // 停掉的留一个“停了”的记号（[`STOPPED`]）：在等的读马上回 `ended`，她的后台的事下一次读也读到它（读完、没人读过一会儿就
-        // 去掉）。（这一路的 id，宿主那边还开着没有）
-        let marked: Vec<(String, bool)> = {
+        let removed: Vec<(String, ListenSource, Vec<String>)> = {
             let mut sessions = self.lock();
-            let ids: Vec<String> = match text_arg(args, "session") {
+            match text_arg(args, "session") {
                 Some(id) => {
-                    if !sessions.contains_key(&id) {
+                    let Some(session) = sessions.remove(&id) else {
                         return Err(format!("没有 {id} 这一路（停了、没开过）"));
-                    }
-                    vec![id]
+                    };
+                    vec![(id, session.source, session.apps)]
                 }
-                // 没写：开着的全停（没有开着的也不算错；已经停了的不再算）
-                None => sessions
-                    .iter()
-                    .filter(|(_, s)| s.ended.is_none())
-                    .map(|(id, _)| id.clone())
+                None => std::mem::take(&mut *sessions)
+                    .into_iter()
+                    .map(|(id, s)| (id, s.source, s.apps))
                     .collect(),
-            };
-            ids.into_iter()
-                .filter_map(|id| {
-                    let session = sessions.get_mut(&id)?;
-                    let open = session.ended.is_none();
-                    if open {
-                        session.ended = Some(STOPPED.to_string());
-                    }
-                    session.wake.notify_one();
-                    Some((id, open))
-                })
-                .collect()
+            }
         };
         let mut stopped = Vec::new();
-        for (id, open) in marked {
-            if open {
-                // 宿主那边已经没有这一路（刚好被宿主停了）也算停了
-                let _ = bridge.listen_stop(&id).await;
-            }
-            stopped.push(id);
+        for (id, source, apps) in &removed {
+            let _ = bridge.listen_stop(id).await;
+            stopped.push(id.clone());
+            emit_stopped(bridge, id, *source, "stopped", apps).await;
         }
         self.publish(bridge).await;
         Ok(match stopped.as_slice() {
@@ -366,43 +434,86 @@ impl Listening {
         })
     }
 
-    /// 宿主交来的一句（`on_heard`）：进队列、叫醒在等的读、发事件。停了的那一路（插件刚停、宿主还没停下）的不收。
+    /// 宿主交来的一句（`on_heard`）：记入最近字幕、抓上下文快照、检测队友语言并发事件 `interpreter.heard`。
     pub async fn heard(&self, bridge: &Bridge, heard: Heard) {
-        let source = {
+        let at_ms = if heard.at_ms > 0 {
+            heard.at_ms
+        } else {
+            now_ms()
+        };
+        let (source, history, recent_orig) = {
             let mut sessions = self.lock();
             let Some(session) = sessions.get_mut(&heard.session) else {
                 return;
             };
-            if session.ended.is_some() {
-                return;
+            let history: Vec<Value> = session
+                .history
+                .iter()
+                .flat_map(|pair| {
+                    [
+                        json!({
+                            "role": "user",
+                            "content": format!("<src>{}</src>", pair.orig),
+                        }),
+                        json!({
+                            "role": "assistant",
+                            "content": json!({"t": pair.trans}).to_string(),
+                        }),
+                    ]
+                })
+                .collect();
+            let recent_orig: Vec<String> = session.recent_orig.iter().cloned().collect();
+            if session.recent_orig.len() >= RECENT_ORIG_MAX {
+                session.recent_orig.pop_front();
             }
-            if session.unread.len() >= MAX_UNREAD {
-                session.unread.pop_front();
-                session.dropped += 1;
-            }
-            let line = Line {
-                text: heard.text.clone(),
-                language: heard.language.clone(),
-                app: heard.app.clone(),
-                at_ms: if heard.at_ms > 0 {
-                    heard.at_ms
-                } else {
-                    now_ms()
-                },
-            };
-            session.unread.push_back(line.clone());
-            session.wake.notify_one();
+            session.recent_orig.push_back(heard.text.clone());
+
             let mut recent = self.recent.lock().unwrap_or_else(|p| p.into_inner());
             if recent.len() >= RECENT {
                 recent.pop_front();
             }
-            recent.push_back((session.source, line));
-            session.source
+            recent.push_back(RecentLine {
+                orig: heard.text.clone(),
+                trans: None,
+                source: session.source,
+                app: heard.app.clone(),
+                language: heard.language.clone(),
+                at_ms,
+            });
+            (session.source, history, recent_orig)
         };
+
+        if source == ListenSource::Speaker {
+            if let Some(lang) = heard.language.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                let prefs = crate::prefs(bridge).await;
+                if !language_matches_target(lang, &prefs.target) {
+                    let changed = {
+                        let mut detected = self
+                            .detected_teammate_language
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if detected.as_deref() != Some(lang) {
+                            *detected = Some(lang.to_string());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        self.publish(bridge).await;
+                    }
+                }
+            }
+        }
+
         let mut data = Map::new();
         data.insert("text".into(), json!(heard.text));
         data.insert("source".into(), json!(source_name(source)));
         data.insert("session".into(), json!(heard.session));
+        data.insert("atMs".into(), json!(at_ms));
+        data.insert("history".into(), json!(history));
+        data.insert("recent".into(), json!(recent_orig));
         if let Some(app) = heard.app {
             data.insert("app".into(), json!(app));
         }
@@ -412,62 +523,42 @@ impl Listening {
         let _ = bridge.emit(crate::EVENT_HEARD, Value::Object(data)).await;
     }
 
-    /// 宿主停了一路（`on_listen_ended`）：记下原因（读的时候交出去），叫醒在等的读，写状态表。
+    /// 宿主停了一路（`on_listen_ended`）：移除会话、写状态表并发 `interpreter.stopped`。
     pub async fn ended(&self, bridge: &Bridge, ended: ListenEnded) {
-        {
+        let session = {
             let mut sessions = self.lock();
-            let Some(session) = sessions.get_mut(&ended.session) else {
-                return;
-            };
-            session.ended = Some(ended.reason);
-            session.wake.notify_one();
-        }
+            sessions.remove(&ended.session)
+        };
+        let Some(session) = session else {
+            return;
+        };
         self.publish(bridge).await;
+        emit_stopped(
+            bridge,
+            &ended.session,
+            session.source,
+            &ended.reason,
+            &session.apps,
+        )
+        .await;
     }
+}
 
-    /// 有开着的一路时，每 [`IDLE_CHECK`] 看一次有没有过了 `idle` 没人读的：停掉。没有开着的了就不看了。
-    fn watch_idle(self: &Arc<Self>, bridge: Bridge) {
-        {
-            let mut watching = self.watching.lock().unwrap_or_else(|p| p.into_inner());
-            if *watching {
-                return;
-            }
-            *watching = true;
-        }
-        let this = self.clone();
-        let every = IDLE_CHECK.min(self.idle);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(every).await;
-                let (idle, empty) = {
-                    let mut sessions = this.lock();
-                    let idle: Vec<String> = sessions
-                        .iter()
-                        .filter(|(_, s)| s.last_read.elapsed() >= this.idle)
-                        .map(|(id, _)| id.clone())
-                        .collect();
-                    let idle: Vec<(String, bool)> = idle
-                        .into_iter()
-                        .filter_map(|id| sessions.remove(&id).map(|s| (id, s.ended.is_none())))
-                        .collect();
-                    let empty = sessions.is_empty();
-                    if empty {
-                        *this.watching.lock().unwrap_or_else(|p| p.into_inner()) = false;
-                    }
-                    (idle, empty)
-                };
-                for (id, open) in &idle {
-                    if *open {
-                        let _ = bridge.listen_stop(id).await;
-                    }
-                }
-                if !idle.is_empty() {
-                    this.publish(&bridge).await;
-                }
-                if empty {
-                    return;
-                }
-            }
-        });
+async fn emit_stopped(
+    bridge: &Bridge,
+    session: &str,
+    source: ListenSource,
+    reason: &str,
+    apps: &[String],
+) {
+    let mut data = Map::new();
+    data.insert("session".into(), json!(session));
+    data.insert("source".into(), json!(source_name(source)));
+    if !reason.is_empty() {
+        data.insert("reason".into(), json!(reason));
     }
+    if source == ListenSource::Speaker {
+        data.insert("apps".into(), json!(apps));
+    }
+    let _ = bridge.emit(crate::EVENT_STOPPED, Value::Object(data)).await;
 }

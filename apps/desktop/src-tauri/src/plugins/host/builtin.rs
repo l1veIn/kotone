@@ -480,28 +480,24 @@ pub const BUILTINS: &[Builtin] = &[
                 &["listens-to-microphone"],
             ),
             (
+                kotone_plugin_interpreter::TOOL_RECORD,
+                &["records-run"],
+            ),
+            (
                 kotone_plugin_interpreter::TOOL_HOME_SAVE,
                 &["writes-settings"],
             ),
         ],
         data_egress: &[],
-        // 听的那几个都不马上返回（read 要等、start 要开录音和识别）、只给后台的事（ADR 029、071：她的后台的事自己去取）
+        // speaker.start / mic.start / stop / status 均对主会话即时开放（instant = true）；
+        // record 仅给自动化，home / home.save / processes 仅给页面。
         background_only: &[
-            kotone_plugin_interpreter::TOOL_SPEAKER_START,
-            kotone_plugin_interpreter::TOOL_SPEAKER_READ,
-            kotone_plugin_interpreter::TOOL_MIC_START,
-            kotone_plugin_interpreter::TOOL_MIC_READ,
-            kotone_plugin_interpreter::TOOL_STOP,
-            kotone_plugin_interpreter::TOOL_STATUS,
-            // 只给首页的两个（和以前只给页面的 interpreter.page.* 一样不标马上返回）
+            kotone_plugin_interpreter::TOOL_RECORD,
             kotone_plugin_interpreter::TOOL_HOME,
             kotone_plugin_interpreter::TOOL_HOME_SAVE,
+            kotone_plugin_interpreter::TOOL_PROCESSES,
         ],
-        // 听到的原文是别人（或者玩家自己）说的话：按不可信数据交给她
-        untrusted: &[
-            kotone_plugin_interpreter::TOOL_SPEAKER_READ,
-            kotone_plugin_interpreter::TOOL_MIC_READ,
-        ],
+        untrusted: &[],
         // 以前的老清单 enabled_by_default = true（同传以前一直能用）
         enabled_by_default: true,
         automations: kotone_plugin_interpreter::AUTOMATIONS,

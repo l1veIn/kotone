@@ -16,6 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+
 # 测试用假宿主（kotone-plugin 的 testing 特性，也不带本体）
 [dev-dependencies]
 kotone-plugin = { workspace = true, features = ["testing"] }
