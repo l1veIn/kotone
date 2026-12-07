@@ -785,47 +785,33 @@ fn the_bundled_automations_and_the_home_page_agree() {
     let (listen, listen_text) = header(interpreter::AUTOMATION_LISTEN);
     let (speak, speak_text) = header(interpreter::AUTOMATION_SPEAK);
     assert_eq!(listen.id, interpreter::AUTOMATION_LISTEN);
-    assert_eq!(listen.name, "开始听队友");
-    assert!(listen.default_enabled, "开始听队友默认开");
+    assert_eq!(listen.name, "队友外语同传");
+    assert!(listen.default_enabled, "队友外语同传默认开");
     assert_eq!(speak.id, interpreter::AUTOMATION_SPEAK);
-    assert_eq!(speak.name, "开始翻我说的话");
+    assert_eq!(speak.name, "我的发言同传");
     assert!(
         !speak.default_enabled,
-        "翻我说的话默认关（发到游戏聊天是第二档）"
+        "我的发言同传默认关（会发到游戏聊天或开黑语音）"
     );
     for (h, text) in [(&listen, listen_text), (&speak, speak_text)] {
-        assert!(
-            kotone_plugin::bundle::AUTOMATION_TRIGGER_KEYS
-                .iter()
-                .all(|k| !h.rest.contains_key(*k)),
-            "{}：只在首页上点了才跑",
-            h.id
-        );
-        assert!(text.contains("ask(\"帮我跑同传："), "{}", h.id);
-        assert!(h.description.contains("会花钱"), "{}：写明会花钱", h.id);
+        assert!(h.rest.contains_key("on"), "{}：事件触发", h.id);
+        assert!(text.contains("tool(\"llm.complete\""), "{}", h.id);
+        assert!(text.contains("tool(\"interpreter.record\""), "{}", h.id);
+        assert!(h.description.contains("AI 调用"), "{}：写明 AI 调用", h.id);
     }
     let app = interpreter::HOME_APP;
-    for id in [
-        interpreter::AUTOMATION_LISTEN,
-        interpreter::AUTOMATION_SPEAK,
-    ] {
-        assert!(
-            app.contains(&format!(
-                "call(\"kotone.automation.run\", {{ automation: \"{id}\" }})"
-            )),
-            "{id}"
-        );
-    }
     for tool in [
         interpreter::TOOL_HOME,
         interpreter::TOOL_HOME_SAVE,
+        interpreter::TOOL_PROCESSES,
+        interpreter::TOOL_SPEAKER_START,
+        interpreter::TOOL_MIC_START,
         interpreter::TOOL_STOP,
     ] {
         assert!(app.contains(&format!("call(\"{tool}\"")), "{tool}");
     }
     for tool in [
-        interpreter::TOOL_SPEAKER_START,
-        interpreter::TOOL_MIC_START,
+        "kotone.automation.run",
         "game_chat.send",
         "game-voice.say",
     ] {
@@ -836,7 +822,7 @@ fn the_bundled_automations_and_the_home_page_agree() {
     }
 }
 
-/// 清单、自带的自动化、首页里给玩家看的字都有英文；英文里没有用不到的条目；“怎么显示”的两个选项在中文界面上是气泡、弹幕。
+/// 清单、自带的自动化、首页里给玩家看的字都有英文；英文里没有用不到的条目；“怎么显示”与“我的发言输出方式”的选项在中文界面上有对应译文。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
     let parse =
@@ -885,7 +871,12 @@ fn every_player_facing_text_has_an_english_translation() {
     }
     assert_eq!(
         Value::Object(zh),
-        json!({"bubble": "气泡", "danmaku": "弹幕"})
+        json!({
+            "bubble": "气泡",
+            "danmaku": "弹幕",
+            "chat": "游戏聊天",
+            "voice": "开黑语音"
+        })
     );
     assert_eq!(
         interpreter::MESSAGES

@@ -198,8 +198,8 @@ const PAGE_RUN = "kotone.automation.run";
  * “开始翻我说的话”（6b，和 automations/*.luau 头部的 default_enabled、name 一样）。别的插件带的预览里不在页面上跑。 */
 const PAGE_AUTOMATIONS: Record<string, { list: string[]; defaults: Record<string, boolean>; names: Record<string, string> }> = {
   [gameVoiceManifest.id]: { list: GAME_VOICE_AUTOMATIONS, defaults: {}, names: {} },
-  // i18n-ignore-start：插件自带的自动化的名字（.luau 头部原文，后端照它写进系统消息）
-  [interpreterManifest.id]: { list: INTERPRETER_AUTOMATIONS, defaults: { listen: true, speak: false }, names: { listen: "开始听队友", speak: "开始翻我说的话" } },
+  // i18n-ignore-start：插件自带的自动化的名字（.luau 头部原文）
+  [interpreterManifest.id]: { list: INTERPRETER_AUTOMATIONS, defaults: { listen: true, speak: false }, names: { listen: "队友外语同传", speak: "我的发言同传" } },
   // i18n-ignore-end
 };
 

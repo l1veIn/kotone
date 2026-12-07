@@ -183,6 +183,19 @@ pub async fn home_status(listening: &listen::Listening, bridge: &Bridge) -> Valu
         Ok(status) => json!({"ready": false, "reason": status.reason}),
         Err(_) => json!({"ready": null}),
     };
+    if let Ok(kotone) = bridge.state_get("kotone").await {
+        if let Some(status) = kotone
+            .get("plugins")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|p| p.get("id").and_then(Value::as_str) == Some("game-voice"))
+            })
+            .and_then(|p| p.get("status").and_then(Value::as_str))
+        {
+            out["gameVoiceEnabled"] = json!(status == "running");
+        }
+    }
     out["automations"] = json!({"listen": AUTOMATION_LISTEN, "speak": AUTOMATION_SPEAK});
     out
 }

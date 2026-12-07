@@ -259,8 +259,12 @@ pub(crate) fn initiators_of(caller: &Caller, running: &[kotone_script::runs::Run
     }
 }
 
-/// 这次运行绑哪个窗口：玩家自己的语音输入（`players_voice`，[`program::players_voice`]）用到窗口的只有 `chat()` 的不绑、
-/// 不看前台（`chat()` 照 0.1 语音输入的规矩发，前台是什么窗就往哪发，ADR 070 第 2 期）；别的照 [`window_target`]。
+/// 这次运行绑哪个窗口：
+/// - 玩家自己的语音输入（`players_voice`，[`program::players_voice`]）用到窗口的只有 `chat()` 的不绑、不看前台
+///   （`chat()` 照 0.1 语音输入的规矩发，前台是什么窗就往哪发，ADR 070 第 2 期）；
+/// - 同时用到 `chat()` 与 `tool("game-voice.say")` 的多模式自动化（同传「我的发言同传」）：尝试绑定前台允许的游戏窗口，
+///   前台没有游戏时按 `None` 放行（语音模式可直接走 `game-voice.say`，若运行时真调了 `chat()` 仍由 `require_window()` 拦截）；
+/// - 别的照 [`window_target`]。
 pub(super) fn run_target(
     source: &str,
     players_voice: bool,
@@ -270,7 +274,14 @@ pub(super) fn run_target(
     if players_voice && ProgramUses::window_only_for_chat(source) {
         return Ok(None);
     }
-    window_target(source, foreground, input_allowed)
+    let best_effort_for_voice = ProgramUses::window_only_for_chat(source)
+        && library::tools_called(source)
+            .is_ok_and(|tools| tools.iter().any(|t| t == kotone_plugin_game_voice::TOOL_SAY));
+    match window_target(source, foreground, input_allowed) {
+        Ok(target) => Ok(target),
+        Err(_) if best_effort_for_voice => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// 用到游戏窗口的程序（[`ProgramUses::of`]：窗口函数、`tool("game.act")`）安排时绑前台窗口：前台要是允许自动化输入的游戏

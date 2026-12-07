@@ -134,6 +134,14 @@ impl ToolRules {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_plugin_table_for_test(&self) -> kotone_core::permissions::Table {
+        self.plugin
+            .as_ref()
+            .map(|(_, t)| t.clone())
+            .unwrap_or_default()
+    }
+
     /// 能调的工具目录里的这一条（和程序里 `tool()` 同一份）。
     pub(crate) fn catalog_entry(&self, tool: &str) -> Option<&ToolEntry> {
         self.catalog.get(tool)
@@ -319,12 +327,17 @@ impl ToolRules {
 
     /// 安排之前查一遍（D1、D3）：工具名要直接写（临时程序也是）；等你确认的、调不了的都不运行（免得只做一半：
     /// 话说了、歌没放），原因交给发起方。
+    ///
+    /// 特例（`uses` 软依赖）：插件自带的自动化若同时带有非语音输出（如 `chat()`），其清单 `uses` 里声明的可选依赖插件关着时
+    /// （`ToolState::Off`），不在安排时整条拦住，推迟到真正调到那个工具时再由 `DesktopHost::tool` 拒绝（免得默认关着的
+    /// 「开黑语音」挡住默认走 `chat` 模式的「我的发言同传」）。
     pub(crate) fn check(&self, source: &str, confirmed: Option<&Confirmed>) -> Result<(), String> {
         let problems: Vec<String> = library::tools_called(source)?
             .iter()
             .filter_map(|tool| {
                 self.entry(tool, confirmed)
                     .err()
+                    .filter(|state| !self.is_optional_deferred_tool(source, tool, state))
                     .map(|state| state.refusal(tool))
             })
             .collect();
@@ -333,6 +346,22 @@ impl ToolRules {
         } else {
             Err(problems.join("；"))
         }
+    }
+
+    fn is_optional_deferred_tool(&self, source: &str, tool: &str, state: &ToolState) -> bool {
+        let ToolState::Off(_) = state else {
+            return false;
+        };
+        let Some((plugin_id, _)) = &self.plugin else {
+            return false;
+        };
+        let Some(dep) = tool.split('.').next().filter(|p| *p != tool) else {
+            return false;
+        };
+        if library::outputs_used(source).is_empty() {
+            return false;
+        }
+        plugin_uses(plugin_id).iter().any(|u| u == dep)
     }
 
     /// 玩家点“允许”时记下的（D3）：程序里现在要确认的工具 → 它这时的副作用。不用确认的、调不了的不记。
@@ -351,6 +380,18 @@ impl ToolRules {
             })
             .collect()
     }
+}
+
+fn plugin_uses(plugin: &str) -> Vec<String> {
+    if let Some(manifest) = crate::plugins::host::host().and_then(|h| h.manifest(plugin)) {
+        return manifest.uses;
+    }
+    if let Some(builtin) = crate::plugins::host::builtin::find(plugin) {
+        if let Ok(manifest) = kotone_plugin::Manifest::from_toml(builtin.manifest) {
+            return manifest.uses;
+        }
+    }
+    Vec::new()
 }
 
 /// 插件带的自动化调这个工具（ADR 067 第 3 期）：照那个插件的一行——只读的、内置插件的直接调；第三方动本机 / 动游戏 / 对外的要玩家

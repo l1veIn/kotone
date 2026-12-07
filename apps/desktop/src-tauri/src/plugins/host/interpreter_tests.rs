@@ -204,26 +204,36 @@ fn the_old_manifest_parts_carry_over() {
         );
         assert_eq!(tool.parameters["type"], "object", "{}", tool.name);
     }
-    // 她的做法（技能）：交给后台（标“玩家开的”，ADR 062：玩家按“停下”时同传不停）、用新的听的工具、每句用 card 原地更新
-    // “这局的同传”（要弹幕时再用 danmaku）、玩家说“停止同传 / 别听了”时 agent.stop；写明不要拿伙伴的“听某个程序”当同传
+    // 她的做法（技能）：精简为直接调用 interpreter.* 控制听路，翻译与展示由事件驱动的自带自动化完成，支持 game-voice.say；
+    // 写明不要拿伙伴的“听某个程序”当同传、缺 Key 时指到「设置 → API 连接」
+    assert_eq!(bridge.uses, ["game-voice"]);
     let (_, skill) = interpreter::SKILLS
         .iter()
         .find(|(n, _)| *n == "interpreter")
         .unwrap();
     for word in [
-        "agent.start",
-        "`playerStarted` 填 true",
         interpreter::TOOL_SPEAKER_START,
-        "card {key: \"interpreter.match\"",
-        "danmaku",
-        "agent.stop",
+        interpreter::TOOL_MIC_START,
+        interpreter::TOOL_STOP,
+        interpreter::TOOL_STATUS,
+        "队友外语同传",
+        "我的发言同传",
+        "game-voice.say",
         "停止同传",
         "别听了",
         "不要用 hearing.listen_app 当同传",
+        "设置 → API 连接",
     ] {
         assert!(skill.contains(word), "{word}");
     }
-    assert!(!skill.contains("interpreter.show"), "技能里没有旧工具");
+    for gone in [
+        "interpreter.show",
+        "interpreter.speaker.read",
+        "interpreter.mic.read",
+        "agent.start",
+    ] {
+        assert!(!skill.contains(gone), "技能里不应再有 {gone}");
+    }
     assert!(
         !view["pages"]
             .as_array()
