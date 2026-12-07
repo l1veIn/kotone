@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use kotone_plugin::host::market::{self, DetectedSource, MarketOptions, MarketProgress};
+use kotone_plugin::host::package;
 use kotone_plugin::host::third_party::{check_id, probe, McpFile, ServerSpec};
 use serde_json::{json, Map, Value};
 
@@ -33,8 +35,16 @@ pub enum PluginCommand {
     Validate(ValidateArgs),
     /// 旧名字：照 `plugin validate --run` 跑（参数一样）
     Check(CheckArgs),
-    /// 从文件夹或 zip 装一个插件（zip 要校验 sha256）到 KOTONE_HOME/plugins/<id>/package
+    /// 从本地文件夹 / .zip、npm 包或 GitHub 仓库装一个插件到 KOTONE_HOME/plugins/<id>/package
     Install(InstallArgs),
+    /// 按插件标准 0.2 检查并打包成 <id>-<version>.zip、.zip.sha256 与 npm package.json
+    Pack(PackArgs),
+    /// 浏览插件市场
+    Market(MarketArgs),
+    /// 更新已安装的第三方插件（含失败自动回滚）
+    Update(UpdateArgs),
+    /// 卸载第三方插件（清理 package/、install.json、cache/ 与 mcp.json，保留 data/ 与 logs/）
+    Uninstall(UninstallArgs),
 }
 
 /// 一个服务器怎么起（和 `mcp.json` 的一条一样）。
@@ -116,17 +126,75 @@ pub struct CheckArgs {
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
-    /// 插件文件夹（里面有 plugin.toml）或者 zip（根目录直接放 plugin.toml）
-    path: PathBuf,
-    /// zip 的 sha256（不写就读 zip 旁边的 <文件名>.sha256）
+    /// 插件来源：本地文件夹 / .zip，npm 包（@scope/pkg 或 npm:pkg），或 GitHub 仓库（https://github.com/owner/repo）
+    source: String,
+    /// zip 的 sha256（不写就读旁边的 <文件名>.sha256）
     #[arg(long)]
     sha256: Option<String>,
-    /// 怎么起它：包里的程序（相对包的目录）。写了就在 mcp.json 里加（或换掉）一条 <id>
+    /// 怎么起它：包里的程序（相对包的目录）。不写时自动识别 package.json 或包内可执行文件
     #[arg(long)]
     command: Option<String>,
+    /// npm registry 地址（默认 https://registry.npmmirror.com，自动回退 https://registry.npmjs.org）
+    #[arg(long)]
+    registry: Option<String>,
+    /// GitHub 下载镜像前缀（如 https://gh-proxy.com/）
+    #[arg(long)]
+    mirror: Option<String>,
     /// 程序的参数（写在 -- 后面）
     #[arg(last = true)]
     args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct PackArgs {
+    /// 插件文件夹（里面有 plugin.toml）
+    dir: PathBuf,
+    /// 输出目录（默认当前目录）
+    #[arg(long)]
+    out: Option<PathBuf>,
+    /// npm 包作用域（默认 @kotone-plugins）
+    #[arg(long, default_value = "@kotone-plugins")]
+    npm_scope: String,
+    /// 包内启动程序路径（相对插件目录，写入 package.json 的 kotone.command）
+    #[arg(long)]
+    command: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct MarketArgs {
+    #[command(subcommand)]
+    action: MarketCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MarketCommand {
+    /// 列出插件市场的所有插件与本地安装状态
+    List {
+        /// npm registry 地址（默认 https://registry.npmmirror.com）
+        #[arg(long)]
+        registry: Option<String>,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct UpdateArgs {
+    /// 插件 id
+    id: String,
+    /// npm registry 地址
+    #[arg(long)]
+    registry: Option<String>,
+    /// GitHub 下载镜像前缀
+    #[arg(long)]
+    mirror: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct UninstallArgs {
+    /// 插件 id
+    id: String,
 }
 
 /// 换名的那一句（`plugin check` 先说这个）。
@@ -147,7 +215,11 @@ pub async fn run(command: PluginCommand) -> i32 {
             eprintln!("{CHECK_RENAMED}");
             cmd_run(&args.server, args.json, args.strict).await
         }
-        PluginCommand::Install(args) => cmd_install(&args),
+        PluginCommand::Install(args) => cmd_install(&args).await,
+        PluginCommand::Pack(args) => cmd_pack(&args),
+        PluginCommand::Market(args) => cmd_market(args).await,
+        PluginCommand::Update(args) => cmd_update(&args).await,
+        PluginCommand::Uninstall(args) => cmd_uninstall(&args),
     }
 }
 
@@ -348,63 +420,210 @@ async fn cmd_run(args: &ServerArgs, json_out: bool, strict: bool) -> i32 {
     report.exit_code(strict)
 }
 
-/// `install`：从文件夹或 zip 装；给了 `--command` 就在 `mcp.json` 里写一条怎么起它。
-fn cmd_install(args: &InstallArgs) -> i32 {
+fn print_progress(p: MarketProgress) {
+    if let Some(pct) = p.percent {
+        eprintln!("[{pct:>3}%] {}", p.message);
+    } else {
+        eprintln!("{}", p.message);
+    }
+}
+
+/// `install`：自动识别本地文件夹/.zip、npm 包、GitHub 仓库；写 `install.json` 与 `mcp.json`。
+async fn cmd_install(args: &InstallArgs) -> i32 {
     let home = kotone_core::settings::kotone_dir();
-    let installed =
-        match kotone_plugin::host::package::install(&args.path, args.sha256.as_deref(), &home) {
-            Ok(installed) => installed,
-            Err(e) => {
-                eprintln!("{e}");
-                return 1;
-            }
-        };
-    let id = installed.manifest.id.clone();
+    let opts = MarketOptions {
+        registry: args.registry.clone(),
+        github_mirror: args.mirror.clone(),
+        command: args.command.clone(),
+        args: args.args.clone(),
+        sha256: args.sha256.clone(),
+        ..Default::default()
+    };
+    let result = match market::detect_source_kind(&args.source) {
+        DetectedSource::Local(path) => {
+            market::install_from_local(&home, &path, &opts, Some(&print_progress))
+        }
+        DetectedSource::Npm(pkg) => {
+            market::install_from_npm(&home, &pkg, &opts, Some(&print_progress)).await
+        }
+        DetectedSource::Git(repo) => {
+            market::install_from_git(&home, &repo, &opts, Some(&print_progress)).await
+        }
+    };
+    let outcome = match result {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     println!(
-        "装好了：{id} {}（{}）{}",
-        installed.manifest.version,
-        installed.dir.display(),
-        installed
+        "{}：{} {}（{}）{}",
+        if outcome.upgraded { "更新好了" } else { "装好了" },
+        outcome.id,
+        outcome.version,
+        outcome.dir.display(),
+        outcome
             .sha256
             .as_deref()
             .map(|s| format!("，sha256 {s}"))
             .unwrap_or_default()
     );
-    let Some(command) = &args.command else {
-        println!("没写 --command：怎么起它要在 mcp.json 里的 \"{id}\" 一条写（command 可以写包里的程序）");
-        return 0;
-    };
-    let local = installed.dir.join(command);
-    let command = if local.is_file() {
-        local.to_string_lossy().into_owned()
+    if let Some(cmd) = &outcome.command {
+        println!(
+            "mcp.json 里写好了 \"{}\"（{}）。Kotone 开着的话，在插件页点“重新读 mcp.json”",
+            outcome.id,
+            if outcome.args.is_empty() {
+                cmd.clone()
+            } else {
+                format!("{cmd} {}", outcome.args.join(" "))
+            }
+        );
     } else {
-        command.clone()
-    };
-    let spec = match ServerSpec::parse(&json!({"command": command, "args": args.args})) {
-        Ok(spec) => spec,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    let path = McpFile::path(&home);
-    let mut file = match McpFile::load(&path) {
-        Ok(file) => file,
-        Err(e) => {
-            eprintln!("{e}");
-            return 2;
-        }
-    };
-    file.set(&id, &spec);
-    if let Err(e) = file.save(&path) {
-        eprintln!("{e}");
-        return 2;
+        println!(
+            "没写 --command 且未自动识别到启动程序：怎么起它要在 mcp.json 里的 \"{}\" 一条写（command 可以写包里的程序）",
+            outcome.id
+        );
     }
+    0
+}
+
+/// `pack`：校验文件夹 -> 生成/更新 npm `package.json` -> 打成 `<id>-<version>.zip` + `.zip.sha256`。
+fn cmd_pack(args: &PackArgs) -> i32 {
+    let report = match kotone_plugin::bundle::validate_path(
+        &args.dir,
+        &kotone_plugin::Rules { builtin: false },
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if report.count(kotone_plugin::bundle::Level::Fail) > 0 {
+        eprint!("{}", human_validate(&report, false));
+        return 1;
+    }
+    let Some(manifest) = report.manifest else {
+        eprintln!("读不到 plugin.toml");
+        return 1;
+    };
+    if let Err(e) = market::ensure_npm_package_json(
+        &args.dir,
+        &manifest,
+        &args.npm_scope,
+        args.command.as_deref(),
+    ) {
+        eprintln!("{e}");
+        return 1;
+    }
+    let out_dir = args.out.clone().unwrap_or_else(|| PathBuf::from("."));
+    let packed = match package::pack_dir(&args.dir, &out_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
     println!(
-        "mcp.json 里写好了 \"{id}\"（{}）。Kotone 开着的话，在插件页点“重新读 mcp.json”",
-        spec.summary()
+        "打包完成：{} {}（{} 个文件）\n  zip：{}\n  sha256：{}（{}）\n  npm package.json：{}/package.json",
+        packed.manifest.id,
+        packed.manifest.version,
+        packed.file_count,
+        packed.zip_path.display(),
+        packed.sha256_path.display(),
+        packed.sha256,
+        args.dir.display()
     );
     0
+}
+
+async fn cmd_market(args: MarketArgs) -> i32 {
+    match args.action {
+        MarketCommand::List { registry, json } => {
+            let home = kotone_core::settings::kotone_dir();
+            let opts = MarketOptions {
+                registry,
+                ..Default::default()
+            };
+            let res = match market::list_market(&home, &opts).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return 1;
+                }
+            };
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).unwrap_or_default()
+                );
+                return 0;
+            }
+            println!(
+                "插件市场（源：{}，共 {} 个插件）",
+                res.registry,
+                res.plugins.len()
+            );
+            for p in &res.plugins {
+                let state = if p.update_available {
+                    format!(
+                        "可更新 {} → {}",
+                        p.installed_version.as_deref().unwrap_or("?"),
+                        p.version
+                    )
+                } else if p.installed {
+                    format!("已安装 {}", p.installed_version.as_deref().unwrap_or(""))
+                } else {
+                    "未安装".into()
+                };
+                println!(
+                    "  {} ({})  v{}  [{}] — {}",
+                    p.name, p.id, p.version, state, p.description
+                );
+            }
+            0
+        }
+    }
+}
+
+async fn cmd_update(args: &UpdateArgs) -> i32 {
+    let home = kotone_core::settings::kotone_dir();
+    let opts = MarketOptions {
+        registry: args.registry.clone(),
+        github_mirror: args.mirror.clone(),
+        ..Default::default()
+    };
+    match market::upgrade_plugin(&home, &args.id, &opts, Some(&print_progress)).await {
+        Ok(o) => {
+            println!(
+                "更新好了：{} {} → {}（{}）",
+                o.id,
+                o.previous_version.as_deref().unwrap_or("未知"),
+                o.version,
+                o.dir.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_uninstall(args: &UninstallArgs) -> i32 {
+    let home = kotone_core::settings::kotone_dir();
+    match market::uninstall_plugin(&home, &args.id) {
+        Ok(()) => {
+            println!("已卸载：{}", args.id);
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 /// 最后一行：几个 ✓ / ! / ✗ 和结论（`check`、`validate` 共用）。
@@ -669,6 +888,8 @@ mod tests {
             "ab",
             "--command",
             "bin/farm.exe",
+            "--registry",
+            "https://registry.npmjs.org",
             "--",
             "--stdio",
         ])
@@ -676,10 +897,51 @@ mod tests {
         let PluginCommand::Install(args) = cli.command else {
             panic!()
         };
-        assert_eq!(args.path, PathBuf::from("farm.zip"));
+        assert_eq!(args.source, "farm.zip");
         assert_eq!(args.sha256.as_deref(), Some("ab"));
         assert_eq!(args.command.as_deref(), Some("bin/farm.exe"));
+        assert_eq!(
+            args.registry.as_deref(),
+            Some("https://registry.npmjs.org")
+        );
         assert_eq!(args.args, ["--stdio"]);
+    }
+
+    #[test]
+    fn pack_market_update_and_uninstall_parse_and_pack_valid_dir() {
+        let dir = plugin_dir(MINIMAL);
+        std::fs::write(dir.path().join("farm.exe"), b"bin").unwrap();
+        let out_dir = tempfile::tempdir().unwrap();
+        let cli = Cli::try_parse_from([
+            "x",
+            "pack",
+            &dir.path().to_string_lossy(),
+            "--out",
+            &out_dir.path().to_string_lossy(),
+            "--npm-scope",
+            "@kotone-plugins",
+            "--command",
+            "farm.exe",
+        ])
+        .unwrap();
+        let PluginCommand::Pack(pack_args) = cli.command else {
+            panic!()
+        };
+        assert_eq!(cmd_pack(&pack_args), 0);
+        let zip_path = out_dir.path().join("farm-0.2.0.zip");
+        let sha_path = out_dir.path().join("farm-0.2.0.zip.sha256");
+        assert!(zip_path.is_file());
+        assert!(sha_path.is_file());
+        let pkg_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("package.json")).unwrap())
+                .unwrap();
+        assert_eq!(pkg_json["name"], "@kotone-plugins/farm");
+        assert_eq!(pkg_json["version"], "0.2.0");
+        assert_eq!(pkg_json["kotone"]["command"], "farm.exe");
+
+        assert!(Cli::try_parse_from(["x", "market", "list", "--json"]).is_ok());
+        assert!(Cli::try_parse_from(["x", "update", "farm"]).is_ok());
+        assert!(Cli::try_parse_from(["x", "uninstall", "farm"]).is_ok());
     }
 
     /// 插件标准（`kotone-plugin`，不依赖 `kotone-core`）和本体的叫法对拍（ADR 065 第 1 期审查 M2 / L8）：

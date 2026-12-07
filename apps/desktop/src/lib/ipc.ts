@@ -445,4 +445,20 @@ export async function companionStatus(): Promise<CompanionStatus> {
   return invoke<CompanionStatus>("companion_status");
 }
 
+export {
+  checkPluginMarketUpdates,
+  installPluginFromMarket,
+  listPluginMarket,
+  onPluginMarketProgress,
+  uninstallMarketPlugin,
+  type MarketCheckUpdatesResult,
+  type MarketInstallResult,
+  type MarketInstallSourceKind,
+  type MarketListResult,
+  type MarketPluginItem,
+  type MarketProgress,
+  type MarketProgressStage,
+  type MarketUpdateItem,
+} from "./pluginMarket";
+
 

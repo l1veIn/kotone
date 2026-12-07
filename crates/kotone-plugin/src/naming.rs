@@ -82,6 +82,7 @@ pub const RESERVED_IDS: &[&str] = &[
     "image",
     "input",
     "line",
+    "llm",
     "memory",
     "model",
     "models",

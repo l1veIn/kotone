@@ -12,7 +12,7 @@
   // 并进那张老卡片（状态那一行换成新宿主的）；只在新宿主里的另画一张卡片：内置的放上面一组，第三方的放第三方一组。正式版里
   // 新宿主现在一个插件都没有（调试版按开发配置装了才有），没有时界面不变。
   import { onMount } from "svelte";
-  import { Ellipsis, Info, Plus, RotateCw } from "@lucide/svelte";
+  import { Download, Ellipsis, Info, PackagePlus, Plus, RefreshCw, RotateCw, Trash2 } from "@lucide/svelte";
   import * as Menu from "$lib/components/ui/dropdown-menu";
   import { Button } from "$lib/components/ui/button";
   import { Switch } from "$lib/components/ui/switch";
@@ -22,12 +22,27 @@
   import { listPlugins, listPluginHost, onPluginHostStatus, pluginDescription, pluginEnabled, pluginName, pluginsStore, restartPluginHost, setPluginEnabled,
     type PluginHostState, type PluginHostStatus, type PluginInfo } from "$lib/plugins";
   import { isRemote, loadMcpStatus, pluginUiOf, mcpFileStatus, reloadServers, remoteIcon, remoteOf, remoteTitle, removeServer } from "$lib/mcpServers";
+  import { installPluginFromMarket, listPluginMarket, marketListStore, type MarketPluginItem } from "$lib/pluginMarket";
   import PluginLogo from "$lib/components/plugins/PluginLogo.svelte";
   import AddMcpServerDialog from "$lib/components/plugins/AddMcpServerDialog.svelte";
+  import InstallPluginDialog from "$lib/components/plugins/InstallPluginDialog.svelte";
   import PluginInfoDialog from "$lib/components/plugins/PluginInfoDialog.svelte";
+  import PluginMarketView from "$lib/components/plugins/PluginMarketView.svelte";
+  import UninstallPluginDialog from "$lib/components/plugins/UninstallPluginDialog.svelte";
   import { m } from "$lib/paraglide/messages.js";
 
+  let activeTab = $state<"installed" | "market">("installed");
   let adding = $state(false);
+  let installingDialog = $state(false);
+  let uninstallTarget = $state<{ id: string; name: string } | null>(null);
+  let uninstallOpen = $state(false);
+  let updatingId = $state<string | null>(null);
+  const marketById = $derived(
+    new Map<string, MarketPluginItem>(($marketListStore?.plugins ?? []).map((p) => [p.id, p])),
+  );
+  const updatesCount = $derived(
+    ($marketListStore?.plugins ?? []).filter((p) => p.installed && p.updateAvailable).length,
+  );
   /** 「插件信息」开着的是哪个插件（按 id 找，清单重新读了也跟着变）。 */
   let infoId = $state<string | null>(null);
   let infoOpen = $state(false);
@@ -94,6 +109,7 @@
     // 每次进来都读一次：第三方插件的连接状态会变（内置的清单不变，读一次也很便宜）
     void listPlugins().catch((error) => toast(false, errText(error)));
     void loadMcpStatus();
+    void listPluginMarket().catch(() => {});
     const timer = setInterval(() => {
       const busy = remotes.some((p) => remoteOf(p)?.status === "connecting");
       if (busy || Date.now() < pollUntil) void listPlugins().catch(() => {});
@@ -103,6 +119,32 @@
       void unlistenHost.then((off) => off());
     };
   });
+
+  async function updateInstalled(id: string, name: string) {
+    updatingId = id;
+    try {
+      const res = await installPluginFromMarket({ sourceKind: "update", target: id });
+      toast(true, m.system_market_updated_toast({ name, version: res.install.version }));
+    } catch (error) {
+      toast(false, m.system_market_install_failed({ error: errText(error) }));
+    } finally {
+      updatingId = null;
+    }
+  }
+
+  async function checkCardUpdate(id: string) {
+    try {
+      const res = await listPluginMarket();
+      const found = res.plugins.find((p) => p.id === id);
+      if (found?.updateAvailable) {
+        toast(true, m.system_plugins_update_badge({ version: found.version }));
+      } else {
+        toast(true, m.system_plugins_up_to_date());
+      }
+    } catch (error) {
+      toast(false, errText(error));
+    }
+  }
 
   async function toggle(id: string, value: boolean) {
     try { await setPluginEnabled(id, value); } catch (error) { toast(false, m.system_plugins_save_failed({ error: errText(error) })); }
@@ -135,6 +177,7 @@
   {@const status = remoteStatus(plugin, on)}
   {@const subtitle = remote ? remoteTitle(plugin) : null}
   {@const host = remote ? undefined : hostOf(manifest.id)}
+  {@const marketEntry = remote ? marketById.get(manifest.id) : undefined}
   <div class="group relative flex min-h-36 flex-col rounded-2xl border border-hairline bg-card p-4 transition-[border-color,box-shadow,opacity]
       hover:border-primary/45 hover:shadow-sm {on ? '' : 'opacity-60 hover:opacity-90'}"
     data-testid={`plugins-card-${manifest.id}`} data-enabled={on} data-remote={remote}>
@@ -153,10 +196,40 @@
               hover:bg-muted hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100">
             <Ellipsis class="size-4" />
           </Menu.DropdownMenuTrigger>
-          <Menu.DropdownMenuContent align="end" class="w-40">
+          <Menu.DropdownMenuContent align="end" class="w-44">
             <Menu.DropdownMenuItem data-testid={`plugins-card-${manifest.id}-info`} onSelect={() => showInfo(manifest.id)} class="gap-2 text-[13px]">
               <Info class="size-3.5" />{m.system_plugins_info()}
             </Menu.DropdownMenuItem>
+            {#if remote}
+              {#if marketEntry?.updateAvailable}
+                <Menu.DropdownMenuItem
+                  data-testid={`plugins-card-${manifest.id}-update`}
+                  disabled={updatingId === manifest.id}
+                  onSelect={() => void updateInstalled(manifest.id, name)}
+                  class="gap-2 text-[13px] text-primary"
+                >
+                  <Download class="size-3.5" />{m.system_plugins_update_action({ version: marketEntry.version })}
+                </Menu.DropdownMenuItem>
+              {:else}
+                <Menu.DropdownMenuItem
+                  data-testid={`plugins-card-${manifest.id}-check-update`}
+                  onSelect={() => void checkCardUpdate(manifest.id)}
+                  class="gap-2 text-[13px]"
+                >
+                  <RefreshCw class="size-3.5" />{m.system_plugins_check_update()}
+                </Menu.DropdownMenuItem>
+              {/if}
+              <Menu.DropdownMenuItem
+                data-testid={`plugins-card-${manifest.id}-uninstall`}
+                onSelect={() => {
+                  uninstallTarget = { id: manifest.id, name };
+                  uninstallOpen = true;
+                }}
+                class="gap-2 text-[13px] text-destructive"
+              >
+                <Trash2 class="size-3.5" />{m.system_plugins_uninstall()}
+              </Menu.DropdownMenuItem>
+            {/if}
           </Menu.DropdownMenuContent>
         </Menu.DropdownMenu>
         <!-- 受控：显示的总是设置里的值，没存上时不会停在错误的位置 -->
@@ -167,6 +240,7 @@
     <p class="pointer-events-none relative mt-3 mb-0 flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
       {name}
       {#if remote}<span class="rounded bg-muted px-1.5 text-[10px] font-normal text-muted-foreground" data-testid={`plugins-card-${manifest.id}-third-party`}>{m.system_mcp_badge()}</span>{/if}
+      {#if marketEntry?.updateAvailable}<span class="rounded bg-warning/15 px-1.5 text-[10px] font-normal text-warning" data-testid={`plugins-card-${manifest.id}-update-badge`}>{m.system_plugins_update_badge({ version: marketEntry.version })}</span>{/if}
       {#if !on}<span class="rounded bg-muted px-1.5 text-[10px] font-normal text-muted-foreground" data-testid={`plugins-card-${manifest.id}-off`}>{m.system_plugins_off_badge()}</span>{/if}
     </p>
     {#if subtitle}<p class="pointer-events-none relative mt-0.5 mb-0 truncate text-[11px] text-muted-foreground">{subtitle}</p>{/if}
@@ -212,58 +286,98 @@
 {/snippet}
 
 <div class="mx-auto w-full max-w-5xl px-8 pt-7 pb-4" data-testid="plugins-page">
-  <div class="flex items-start justify-between gap-4">
-    <h1 class="m-0 text-xl font-semibold tracking-tight text-foreground">{m.shell_sidebar_plugins()}</h1>
-    <Button size="sm" variant="outline" class="gap-1.5" data-testid="plugins-add-mcp" onclick={() => (adding = true)}><Plus class="size-3.5" />{m.system_mcp_add()}</Button>
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div class="flex flex-wrap items-center gap-4">
+      <h1 class="m-0 text-xl font-semibold tracking-tight text-foreground">{m.shell_sidebar_plugins()}</h1>
+      <div class="flex gap-1 rounded-lg bg-muted p-1 text-xs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "installed"}
+          data-testid="plugins-tab-installed"
+          class="rounded-md px-3 py-1 transition-colors {activeTab === 'installed' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
+          onclick={() => (activeTab = "installed")}
+        >{m.system_plugins_tab_installed()}</button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "market"}
+          data-testid="plugins-tab-market"
+          class="inline-flex items-center gap-1.5 rounded-md px-3 py-1 transition-colors {activeTab === 'market' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}"
+          onclick={() => (activeTab = "market")}
+        >
+          {m.system_plugins_tab_market()}
+          {#if updatesCount > 0}
+            <span class="rounded-full bg-warning/20 px-1.5 text-[10px] font-semibold text-warning" data-testid="plugins-market-update-badge">
+              {updatesCount}
+            </span>
+          {/if}
+        </button>
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <Button size="sm" variant="outline" class="gap-1.5" data-testid="plugins-install-button" onclick={() => (installingDialog = true)}>
+        <PackagePlus class="size-3.5" />{m.system_plugins_install_button()}
+      </Button>
+      <Button size="sm" variant="outline" class="gap-1.5" data-testid="plugins-add-mcp" onclick={() => (adding = true)}><Plus class="size-3.5" />{m.system_mcp_add()}</Button>
+    </div>
   </div>
   <p class="mt-1.5 mb-0 max-w-3xl text-xs leading-relaxed text-muted-foreground">{m.system_plugins_description({ companion: $companionName })}</p>
 
-  <div class="mt-6 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid">
-    {#each builtins as plugin (plugin.manifest.id)}
-      {@render card(plugin)}
-    {/each}
-    {#each hostBuiltins as plugin (plugin.id)}
-      {@render hostCard(plugin)}
-    {/each}
-  </div>
+  {#if activeTab === "installed"}
+    <div class="mt-6 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid">
+      {#each builtins as plugin (plugin.manifest.id)}
+        {@render card(plugin)}
+      {/each}
+      {#each hostBuiltins as plugin (plugin.id)}
+        {@render hostCard(plugin)}
+      {/each}
+    </div>
 
-  {#if remotes.length || hostThirdParty.length || fileError || problems.length}
-    <h2 class="mt-8 mb-0 text-sm font-semibold text-foreground">{m.system_mcp_section()}</h2>
-    <p class="mt-1 mb-0 max-w-3xl text-xs leading-relaxed text-muted-foreground">{m.system_mcp_section_hint()}</p>
-    {#if fileError || problems.length}
-      <!-- mcp.json 的问题：读不出来（第三方插件都没加载）、没加进来的项 -->
-      <div class="mt-3 max-w-3xl rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-xs" data-testid="plugins-mcp-status">
-        {#if fileError}
-          <p class="m-0 break-all text-warning" data-testid="plugins-mcp-file-error">{m.system_mcp_file_error({ error: fileError })}</p>
-        {/if}
-        {#if problems.length}
-          <p class="m-0 font-medium text-foreground {fileError ? 'mt-2' : ''}">{m.system_mcp_problems_title()}</p>
-          <ul class="m-0 mt-1 list-none p-0">
-            {#each problems as problem (problem.id)}
-              <li class="flex flex-wrap items-center gap-2 py-1" data-testid="plugins-mcp-problem" data-id={problem.id} data-kind={problem.kind}>
-                <code class="font-mono text-foreground">{problem.id}</code>
-                <span class="min-w-0 flex-1 text-warning" title={problem.error}>{problem.kind === "taken" ? m.system_mcp_problem_taken() : m.system_mcp_problem_invalid()}</span>
-                <Button size="sm" variant="ghost" class="h-7 text-xs" data-testid="plugins-mcp-problem-remove" onclick={() => void removeProblem(problem.id)}>{m.system_mcp_problem_remove()}</Button>
-              </li>
-            {/each}
-          </ul>
-          <p class="m-0 mt-1 break-all text-[11px] leading-relaxed text-muted-foreground">{m.system_mcp_problems_hint({ path: $mcpFileStatus?.path ?? "mcp.json" })}</p>
-        {/if}
-        <Button size="sm" variant="outline" class="mt-2 h-7 text-xs" disabled={reloading} data-testid="plugins-mcp-reload" onclick={() => void reloadFile()}>{m.system_mcp_reload()}</Button>
-      </div>
+    {#if remotes.length || hostThirdParty.length || fileError || problems.length}
+      <h2 class="mt-8 mb-0 text-sm font-semibold text-foreground">{m.system_mcp_section()}</h2>
+      <p class="mt-1 mb-0 max-w-3xl text-xs leading-relaxed text-muted-foreground">{m.system_mcp_section_hint()}</p>
+      {#if fileError || problems.length}
+        <!-- mcp.json 的问题：读不出来（第三方插件都没加载）、没加进来的项 -->
+        <div class="mt-3 max-w-3xl rounded-xl border border-warning/40 bg-warning/5 px-4 py-3 text-xs" data-testid="plugins-mcp-status">
+          {#if fileError}
+            <p class="m-0 break-all text-warning" data-testid="plugins-mcp-file-error">{m.system_mcp_file_error({ error: fileError })}</p>
+          {/if}
+          {#if problems.length}
+            <p class="m-0 font-medium text-foreground {fileError ? 'mt-2' : ''}">{m.system_mcp_problems_title()}</p>
+            <ul class="m-0 mt-1 list-none p-0">
+              {#each problems as problem (problem.id)}
+                <li class="flex flex-wrap items-center gap-2 py-1" data-testid="plugins-mcp-problem" data-id={problem.id} data-kind={problem.kind}>
+                  <code class="font-mono text-foreground">{problem.id}</code>
+                  <span class="min-w-0 flex-1 text-warning" title={problem.error}>{problem.kind === "taken" ? m.system_mcp_problem_taken() : m.system_mcp_problem_invalid()}</span>
+                  <Button size="sm" variant="ghost" class="h-7 text-xs" data-testid="plugins-mcp-problem-remove" onclick={() => void removeProblem(problem.id)}>{m.system_mcp_problem_remove()}</Button>
+                </li>
+              {/each}
+            </ul>
+            <p class="m-0 mt-1 break-all text-[11px] leading-relaxed text-muted-foreground">{m.system_mcp_problems_hint({ path: $mcpFileStatus?.path ?? "mcp.json" })}</p>
+          {/if}
+          <Button size="sm" variant="outline" class="mt-2 h-7 text-xs" disabled={reloading} data-testid="plugins-mcp-reload" onclick={() => void reloadFile()}>{m.system_mcp_reload()}</Button>
+        </div>
+      {/if}
+      {#if remotes.length || hostThirdParty.length}
+        <div class="mt-3 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid-third-party">
+          {#each remotes as plugin (plugin.manifest.id)}
+            {@render card(plugin)}
+          {/each}
+          {#each hostThirdParty as plugin (plugin.id)}
+            {@render hostCard(plugin)}
+          {/each}
+        </div>
+      {/if}
     {/if}
-    {#if remotes.length || hostThirdParty.length}
-      <div class="mt-3 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid-third-party">
-        {#each remotes as plugin (plugin.manifest.id)}
-          {@render card(plugin)}
-        {/each}
-        {#each hostThirdParty as plugin (plugin.id)}
-          {@render hostCard(plugin)}
-        {/each}
-      </div>
-    {/if}
+  {:else}
+    <PluginMarketView />
   {/if}
 </div>
 
 <AddMcpServerDialog bind:open={adding} onAdded={() => (pollUntil = Date.now() + 60_000)} />
+<InstallPluginDialog bind:open={installingDialog} onInstalled={() => (pollUntil = Date.now() + 60_000)} />
 {#if infoPlugin}<PluginInfoDialog plugin={infoPlugin} bind:open={infoOpen} />{/if}
+{#if uninstallTarget}
+  <UninstallPluginDialog pluginId={uninstallTarget.id} pluginName={uninstallTarget.name} bind:open={uninstallOpen} />
+{/if}

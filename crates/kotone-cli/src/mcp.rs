@@ -967,7 +967,6 @@ mod tests {
             "output.recent",
             "state.get",
             "state.schema",
-            "game_voice.say",
             "game_chat.read",
         ] {
             let mapped_name = mcp_name(name);

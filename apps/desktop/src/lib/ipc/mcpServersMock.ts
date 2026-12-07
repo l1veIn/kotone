@@ -276,6 +276,41 @@ export async function add(id: string, entry: Record<string, unknown>): Promise<v
   all().push({ id, entry: clean, trusted: true, keys, status: missing ? "failed" : "connected", error: missing ? "key" : null });
 }
 
+/** 插件市场安装/更新时登记或更新第三方插件记录（预览）。 */
+export function upsertMarketServer(opts: {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  websiteUrl?: string | null;
+  command: string;
+}): void {
+  const list = all();
+  const idx = list.findIndex((s) => s.id === opts.id);
+  const next: MockServer = {
+    ...(idx >= 0 ? list[idx] : { keys: {} }),
+    id: opts.id,
+    name: opts.name,
+    title: opts.name,
+    version: opts.version,
+    description: opts.description ?? "",
+    websiteUrl: opts.websiteUrl ?? undefined,
+    entry: { command: opts.command, args: ["--stdio"] },
+    trusted: true,
+    keys: idx >= 0 ? list[idx].keys : {},
+    status: "connected",
+    error: null,
+    kotoneManifest: { source: "local", manifest: { standard: "0.2", games: [], events: [] } },
+  };
+  if (idx >= 0) list[idx] = next;
+  else list.push(next);
+}
+
+/** 预览：按 id 查找当前已登记的第三方插件版本。 */
+export function installedServerVersion(id: string): string | null {
+  return all().find((s) => s.id === id)?.version ?? null;
+}
+
 export async function remove(id: string): Promise<void> {
   // 没加进来的项：只从 mcp.json 删掉这一项（和后端一样，同名的内置插件不受影响）
   const state = fileState();

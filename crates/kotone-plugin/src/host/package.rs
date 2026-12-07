@@ -8,7 +8,7 @@
 //!   `mcp.json` 里（`command` 写包里的程序；工作目录缺省是包，[`super::third_party::Server`]）；包里的 `plugin.toml` 优先于
 //!   服务器给的 `kotone://manifest`。
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -29,6 +29,24 @@ pub struct Installed {
     pub dir: PathBuf,
     /// 校验过的 sha256（文件夹装的没有）。
     pub sha256: Option<String>,
+}
+
+/// 打包结果（`plugin pack`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Packed {
+    pub manifest: Manifest,
+    pub zip_path: PathBuf,
+    pub sha256_path: PathBuf,
+    pub sha256: String,
+    pub file_count: usize,
+}
+
+/// 字节数组的 sha256（小写十六进制）。
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// 一个文件的 sha256（小写十六进制）。
@@ -54,7 +72,7 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
 }
 
 /// zip 旁边的 `<文件名>.sha256` 里写的值（第一段）。
-fn sidecar(zip: &Path) -> Option<String> {
+pub(crate) fn sidecar(zip: &Path) -> Option<String> {
     let mut name = zip.file_name()?.to_os_string();
     name.push(".sha256");
     let text = std::fs::read_to_string(zip.with_file_name(name)).ok()?;
@@ -66,10 +84,13 @@ pub fn install(src: &Path, sha256: Option<&str>, home: &Path) -> Result<Installe
     let plugins = home.join("plugins");
     std::fs::create_dir_all(&plugins).map_err(|e| format!("建不了 {}：{e}", plugins.display()))?;
     if src.is_dir() {
-        let manifest = check(src)?;
+        let manifest = check_dir(src)?;
         let target = plugins.join(&manifest.id).join(PACKAGE_DIR);
         let staging = staging_dir(&plugins)?;
-        copy_dir(src, &staging)?;
+        if let Err(why) = copy_dir(src, &staging) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
+        }
         return finish(staging, target, manifest, None);
     }
     let is_zip = src
@@ -98,7 +119,7 @@ pub fn install(src: &Path, sha256: Option<&str>, home: &Path) -> Result<Installe
         let _ = std::fs::remove_dir_all(&staging);
         return Err(why);
     }
-    let manifest = match check(&staging) {
+    let manifest = match check_dir(&staging) {
         Ok(manifest) => manifest,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -110,7 +131,7 @@ pub fn install(src: &Path, sha256: Option<&str>, home: &Path) -> Result<Installe
 }
 
 /// 照 `plugin validate` 查一遍（第三方的规矩）：有 ✗ 不装。
-fn check(dir: &Path) -> Result<Manifest, String> {
+pub fn check_dir(dir: &Path) -> Result<Manifest, String> {
     let text = std::fs::read_to_string(dir.join(crate::MANIFEST_FILE)).map_err(|_| {
         format!(
             "{} 里没有 plugin.toml（zip 的根目录要直接放 plugin.toml）",
@@ -136,7 +157,7 @@ fn check(dir: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-fn staging_dir(plugins: &Path) -> Result<PathBuf, String> {
+pub fn staging_dir(plugins: &Path) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -146,6 +167,103 @@ fn staging_dir(plugins: &Path) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// 原子替换 `package/` 并在出错时自动回滚 `.backup-<ts>`（插件自己的 `data`、`cache`、`logs` 不动）。
+pub struct SwapGuard {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+    done: bool,
+}
+
+impl SwapGuard {
+    pub fn begin(staging: PathBuf, target: PathBuf) -> Result<Self, String> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| format!("无效的目标路径：{}", target.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
+        let backup = if target.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or_default();
+            let b = parent.join(format!(".backup-{ts}-{}", std::process::id()));
+            if b.exists() {
+                let _ = std::fs::remove_dir_all(&b);
+            }
+            std::fs::rename(&target, &b).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&staging);
+                format!("备份旧版失败（插件还在跑？）{}：{e}", target.display())
+            })?;
+            Some(b)
+        } else {
+            None
+        };
+        if let Err(e) = std::fs::rename(&staging, &target) {
+            let _ = std::fs::remove_dir_all(&staging);
+            if let Some(ref b) = backup {
+                let _ = std::fs::rename(b, &target);
+            }
+            return Err(format!("挪不到 {}：{e}", target.display()));
+        }
+        Ok(Self {
+            target,
+            backup,
+            done: false,
+        })
+    }
+
+    pub fn commit(mut self) {
+        self.done = true;
+        if let Some(backup) = self.backup.take() {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+    }
+
+    pub fn rollback(mut self) {
+        self.restore();
+    }
+
+    fn restore(&mut self) {
+        if self.done {
+            return;
+        }
+        self.done = true;
+        if self.target.exists() {
+            let _ = std::fs::remove_dir_all(&self.target);
+        }
+        if let Some(backup) = self.backup.take() {
+            if backup.exists() {
+                let _ = std::fs::rename(&backup, &self.target);
+            }
+        }
+    }
+}
+
+impl Drop for SwapGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.restore();
+        }
+    }
+}
+
+/// 换掉旧的那份，返回可回滚的句柄（调用方完成元数据和配置写入后调 `commit()`）。
+pub fn finish_with_backup(
+    staging: PathBuf,
+    target: PathBuf,
+    manifest: Manifest,
+    sha256: Option<String>,
+) -> Result<(Installed, SwapGuard), String> {
+    let guard = SwapGuard::begin(staging, target.clone())?;
+    Ok((
+        Installed {
+            manifest,
+            dir: target,
+            sha256,
+        },
+        guard,
+    ))
+}
+
 /// 换掉旧的那份（插件自己的 data、cache、logs 不动）。
 fn finish(
     staging: PathBuf,
@@ -153,25 +271,108 @@ fn finish(
     manifest: Manifest,
     sha256: Option<String>,
 ) -> Result<Installed, String> {
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("建不了 {}：{e}", parent.display()))?;
+    let (installed, guard) = finish_with_backup(staging, target, manifest, sha256)?;
+    guard.commit();
+    Ok(installed)
+}
+
+/// 把插件文件夹打成 `<out>/<id>-<version>.zip` 和 `.zip.sha256`（打包前先按第三方规矩查一遍）。
+pub fn pack_dir(src: &Path, out_dir: &Path) -> Result<Packed, String> {
+    if !src.is_dir() {
+        return Err(format!("{} 不是插件文件夹", src.display()));
     }
-    if target.exists() {
-        std::fs::remove_dir_all(&target)
-            .map_err(|e| format!("旧的那份删不掉（插件还在跑？）{}：{e}", target.display()))?;
+    let manifest = check_dir(src)?;
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("建不了输出目录 {}：{e}", out_dir.display()))?;
+    let zip_name = format!("{}-{}.zip", manifest.id, manifest.version);
+    let zip_path = out_dir.join(&zip_name);
+    let sha256_path = out_dir.join(format!("{zip_name}.sha256"));
+    let tmp_zip = out_dir.join(format!(".{zip_name}.{}.tmp", std::process::id()));
+
+    let mut count = 0usize;
+    {
+        let file = std::fs::File::create(&tmp_zip)
+            .map_err(|e| format!("建不了 {}：{e}", tmp_zip.display()))?;
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        write_dir_to_zip(src, src, &mut writer, options, &mut count)?;
+        writer
+            .finish()
+            .map_err(|e| format!("写 zip 失败：{e}"))?;
     }
-    std::fs::rename(&staging, &target).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&staging);
-        format!("挪不到 {}：{e}", target.display())
+    if zip_path.exists() {
+        let _ = std::fs::remove_file(&zip_path);
+    }
+    std::fs::rename(&tmp_zip, &zip_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_zip);
+        format!("保存 {} 失败：{e}", zip_path.display())
     })?;
-    Ok(Installed {
+
+    let sha256 = sha256_of(&zip_path)?;
+    std::fs::write(&sha256_path, format!("{sha256}  {zip_name}\n"))
+        .map_err(|e| format!("写不了 {}：{e}", sha256_path.display()))?;
+
+    Ok(Packed {
         manifest,
-        dir: target,
+        zip_path,
+        sha256_path,
         sha256,
+        file_count: count,
     })
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
+fn should_skip_pack_entry(name: &std::ffi::OsStr, is_dir: bool) -> bool {
+    let s = name.to_string_lossy();
+    if is_dir {
+        matches!(s.as_ref(), "target" | ".git" | "node_modules")
+    } else {
+        s.ends_with(".zip") || s.ends_with(".sha256") || s.ends_with(".tmp")
+    }
+}
+
+fn write_dir_to_zip<W: Write + std::io::Seek>(
+    root: &Path,
+    cur: &Path,
+    writer: &mut zip::ZipWriter<W>,
+    options: zip::write::SimpleFileOptions,
+    count: &mut usize,
+) -> Result<(), String> {
+    let mut entries: Vec<_> = std::fs::read_dir(cur)
+        .map_err(|e| format!("读不了 {}：{e}", cur.display()))?
+        .filter_map(Result::ok)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if should_skip_pack_entry(&name, kind.is_dir()) {
+            continue;
+        }
+        if kind.is_dir() {
+            write_dir_to_zip(root, &path, writer, options, count)?;
+        } else if kind.is_file() {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            writer
+                .start_file(&rel, options)
+                .map_err(|e| format!("写 zip 项 {rel} 失败：{e}"))?;
+            let data = std::fs::read(&path)
+                .map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+            writer
+                .write_all(&data)
+                .map_err(|e| format!("写 zip 项 {rel} 失败：{e}"))?;
+            *count += 1;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| format!("建不了 {}：{e}", to.display()))?;
     for entry in std::fs::read_dir(from).map_err(|e| format!("读不了 {}：{e}", from.display()))?
     {
@@ -194,7 +395,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// 解开 zip（不许跳出目标目录的路径；总大小有上限）。
-fn unzip(zip: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn unzip(zip: &Path, to: &Path) -> Result<(), String> {
     let file = std::fs::File::open(zip).map_err(|e| format!("读不了 {}：{e}", zip.display()))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("{} 不是 zip：{e}", zip.display()))?;

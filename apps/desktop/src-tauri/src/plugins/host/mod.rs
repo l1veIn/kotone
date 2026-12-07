@@ -63,6 +63,7 @@ pub mod apps;
 pub mod apps_proxy;
 pub mod builtin;
 pub mod dev;
+pub mod market_cmd;
 pub mod mcp_servers_cmd;
 pub mod third_party;
 

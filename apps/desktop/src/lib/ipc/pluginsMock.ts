@@ -18,6 +18,8 @@ import type { PluginInfo, PluginManifest, PluginToolResult, PluginVisibility } f
 import type { GrantChange, PluginGrants } from "../pluginGrants";
 import { getSettings, updateSettings } from "./browserMock";
 import { remoteCall, remotePage, remotePlugins } from "./mcpServersMock";
+import * as pluginMarketMock from "./pluginMarketMock";
+export { pluginMarketMock };
 import { CS2_PAGES, cs2Bridge, cs2Call, cs2Manifest, cs2SettingsForm, cs2Tools } from "$plugins/cs2/e2e/mock";
 import { GENSHIN_PAGES, genshinBridge, genshinCall, genshinManifest, genshinSettingsForm, genshinTools } from "$plugins/genshin/e2e/mock";
 import { GAME_LIBRARY_PAGE, gameLibraryBridge, gameLibraryCall, gameLibraryManifest, gameLibraryTools } from "$plugins/game-library/e2e/mock";
@@ -145,6 +147,9 @@ export async function settingsChanged(): Promise<void> {
 }
 
 export async function listPlugins(): Promise<PluginInfo[]> {
+  if ((globalThis as { __kotoneMarketSeed?: unknown }).__kotoneMarketSeed) {
+    await pluginMarketMock.listMarket();
+  }
   const settings = await getSettings();
   // 第三方插件（MCP 方案第 2 期）接在内置的后面，和桌面端 plugins::list 一样
   const remote = await remotePlugins();

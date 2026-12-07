@@ -27,6 +27,7 @@ pub mod automations;
 mod connection;
 mod entry;
 pub mod log;
+pub mod market;
 pub mod package;
 pub mod settings;
 mod state;
