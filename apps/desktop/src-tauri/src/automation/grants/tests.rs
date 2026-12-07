@@ -390,7 +390,7 @@ fn the_dialog_and_the_permissions_row_are_the_same_view() {
     assert_eq!(shown["accepted"], false);
     assert_eq!(
         shown["asks"],
-        json!({"used": true, "limit": 20, "default": 20, "max": 500, "today": 3, "broken": false})
+        json!({"used": true, "limit": 20, "unlimited": false, "default": 20, "max": 500, "today": 3, "broken": false})
     );
     // 接管入口方法：单独一行，默认关
     assert_eq!(
@@ -873,4 +873,206 @@ fn the_grant_dialog_grades_tools_that_send_to_the_provider_as_external() {
     }
     assert_eq!(effect("voice-input.filter"), Effect::Read);
     assert_eq!(effect("voice-input.mark"), Effect::Local);
+}
+
+#[test]
+fn builtin_unlimited_bypasses_per_match_and_daily_while_capped_or_third_party_enforce_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let asks = DailyAsks::load(dir.path());
+    let builtin_caller = Caller::automation("lol.recap", Author::Plugin { id: "lol".into() });
+    let mut table = Table::default();
+    table.plugin_automations.insert(
+        "lol".into(),
+        PluginAutomations {
+            name: "英雄联盟".into(),
+            builtin: true,
+            ..PluginAutomations::default()
+        },
+    );
+
+    // 内置默认不限：绕过每局 3 次（per_match 返回 false 也不拦）且超过 20 次照样放行
+    for _ in 0..25 {
+        assert_eq!(
+            super::ask_gate_in(&table, &builtin_caller, &asks, TODAY, false, || false),
+            Ok(true)
+        );
+    }
+    assert_eq!(asks.count("lol", TODAY), 25);
+
+    // 显式设限（即使设成 20）：必须走 per_match 且按上限挡住
+    let mut capped = table.clone();
+    apply(
+        capped.plugin_automations.get_mut("lol").unwrap(),
+        &GrantChange {
+            asks_per_day: Some(20),
+            ..GrantChange::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        capped.plugin_automations["lol"].ask_limit(),
+        Some(20),
+        "内置设成 20 必须保留为 Some(20)"
+    );
+    assert_eq!(
+        super::ask_gate_in(&capped, &builtin_caller, &asks, TODAY, false, || true),
+        Err(LIMIT_REACHED.into())
+    );
+    let fresh_asks = DailyAsks::load(tempfile::tempdir().unwrap().path());
+    assert_eq!(
+        super::ask_gate_in(&capped, &builtin_caller, &fresh_asks, TODAY, false, || false),
+        Ok(false),
+        "手动设限的内置插件恢复每局/每小时保护"
+    );
+
+    // 改回不限（0）：又恢复不限
+    apply(
+        capped.plugin_automations.get_mut("lol").unwrap(),
+        &GrantChange {
+            asks_per_day: Some(0),
+            ..GrantChange::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(capped.plugin_automations["lol"].ask_limit(), None);
+
+    // 第三方设为不限（0）：每日不限，但仍保留 per_match / per_hour 保护
+    let mut third_party_unlimited = third_party(true, &[output::ASK]);
+    apply(
+        third_party_unlimited
+            .plugin_automations
+            .get_mut("hello")
+            .unwrap(),
+        &GrantChange {
+            asks_per_day: Some(0),
+            ..GrantChange::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(third_party_unlimited.plugin_automations["hello"].ask_limit(), None);
+    let hello_caller = hello_program("greet-ask");
+    assert_eq!(
+        super::ask_gate_in(
+            &third_party_unlimited,
+            &hello_caller,
+            &fresh_asks,
+            TODAY,
+            false,
+            || false
+        ),
+        Ok(false),
+        "第三方设为每日不限仍受 per_match / per_hour 保护"
+    );
+    assert_eq!(
+        super::ask_gate_in(
+            &third_party_unlimited,
+            &hello_caller,
+            &fresh_asks,
+            TODAY,
+            false,
+            || true
+        ),
+        Ok(true)
+    );
+}
+
+#[test]
+fn ask_quota_state_deduplicates_and_handles_decisions() {
+    let mut state = super::AskQuotaState::default();
+    let mk_blocked = |auto_id: &str, text: &str, kind| super::BlockedAsk {
+        automation_id: auto_id.into(),
+        automation_name: "打完招呼叫她说一句".into(),
+        plugin_id: Some("hello".into()),
+        plugin_name: Some("你好".into()),
+        limit_kind: kind,
+        reason: "已达到每日调用上限（20 次）".into(),
+        text: text.into(),
+        caller: hello_program("greet-ask"),
+        event: None,
+        for_player: false,
+        created_at_ms: 1000,
+    };
+
+    // 同一 automation_id 的 pending 请求去重并更新为最新内容
+    let first = state.record_blocked(mk_blocked(
+        "hello.greet-ask",
+        "第一句内容",
+        super::AskQuotaLimitKind::Daily,
+    ));
+    let second = state.record_blocked(mk_blocked(
+        "hello.greet-ask",
+        "第二句更新后的内容",
+        super::AskQuotaLimitKind::PerMatch,
+    ));
+    assert_eq!(first.id, second.id);
+    assert_eq!(state.list().len(), 1);
+    assert_eq!(state.list()[0].prompt_preview, "第二句更新后的内容");
+    assert_eq!(state.list()[0].limit_kind, super::AskQuotaLimitKind::PerMatch);
+
+    // allow_once：标记 allowed_once 并返回待发送请求，不写入 lifted_today
+    let req = state
+        .decide(&first.id, "allow_once", TODAY)
+        .unwrap()
+        .expect("allow_once should dispatch");
+    assert_eq!(req.text, "第二句更新后的内容");
+    assert_eq!(state.list()[0].status, super::AskQuotaStatus::AllowedOnce);
+    assert!(!state.is_lifted(Some("hello"), Some("hello.greet-ask"), TODAY));
+
+    // keep：标记 kept 且不发送
+    let kept_req = state.record_blocked(mk_blocked(
+        "hello.greet-ask",
+        "第三句",
+        super::AskQuotaLimitKind::Daily,
+    ));
+    assert_ne!(kept_req.id, first.id, "已处理后新请求生成新 id");
+    assert!(state.decide(&kept_req.id, "keep", TODAY).unwrap().is_none());
+    assert_eq!(state.list()[1].status, super::AskQuotaStatus::Kept);
+
+    // lift_today：写入 lifted_today 并标记 lifted_today
+    let lift_req = state.record_blocked(mk_blocked(
+        "hello.greet-ask",
+        "第四句",
+        super::AskQuotaLimitKind::Daily,
+    ));
+    let dispatched = state
+        .decide(&lift_req.id, "lift_today", TODAY)
+        .unwrap()
+        .expect("lift_today should dispatch");
+    assert_eq!(dispatched.text, "第四句");
+    assert!(state.is_lifted(Some("hello"), Some("hello.greet-ask"), TODAY));
+    assert!(!state.is_lifted(Some("hello"), Some("hello.greet-ask"), "2026-12-03"));
+
+    // lifted_today 生效时绕过每日与每局上限，但仍尊重显式关闭第二档（PERMISSION_DENIED）
+    let dir = tempfile::tempdir().unwrap();
+    let asks = DailyAsks::load(dir.path());
+    let mut table = third_party(true, &[output::ASK]);
+    table.plugin_automations.get_mut("hello").unwrap().asks_per_day = Some(1);
+    let caller = hello_program("greet-ask");
+    assert_eq!(
+        super::ask_gate_in(&table, &caller, &asks, TODAY, false, || true),
+        Ok(true)
+    );
+    assert_eq!(
+        super::ask_gate_in(&table, &caller, &asks, TODAY, false, || true),
+        Err(LIMIT_REACHED.into())
+    );
+    assert_eq!(
+        super::ask_gate_in(&table, &caller, &asks, TODAY, true, || false),
+        Ok(true),
+        "lifted_today 放行每日与 per_match 限制"
+    );
+    table
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .outputs
+        .insert(output::ASK.into(), false);
+    assert_eq!(
+        super::ask_gate_in(&table, &caller, &asks, TODAY, true, || true),
+        Err(PERMISSION_DENIED.into()),
+        "用户显式关闭第二档时 lifted_today 不越权"
+    );
 }

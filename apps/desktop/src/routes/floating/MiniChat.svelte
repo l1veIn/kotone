@@ -15,6 +15,7 @@
   import { m } from "$lib/paraglide/messages.js";
   import { FLOATING_PLUGIN_ACTIVE, FLOATING_PLUGIN_APP } from "$lib/pluginUi";
   import { settingsStore } from "$lib/stores/ui";
+  import AskQuotaCard from "../../lib/agentChat/AskQuotaCard.svelte";
   import ChatTurn from "../../lib/agentChat/ChatTurn.svelte";
   import type { AgentChat } from "../../lib/agentChat/chatController.svelte";
   import { captureScrollAnchor, crossedHistoryThreshold, restoreScrollAnchor } from "../../lib/agentChat/scrollAnchor";
@@ -82,6 +83,7 @@
 
   const start = $derived(Math.max(0, Math.min(from, turns.length) - more));
   const visible = $derived(turns.slice(start));
+  const activeQuotas = $derived(chat.askQuotas.filter((q) => q.status === "pending"));
 
   $effect.pre(() => {
     if (seenConversation !== undefined && conversationId !== seenConversation) {
@@ -150,7 +152,7 @@
 
   // 新的一轮、原地更新、她的状态、弹出了新的那条、小窗卡片显示模式切换：再量一次
   $effect(() => {
-    void visible; void anchor; void target; void status; void maxList; void composerHeight;
+    void visible; void activeQuotas; void anchor; void target; void status; void maxList; void composerHeight;
     void $settingsStore?.output?.bubble?.cardMode;
     if (pop !== seenPop) { seenPop = pop; follow = true; }
     void relayout();
@@ -182,6 +184,13 @@
             {onOpenPush} onOpenCard={onOpen} />
         </div>
       {/each}
+      {#if activeQuotas.length}
+        <div class="space-y-1.5" data-testid="floating-ask-quotas">
+          {#each activeQuotas as request (request.id)}
+            <AskQuotaCard {request} compact onDecide={(id, decision) => chat.decideAskQuota(id, decision)} />
+          {/each}
+        </div>
+      {/if}
       {#if status}
         <HerLine snap={status} compact />
       {/if}

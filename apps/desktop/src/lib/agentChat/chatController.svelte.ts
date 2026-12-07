@@ -6,6 +6,10 @@ import {
   subscribePushes, type AgentAsk, type KeyRequest, type AgentEvent, type AgentMessage, type AgentState, type Answer,
   type Conversation, type PushEvent, type SubagentInfo,
 } from "../agent";
+import {
+  automationAskQuotaDecide, automationAskQuotaList, subscribeAskQuotaUpdated,
+  type AskQuotaDecision, type AskQuotaRequest,
+} from "../automation";
 import type { LiveState } from "./timeline";
 import { m } from "../paraglide/messages.js";
 import { openTarget } from "../stores/navigation";
@@ -28,6 +32,8 @@ export class AgentChat {
   asks = $state<AgentAsk[]>([]);
   /** 琴音请玩家粘贴的 Key（输入框在聊天里）。 */
   keyRequests = $state<KeyRequest[]>([]);
+  /** 自动化 ask() 触及额度时的放行卡片。 */
+  askQuotas = $state<AskQuotaRequest[]>([]);
   loading = $state(true);
   loadError = $state("");
   /** 玩家点了消息提示：要定位到的那条推送（`n` 每次都变，同一条也能再闪一次）。 */
@@ -60,6 +66,7 @@ export class AgentChat {
       ));
       retain(await subscribeAutoCardFocus((focus) => void this.#focus(focus.conversationId, focus.key)));
       retain(await subscribePushes((event) => this.#onPush(event)));
+      retain(await subscribeAskQuotaUpdated((list) => { if (!this.#disposed) this.askQuotas = Array.isArray(list) ? list : []; }));
     } catch (error) {
       this.loadError = m.chat_load_subscribe_failed({ error: errorText(error) });
     }
@@ -79,10 +86,14 @@ export class AgentChat {
     try {
       const state = await agentState();
       const conversation = state.current ? await agentConversation(state.current) : null;
-      const held = conversation ? await agentHeldCards(conversation.id) : [];
+      const [held, quotas] = await Promise.all([
+        conversation ? agentHeldCards(conversation.id) : Promise.resolve([]),
+        automationAskQuotaList().catch(() => [] as AskQuotaRequest[]),
+      ]);
       if (this.#disposed || revision !== this.#revision) return;
       this.state = state;
       this.runningId = state.running;
+      this.askQuotas = Array.isArray(quotas) ? quotas : [];
       const switched = conversation?.id !== this.conversation?.id;
       this.conversation = conversation;
       // 排着的推送（还没记进对话的新推送、排着的原地更新）：对话里有同一条的原地换掉，没有的显示在最后
@@ -276,6 +287,11 @@ export class AgentChat {
     const delivered = await agentAnswer(askId, answer);
     // 送达后后端会发 agent-ask-resolved；没送达（已超时 / 已停止）就直接收起。
     if (!delivered) this.#onResolved(askId);
+  }
+
+  async decideAskQuota(id: string, decision: AskQuotaDecision): Promise<void> {
+    const updated = await automationAskQuotaDecide(id, decision);
+    if (!this.#disposed) this.askQuotas = Array.isArray(updated) ? updated : [];
   }
 
   /** 发送；正在回答时算插话。返回 steered = 插话。 */

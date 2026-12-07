@@ -14,6 +14,9 @@
 //! `kotone.automation.run`）——这一次记成玩家发起的，但**两档和每天的上限照插件那一行算**（最保守，待玩家定）：页面里的点击
 //! Kotone 核实不了（iframe 里的点击外面看不到），不能让页面借“玩家点的”多花钱或者打开第二档。热键、别的触发也一样照算。
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use kotone_core::catalog::{Author, Caller};
 use kotone_core::permissions::{
     self, Decision, PluginAutomations, Request, Table, DEFAULT_ASKS_PER_DAY, LIMIT_REACHED,
@@ -21,9 +24,270 @@ use kotone_core::permissions::{
 };
 use kotone_script::daily_asks::{DailyAsks, Take};
 use kotone_script::library::{self, Automation};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
+
+/// `ask()` 额度卡更新事件。
+pub const ASK_QUOTA_UPDATED_EVENT: &str = "kotone://ask-quota-updated";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskQuotaLimitKind {
+    Daily,
+    PerMatch,
+    PerHour,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskQuotaStatus {
+    Pending,
+    AllowedOnce,
+    LiftedToday,
+    Kept,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskQuotaRequest {
+    pub id: String,
+    pub automation_id: String,
+    pub automation_name: String,
+    pub plugin_id: Option<String>,
+    pub plugin_name: Option<String>,
+    pub limit_kind: AskQuotaLimitKind,
+    pub reason: String,
+    pub prompt_preview: String,
+    #[serde(skip_serializing)]
+    pub text: String,
+    #[serde(skip_serializing)]
+    pub caller: Caller,
+    #[serde(skip_serializing)]
+    pub event: Option<kotone_core::bus::Event>,
+    #[serde(skip_serializing)]
+    pub for_player: bool,
+    pub created_at_ms: u64,
+    pub status: AskQuotaStatus,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlockedAsk {
+    pub automation_id: String,
+    pub automation_name: String,
+    pub plugin_id: Option<String>,
+    pub plugin_name: Option<String>,
+    pub limit_kind: AskQuotaLimitKind,
+    pub reason: String,
+    pub text: String,
+    pub caller: Caller,
+    pub event: Option<kotone_core::bus::Event>,
+    pub for_player: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AskQuotaState {
+    pub lifted_today: HashMap<String, String>,
+    pub pending: Vec<AskQuotaRequest>,
+    next_seq: u64,
+}
+
+fn prompt_preview(text: &str) -> String {
+    let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let preview: String = chars.by_ref().take(100).collect();
+    if chars.next().is_some() {
+        format!("{preview}…")
+    } else {
+        preview
+    }
+}
+
+impl AskQuotaState {
+    pub(crate) fn is_lifted(
+        &self,
+        plugin_id: Option<&str>,
+        automation_id: Option<&str>,
+        today: &str,
+    ) -> bool {
+        plugin_id
+            .filter(|id| !id.is_empty())
+            .is_some_and(|id| self.lifted_today.get(id).is_some_and(|d| d == today))
+            || automation_id
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| self.lifted_today.get(id).is_some_and(|d| d == today))
+    }
+
+    pub(crate) fn record_blocked(&mut self, blocked: BlockedAsk) -> AskQuotaRequest {
+        let preview = prompt_preview(&blocked.text);
+        if let Some(existing) = self.pending.iter_mut().find(|r| {
+            r.status == AskQuotaStatus::Pending
+                && r.automation_id == blocked.automation_id
+                && r.plugin_id == blocked.plugin_id
+        }) {
+            existing.automation_name = blocked.automation_name;
+            existing.plugin_name = blocked.plugin_name;
+            existing.limit_kind = blocked.limit_kind;
+            existing.reason = blocked.reason;
+            existing.prompt_preview = preview;
+            existing.text = blocked.text;
+            existing.caller = blocked.caller;
+            existing.event = blocked.event;
+            existing.for_player = blocked.for_player;
+            existing.created_at_ms = blocked.created_at_ms;
+            return existing.clone();
+        }
+        self.next_seq += 1;
+        let req = AskQuotaRequest {
+            id: format!("ask-quota-{}", self.next_seq),
+            automation_id: blocked.automation_id,
+            automation_name: blocked.automation_name,
+            plugin_id: blocked.plugin_id,
+            plugin_name: blocked.plugin_name,
+            limit_kind: blocked.limit_kind,
+            reason: blocked.reason,
+            prompt_preview: preview,
+            text: blocked.text,
+            caller: blocked.caller,
+            event: blocked.event,
+            for_player: blocked.for_player,
+            created_at_ms: blocked.created_at_ms,
+            status: AskQuotaStatus::Pending,
+        };
+        self.pending.push(req.clone());
+        while self.pending.len() > 30 {
+            if let Some(idx) = self
+                .pending
+                .iter()
+                .position(|r| r.status != AskQuotaStatus::Pending)
+            {
+                self.pending.remove(idx);
+            } else {
+                self.pending.remove(0);
+            }
+        }
+        req
+    }
+
+    pub(crate) fn list(&self) -> Vec<AskQuotaRequest> {
+        self.pending.clone()
+    }
+
+    pub(crate) fn decide(
+        &mut self,
+        id: &str,
+        decision: &str,
+        today: &str,
+    ) -> Result<Option<AskQuotaRequest>, String> {
+        let Some(req) = self.pending.iter_mut().find(|r| r.id == id) else {
+            return Err(format!("找不到这条额度请求：{id}"));
+        };
+        if req.status != AskQuotaStatus::Pending {
+            return Err("这条额度请求已经处理过了".into());
+        }
+        match decision {
+            "allow_once" => {
+                req.status = AskQuotaStatus::AllowedOnce;
+                Ok(Some(req.clone()))
+            }
+            "lift_today" => {
+                req.status = AskQuotaStatus::LiftedToday;
+                let key = req
+                    .plugin_id
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| req.automation_id.clone());
+                let out = req.clone();
+                if !key.is_empty() {
+                    self.lifted_today.retain(|_, d| d == today);
+                    self.lifted_today.insert(key, today.to_string());
+                }
+                Ok(Some(out))
+            }
+            "keep" => {
+                req.status = AskQuotaStatus::Kept;
+                Ok(None)
+            }
+            _ => Err(format!("不支持的决定：{decision}")),
+        }
+    }
+}
+
+fn ask_quota_state() -> &'static Mutex<AskQuotaState> {
+    static STATE: OnceLock<Mutex<AskQuotaState>> = OnceLock::new();
+    STATE.get_or_init(Default::default)
+}
+
+pub(crate) fn is_lifted_today(
+    plugin_id: Option<&str>,
+    automation_id: Option<&str>,
+    today: &str,
+) -> bool {
+    ask_quota_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_lifted(plugin_id, automation_id, today)
+}
+
+pub(crate) fn record_blocked_ask(app: &AppHandle, blocked: BlockedAsk) {
+    let list = {
+        let mut state = ask_quota_state().lock().unwrap_or_else(|e| e.into_inner());
+        state.record_blocked(blocked);
+        state.list()
+    };
+    let _ = app.emit(ASK_QUOTA_UPDATED_EVENT, &list);
+}
+
+#[tauri::command]
+pub fn automation_ask_quota_list() -> Vec<AskQuotaRequest> {
+    ask_quota_state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .list()
+}
+
+#[tauri::command]
+pub fn automation_ask_quota_decide(
+    app: AppHandle,
+    id: String,
+    decision: String,
+) -> Result<Vec<AskQuotaRequest>, String> {
+    let today = kotone_script::daily_asks::today();
+    let (dispatch, list) = {
+        let mut state = ask_quota_state().lock().unwrap_or_else(|e| e.into_inner());
+        let dispatch = state.decide(&id, &decision, &today)?;
+        let list = state.list();
+        (dispatch, list)
+    };
+    let _ = app.emit(ASK_QUOTA_UPDATED_EVENT, &list);
+    if let Some(req) = dispatch {
+        if let Some(plugin) = &req.plugin_id {
+            let _ = kotone_script::daily_asks::current().take(plugin, u32::MAX, &today);
+            let _ = app.emit("kotone://automations-updated", ());
+        }
+        let app_for_ask = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = crate::companion::agent::ask_from_automation(
+                &app_for_ask,
+                &req.caller,
+                &req.automation_name,
+                &req.text,
+                req.event.as_ref(),
+                req.for_player,
+                || false,
+            )
+            .await
+            {
+                kotone_core::log::log(&format!(
+                    "automation {}: 放行 ask() 失败（{err}）",
+                    req.automation_id
+                ));
+            }
+        });
+    }
+    Ok(list)
+}
 
 /// 页面跑本插件自带的一条自动化时调的“工具”名（`kotone.` 开头是保留的，插件起不了这个名字）。
 pub const PAGE_RUN: &str = "kotone.automation.run";
@@ -342,7 +606,7 @@ pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> 
 
 /// 插件带的自动化叫她之前（ADR 067“叫伙伴会花钱”）：第二档“叫她”打开没有 → 今天叫满了没有 → 每局 3 次（`per_match`，按游戏
 /// 事件触发的才数）→ 记一次。`Ok(true)` 叫；`Ok(false)` 这局叫过 3 次了（不交，照旧）；`Err(代号)` 被拒（`PERMISSION_DENIED` /
-/// `LIMIT_REACHED`）。不是插件带的：只看每局 3 次（照旧）。
+/// `LIMIT_REACHED`）。内置插件默认不限时（`ask_limit()` 为 `None`）且今日未显式限制时同时跳过每局 / 每小时上限；第三方插件或手动设限保留。
 pub(crate) fn ask_gate(
     table: &Table,
     caller: &Caller,
@@ -350,25 +614,67 @@ pub(crate) fn ask_gate(
     today: &str,
     per_match: impl FnOnce() -> bool,
 ) -> Result<bool, String> {
+    ask_gate_in(table, caller, asks, today, false, per_match)
+}
+
+pub(crate) fn ask_gate_in(
+    table: &Table,
+    caller: &Caller,
+    asks: &DailyAsks,
+    today: &str,
+    lifted_today: bool,
+    per_match: impl FnOnce() -> bool,
+) -> Result<bool, String> {
     let Some(plugin) = plugin_of(caller) else {
+        if lifted_today {
+            return Ok(true);
+        }
         return Ok(per_match());
     };
     if gate(table, caller, kotone_core::catalog::output::ASK).is_err() {
         return Err(PERMISSION_DENIED.to_string());
     }
-    let limit = table
-        .plugin_automations
-        .get(plugin)
-        .map_or(DEFAULT_ASKS_PER_DAY, PluginAutomations::ask_limit);
-    if asks.count(plugin, today) >= limit {
+    let row = table.plugin_automations.get(plugin);
+    let limit = row.map_or(Some(DEFAULT_ASKS_PER_DAY), PluginAutomations::ask_limit);
+    let builtin_unlimited = row.is_some_and(|r| r.builtin && r.ask_limit().is_none());
+    if lifted_today {
+        let _ = asks.take(plugin, u32::MAX, today);
+        return Ok(true);
+    }
+    if let Some(limit) = limit {
+        if asks.count(plugin, today) >= limit {
+            return Err(LIMIT_REACHED.to_string());
+        }
+    } else if asks.broken(today) {
         return Err(LIMIT_REACHED.to_string());
     }
-    if !per_match() {
+    if !builtin_unlimited && !per_match() {
         return Ok(false);
     }
-    match asks.take(plugin, limit, today) {
+    match asks.take(plugin, limit.unwrap_or(u32::MAX), today) {
         Take::Taken(_) => Ok(true),
         Take::LimitReached(_) => Err(LIMIT_REACHED.to_string()),
+    }
+}
+
+pub(crate) fn daily_limit_reason(
+    table: &Table,
+    caller: &Caller,
+    asks: &DailyAsks,
+    today: &str,
+) -> String {
+    if asks.broken(today) {
+        return "调用计数异常，今日已暂停调用".into();
+    }
+    let limit = plugin_of(caller).and_then(|plugin| {
+        table
+            .plugin_automations
+            .get(plugin)
+            .map_or(Some(DEFAULT_ASKS_PER_DAY), PluginAutomations::ask_limit)
+    });
+    match limit {
+        Some(n) => format!("已达到每日调用上限（{n} 次）"),
+        None => "已达到每日调用上限".into(),
     }
 }
 
@@ -434,14 +740,21 @@ pub(crate) fn page_asks_left(
     if !asks_her {
         return Ok(());
     }
+    if is_lifted_today(Some(page_plugin), None, today) {
+        return Ok(());
+    }
     let limit = table
         .plugin_automations
         .get(page_plugin)
-        .map_or(DEFAULT_ASKS_PER_DAY, PluginAutomations::ask_limit);
-    if asks.count(page_plugin, today) >= limit {
-        return Err(format!(
-            "{LIMIT_REACHED}：这个插件的自动化今天叫她的次数用完了（每天最多 {limit} 次，插件的设置里能改）"
-        ));
+        .map_or(Some(DEFAULT_ASKS_PER_DAY), PluginAutomations::ask_limit);
+    if let Some(limit) = limit {
+        if asks.count(page_plugin, today) >= limit {
+            return Err(format!(
+                "{LIMIT_REACHED}：这个插件的自动化今天叫她的次数用完了（每天最多 {limit} 次，插件的设置里能改）"
+            ));
+        }
+    } else if asks.broken(today) {
+        return Err(format!("{LIMIT_REACHED}：调用计数异常，今日已暂停调用"));
     }
     Ok(())
 }
@@ -640,6 +953,7 @@ pub(crate) fn view(
             "entries": package.methods.iter().map(|(entry, games)| json!({"entry": entry, "games": games})).collect::<Vec<_>>(),
         })
     });
+    let ask_limit = row.ask_limit();
     json!({
         "plugin": plugin,
         "name": if row.name.trim().is_empty() { plugin } else { row.name.as_str() },
@@ -655,7 +969,8 @@ pub(crate) fn view(
         "secondTier": second,
         "asks": {
             "used": asks,
-            "limit": row.ask_limit(),
+            "limit": ask_limit,
+            "unlimited": ask_limit.is_none(),
             "default": DEFAULT_ASKS_PER_DAY,
             "max": permissions::MAX_ASKS_PER_DAY,
             // 次数文件读不懂时当今天叫满了（数是最大值）：界面不写叫了几次，写“次数记录坏了”
@@ -861,7 +1176,17 @@ pub(crate) fn apply(
         if n > permissions::MAX_ASKS_PER_DAY {
             return Err(format!("每天最多 {} 次", permissions::MAX_ASKS_PER_DAY));
         }
-        row.asks_per_day = (n != DEFAULT_ASKS_PER_DAY).then_some(n);
+        row.asks_per_day = if n == 0 {
+            if row.builtin {
+                None
+            } else {
+                Some(0)
+            }
+        } else if !row.builtin && n == DEFAULT_ASKS_PER_DAY {
+            None
+        } else {
+            Some(n)
+        };
     }
     if let Some(tool) = &change.confirm_tool {
         row.tools

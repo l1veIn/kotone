@@ -65,6 +65,7 @@
   "asks": {
     "used": true,
     "limit": 20,
+    "unlimited": false,
     "default": 20,
     "max": 500,
     "today": 0,

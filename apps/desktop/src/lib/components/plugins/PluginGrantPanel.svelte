@@ -67,10 +67,13 @@
     "overlay.draw": () => m.system_grants_output_overlay(),
   };
 
+  const asksUnlimited = $derived(grants.asks.unlimited ?? (grants.asks.limit === null || grants.asks.limit === 0));
+
   function secondName(output: SecondTierOutput): string {
     if (output === "game_chat.send") return m.system_grants_output_game_chat();
     if (output === "game_voice.say") return m.system_grants_output_game_voice();
-    return m.system_grants_output_ask({ name, limit: grants.asks.limit });
+    if (asksUnlimited) return m.system_grants_output_ask_unlimited({ name });
+    return m.system_grants_output_ask({ name, limit: grants.asks.limit ?? grants.asks.default });
   }
 
   function secondHelp(item: { output: SecondTierOutput; automations: string[] }): string {
@@ -99,7 +102,15 @@
     try {
       const updated = await setPluginGrant(grants.plugin, next);
       onchange?.(updated);
-      if (next.asksPerDay !== undefined) toast(true, m.system_grants_asks_saved({ limit: updated.asks.limit }));
+      if (next.asksPerDay !== undefined) {
+        const nowUnlimited = updated.asks.unlimited ?? (updated.asks.limit === null || updated.asks.limit === 0);
+        toast(
+          true,
+          nowUnlimited
+            ? m.system_grants_asks_saved_unlimited()
+            : m.system_grants_asks_saved({ limit: updated.asks.limit ?? updated.asks.default }),
+        );
+      }
     } catch (error) {
       toast(false, m.system_grants_failed({ error: errText(error) }));
     } finally {
@@ -122,7 +133,8 @@
     limitDraft = null;
     if (value === null || !Number.isFinite(value)) return;
     const limit = Math.max(0, Math.min(grants.asks.max, Math.round(value)));
-    if (limit !== grants.asks.limit) void change({ asksPerDay: limit });
+    const current = asksUnlimited ? 0 : (grants.asks.limit ?? 0);
+    if (limit !== current) void change({ asksPerDay: limit });
   }
 
   const toolName = (tool: { name: string; title: string }) =>
@@ -267,15 +279,39 @@
                     type="number"
                     min="0"
                     max={grants.asks.max}
-                    class="h-6 w-16 rounded-md border border-hairline bg-background/60 px-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    placeholder={m.system_grants_asks_unlimited()}
+                    class="h-6 w-16 rounded-md border border-hairline bg-background/60 px-1.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     data-testid="plugin-grants-asks-limit"
-                    value={limitDraft ?? grants.asks.limit}
+                    value={limitDraft !== null ? limitDraft : (asksUnlimited ? "" : String(grants.asks.limit ?? ""))}
                     disabled={saving}
-                    oninput={(e) => (limitDraft = Number((e.currentTarget as HTMLInputElement).value))}
+                    oninput={(e) => {
+                      const raw = (e.currentTarget as HTMLInputElement).value.trim();
+                      limitDraft = raw === "" ? null : Number(raw);
+                    }}
                     onchange={saveLimit}
                   />
-                  <span>{m.system_grants_asks_unit()}</span>
+                  {#if asksUnlimited}
+                    <span
+                      class="rounded-full bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                      data-testid="plugin-grants-asks-unlimited"
+                    >{m.system_grants_asks_unlimited()}</span>
+                  {:else}
+                    <span>{m.system_grants_asks_unit()}</span>
+                  {/if}
                 </label>
+                {#if !asksUnlimited}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    class="h-6 px-2 text-xs"
+                    data-testid="plugin-grants-asks-set-unlimited"
+                    disabled={saving}
+                    onclick={() => {
+                      limitDraft = null;
+                      void change({ asksPerDay: 0 });
+                    }}
+                  >{m.system_grants_asks_set_unlimited()}</Button>
+                {/if}
                 <span class="text-hairline" aria-hidden="true">·</span>
                 {#if grants.asks.broken}
                   <span class="text-warning" data-testid="plugin-grants-asks-today" data-broken="true">{m.system_grants_asks_broken({ name })}</span>

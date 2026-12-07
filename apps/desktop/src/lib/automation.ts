@@ -784,3 +784,61 @@ export async function subscribeAutomations(callback: () => void): Promise<Unlist
   previewListeners.add(callback);
   return () => { previewListeners.delete(callback); };
 }
+
+// ---------- 自动化 ask() 触及额度（聊天里的交互确认卡片） ----------
+
+export type AskQuotaLimitKind = "daily" | "per_match" | "per_hour";
+export type AskQuotaStatus = "pending" | "allowed_once" | "lifted_today" | "kept";
+export type AskQuotaDecision = "allow_once" | "lift_today" | "keep";
+
+export interface AskQuotaRequest {
+  id: string;
+  automationId: string;
+  automationName: string;
+  pluginId: string | null;
+  pluginName: string | null;
+  limitKind: AskQuotaLimitKind;
+  reason: string;
+  promptPreview: string;
+  createdAtMs: number;
+  status: AskQuotaStatus;
+}
+
+const previewAskQuotaListeners = new Set<(list: AskQuotaRequest[]) => void>();
+let previewAskQuotas: AskQuotaRequest[] | null = null;
+
+function readPreviewAskQuotas(): AskQuotaRequest[] {
+  if (previewAskQuotas !== null) return previewAskQuotas;
+  const seeded = typeof window !== "undefined"
+    ? (window as unknown as { __kotoneAskQuotaSeed?: AskQuotaRequest[] }).__kotoneAskQuotaSeed
+    : undefined;
+  previewAskQuotas = Array.isArray(seeded) ? structuredClone(seeded) : [];
+  return previewAskQuotas;
+}
+
+export async function automationAskQuotaList(): Promise<AskQuotaRequest[]> {
+  if (isTauri) return (await invoke<AskQuotaRequest[] | null>("automation_ask_quota_list")) ?? [];
+  return structuredClone(readPreviewAskQuotas());
+}
+
+export async function automationAskQuotaDecide(id: string, decision: AskQuotaDecision): Promise<AskQuotaRequest[]> {
+  if (isTauri) return (await invoke<AskQuotaRequest[] | null>("automation_ask_quota_decide", { id, decision })) ?? [];
+  const list = readPreviewAskQuotas();
+  const item = list.find((q) => q.id === id);
+  if (!item) throw new Error(`missing ask quota request ${id}`);
+  if (item.status !== "pending") throw new Error("already decided");
+  item.status = decision === "allow_once" ? "allowed_once" : decision === "lift_today" ? "lifted_today" : "kept";
+  const snapshot = structuredClone(list);
+  for (const listener of previewAskQuotaListeners) listener(snapshot);
+  return snapshot;
+}
+
+export async function subscribeAskQuotaUpdated(callback: (list: AskQuotaRequest[]) => void): Promise<UnlistenFn> {
+  if (isTauri) {
+    return listen<AskQuotaRequest[] | null>("kotone://ask-quota-updated", (e) => {
+      callback(Array.isArray(e.payload) ? e.payload : []);
+    });
+  }
+  previewAskQuotaListeners.add(callback);
+  return () => { previewAskQuotaListeners.delete(callback); };
+}

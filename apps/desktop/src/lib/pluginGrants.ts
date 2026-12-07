@@ -29,8 +29,8 @@ export interface PluginGrants {
   automations: GrantAutomation[];
   firstTier: { output: FirstTierOutput; automations: string[] }[];
   secondTier: { output: SecondTierOutput; on: boolean; default: boolean; automations: string[] }[];
-  /** `broken`：次数记录坏了，今天先不叫她（不写叫了几次）。 */
-  asks: { used: boolean; limit: number; default: number; max: number; today: number; broken: boolean };
+  /** `broken`：次数记录坏了，今天先不叫她（不写叫了几次）。`limit` 为 null 或 0（`unlimited: true`）表示不限。 */
+  asks: { used: boolean; limit: number | null; unlimited?: boolean; default: number; max: number; today: number; broken: boolean };
   /** 第三方插件登记的入口方法（接管这个游戏怎么发聊天 / 读聊天 / 说到游戏语音里）：单独一个开关，默认关；没登记是 null。 */
   methods: { on: boolean; entries: { entry: string; games: string[] }[] } | null;
   tools: GrantTool[];

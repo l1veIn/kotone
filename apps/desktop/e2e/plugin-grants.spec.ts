@@ -289,3 +289,102 @@ test("a third-party plugin without automations gets a first-tier row on the perm
   await hello.getByTestId("plugin-grants-collapse-toggle").click();
   await expect(hello.getByTestId("plugin-grants-asks-today")).toHaveText("调用计数异常，今日已暂停调用 琴音");
 });
+
+test("built-in plugins default to Unlimited ask quota, can be capped numerically, and returned to Unlimited", async ({ page }) => {
+  const builtin = structuredClone(GRANTS);
+  builtin.builtin = true;
+  builtin.accepted = true;
+  builtin.methods = null;
+  builtin.asks = { ...builtin.asks, limit: null, unlimited: true };
+  for (const item of builtin.secondTier) {
+    item.on = true;
+    item.default = true;
+  }
+  await seed(page, [builtin]);
+  await openPlugin(page);
+  await page.getByTestId("plugin-settings-button").click();
+  const block = page.getByTestId("plugin-automations-grants");
+  await block.getByTestId("plugin-grants-collapse-toggle").click();
+  const ask = block.locator('[data-testid="plugin-grants-second"][data-output="ask"]');
+  await expect(ask).toContainText("调用 琴音（每日不限）");
+  await expect(block.getByTestId("plugin-grants-asks-unlimited")).toHaveText("不限");
+
+  // 输入数值上限
+  const limit = block.getByTestId("plugin-grants-asks-limit");
+  await limit.fill("10");
+  await limit.press("Enter");
+  await limit.blur();
+  await expect(ask).toContainText("调用 琴音（每日上限 10 次）");
+  await expect(block.getByTestId("plugin-grants-asks-unlimited")).toHaveCount(0);
+
+  // 点击“设为不限”恢复不限
+  await block.getByTestId("plugin-grants-asks-set-unlimited").click();
+  await expect(ask).toContainText("调用 琴音（每日不限）");
+  await expect(block.getByTestId("plugin-grants-asks-unlimited")).toHaveText("不限");
+});
+
+test("ask quota-hit cards render in chat stream and resolve with one-click decisions", async ({ page }) => {
+  const quotas = [
+    {
+      id: "q-1",
+      automationId: "hello.greet-ask",
+      automationName: "打完招呼叫她说一句",
+      pluginId: "hello",
+      pluginName: "你好",
+      limitKind: "daily",
+      reason: "已达到每日调用上限（20 次）",
+      promptPreview: "请跟小明打个招呼",
+      createdAtMs: Date.now() - 2000,
+      status: "pending",
+    },
+    {
+      id: "q-2",
+      automationId: "custom.watch",
+      automationName: "血量提醒",
+      pluginId: null,
+      pluginName: null,
+      limitKind: "per_match",
+      reason: "本局已调用 3 次，达到单局上限",
+      promptPreview: "提醒玩家注意血量",
+      createdAtMs: Date.now() - 1000,
+      status: "pending",
+    },
+    {
+      id: "q-3",
+      automationId: "custom.state",
+      automationName: "状态观察",
+      pluginId: null,
+      pluginName: null,
+      limitKind: "per_hour",
+      reason: "这 1 小时已经叫过她 3 次",
+      promptPreview: "检查当前状态",
+      createdAtMs: Date.now(),
+      status: "pending",
+    },
+  ];
+  await page.addInitScript((seedQuotas) => {
+    (window as unknown as Record<string, unknown>).__kotoneAskQuotaSeed = seedQuotas;
+  }, quotas);
+  await page.setViewportSize({ width: 1180, height: 900 });
+  await page.goto("/#/assistant?onboarding=never");
+
+  const card1 = page.locator('[data-testid="ask-quota-card"][data-quota-id="q-1"]');
+  const card2 = page.locator('[data-testid="ask-quota-card"][data-quota-id="q-2"]');
+  const card3 = page.locator('[data-testid="ask-quota-card"][data-quota-id="q-3"]');
+  await expect(card1).toBeVisible();
+  await expect(card1).toContainText("你好 · 打完招呼叫她说一句");
+  await expect(card1).toContainText("每日上限");
+  await expect(card1.getByTestId("ask-quota-preview")).toContainText("请跟小明打个招呼");
+
+  await card1.getByTestId("ask-quota-allow-once").click();
+  await expect(card1).toHaveAttribute("data-status", "allowed_once");
+  await expect(card1.getByTestId("ask-quota-status")).toHaveText("已本次放行");
+
+  await card2.getByTestId("ask-quota-lift-today").click();
+  await expect(card2).toHaveAttribute("data-status", "lifted_today");
+  await expect(card2.getByTestId("ask-quota-status")).toHaveText("已解除今日限制");
+
+  await card3.getByTestId("ask-quota-keep").click();
+  await expect(card3).toHaveAttribute("data-status", "kept");
+  await expect(card3.getByTestId("ask-quota-status")).toHaveText("已保持限制");
+});

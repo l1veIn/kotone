@@ -220,7 +220,7 @@ export async function pluginCall(plugin: string, tool: string, args: Record<stri
     // 会叫她的那一条（同传的两条都 ask()），这个插件今天叫她的次数用完了：不跑，回 LIMIT_REACHED 开头的原因（和后端
     // automation::grants::page_asks_left 一样；预览里“今天叫了几次 / 每天最多几次”照测试放的 __kotonePluginGrantsSeed）
     const asks = plugin === interpreterManifest.id ? grantsSeed.find((g) => g.plugin === plugin)?.asks : undefined;
-    if (asks && asks.today >= asks.limit) {
+    if (asks && !asks.unlimited && asks.limit !== null && asks.limit > 0 && asks.today >= asks.limit) {
       // i18n-ignore-start：后端回的原因（automation::grants::page_asks_left 原文）
       throw new Error(`LIMIT_REACHED：这个插件的自动化今天叫她的次数用完了（每天最多 ${asks.limit} 次，插件的设置里能改）`);
       // i18n-ignore-end
@@ -499,7 +499,13 @@ export async function setPluginGrant(plugin: string, change: GrantChange): Promi
   }
   if (change.asksPerDay !== undefined) {
     if (change.asksPerDay > grants.asks.max) throw new Error(`at most ${grants.asks.max} a day`);
-    grants.asks.limit = change.asksPerDay;
+    if (change.asksPerDay === 0) {
+      grants.asks.limit = null;
+      grants.asks.unlimited = true;
+    } else {
+      grants.asks.limit = change.asksPerDay;
+      grants.asks.unlimited = false;
+    }
   }
   if (change.confirmTool) {
     const tool = grants.tools.find((t) => t.name === change.confirmTool);

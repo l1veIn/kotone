@@ -23,6 +23,7 @@
   import { appState } from "../../../../lib/stores/state";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
   import CallKotoneButton from "../../../../lib/components/CallKotoneButton.svelte";
+  import AskQuotaCard from "../../../../lib/agentChat/AskQuotaCard.svelte";
   import KeyRequestCard from "../../../../lib/agentChat/KeyRequestCard.svelte";
   import PermissionMenu from "../../../../lib/agentChat/PermissionMenu.svelte";
   import ModelMenu from "../../../../lib/agentChat/ModelMenu.svelte";
@@ -164,6 +165,9 @@
   <div class="space-y-2">
     {#each chat.keyRequests as request (request.requestId)}
       <KeyRequestCard {request} />
+    {/each}
+    {#each chat.askQuotas as request (request.id)}
+      <AskQuotaCard {request} onDecide={(id, decision) => chat.decideAskQuota(id, decision)} />
     {/each}
     {#if strayAsks.length}
       <div class="space-y-2" data-testid="agent-stray-asks">

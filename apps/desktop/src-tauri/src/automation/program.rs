@@ -1020,9 +1020,10 @@ impl ScriptHost for DesktopHost {
     fn ask_checked(&self, text: &str) -> Result<kotone_script::Asked, String> {
         self.action.check_ask(text)?;
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
+        let table = kotone_core::permissions::store::table();
         // 她、外部 Agent 用 automation.run 跑的这一次：叫伙伴也照发起方那一行判（收尾小修 11e），被拒 `false, "PERMISSION_DENIED"`
         if let Err(why) = super::grants::initiator_gate(
-            &kotone_core::permissions::store::table(),
+            &table,
             &self.action.initiators,
             kotone_core::catalog::output::ASK,
         ) {
@@ -1031,18 +1032,30 @@ impl ScriptHost for DesktopHost {
                 kotone_core::permissions::PERMISSION_DENIED.to_string(),
             ));
         }
+        let today = kotone_script::daily_asks::today();
+        let plugin_id = super::grants::plugin_of(&self.caller).map(str::to_string);
+        let lifted = super::grants::is_lifted_today(
+            plugin_id.as_deref(),
+            (!automation.is_empty()).then_some(automation),
+            &today,
+        );
         let event = self.action.event.clone();
         // 状态条件触发的（ADR 075 第 3 期审查）：按命名空间记，分局的每局 3 次（命名空间清空、换局清零），不分局的（kotone、
         // 一直开着的插件）每小时 3 次；被挡下的原因写进这一次的执行日志（[`kotone_script::Asked::Held`]）
         let mut held: Option<String> = None;
+        let mut hit_kind: Option<super::grants::AskQuotaLimitKind> = None;
+        let mut hit_reason: Option<String> = None;
         let per_match = || match (&event, &self.action.when) {
             (Some(event), _) => {
                 let ok = super::on_event::take_ask(automation, event.game_id());
                 if !ok {
-                    kotone_core::log::log(&format!(
-                        "automation {automation}: 这局已经叫过她 {} 次，这次不交给她",
+                    let why = format!(
+                        "这局已经叫过她 {} 次，达到单局上限",
                         kotone_script::triggers::ASKS_PER_MATCH
-                    ));
+                    );
+                    kotone_core::log::log(&format!("automation {automation}: {why}"));
+                    hit_kind = Some(super::grants::AskQuotaLimitKind::PerMatch);
+                    hit_reason = Some(why);
                 }
                 ok
             }
@@ -1050,28 +1063,60 @@ impl ScriptHost for DesktopHost {
                 Ok(()) => true,
                 Err(why) => {
                     kotone_core::log::log(&format!("automation {automation}: {why}"));
+                    hit_kind = Some(super::grants::AskQuotaLimitKind::PerHour);
+                    hit_reason = Some(why.clone());
                     held = Some(why);
                     false
                 }
             },
             (None, None) => true,
         };
-        match super::grants::ask_gate(
-            &kotone_core::permissions::store::table(),
+        let asks = kotone_script::daily_asks::current();
+        let gate_result = super::grants::ask_gate_in(
+            &table,
             &self.caller,
-            kotone_script::daily_asks::current(),
-            &kotone_script::daily_asks::today(),
+            asks,
+            &today,
+            lifted,
             per_match,
-        ) {
+        );
+        let record_blocked = |kind, reason| {
+            let plugin_name = plugin_id.as_deref().map(super::grants::plugin_name);
+            super::grants::record_blocked_ask(
+                &self.app,
+                super::grants::BlockedAsk {
+                    automation_id: automation.to_string(),
+                    automation_name: self.action.name.clone(),
+                    plugin_id: plugin_id.clone(),
+                    plugin_name,
+                    limit_kind: kind,
+                    reason,
+                    text: text.to_string(),
+                    caller: self.caller.clone(),
+                    event: self.action.event.clone(),
+                    for_player: self.for_player,
+                    created_at_ms: kotone_core::clock::now_ms(),
+                },
+            );
+        };
+        match gate_result {
             Ok(true) => {}
             Ok(false) => {
+                if let (Some(kind), Some(reason)) = (hit_kind, hit_reason) {
+                    record_blocked(kind, reason);
+                }
                 return Ok(match held {
                     Some(why) => kotone_script::Asked::Held(why),
                     None => kotone_script::Asked::NotSent,
-                })
+                });
             }
             Err(code) => {
                 kotone_core::log::log(&format!("automation {automation}: 没叫她（{code}）"));
+                if code == kotone_core::permissions::LIMIT_REACHED {
+                    let reason =
+                        super::grants::daily_limit_reason(&table, &self.caller, asks, &today);
+                    record_blocked(super::grants::AskQuotaLimitKind::Daily, reason);
+                }
                 let _ = tauri::Emitter::emit(&self.app, "kotone://automations-updated", ());
                 return Ok(kotone_script::Asked::Refused(code));
             }

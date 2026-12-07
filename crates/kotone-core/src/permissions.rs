@@ -358,7 +358,7 @@ pub const MAX_ASKS_PER_DAY: u32 = 500;
 /// - **第一档**（说一句、弹幕、卡片 / 一行字、问玩家、屏幕标注，[`FIRST_TIER_OUTPUTS`]）：第三方插件玩家在弹窗里点了“好”
 ///   （[`Self::accepted`]，装上或第一次信任时弹）就一起允许；内置插件允许。
 /// - **第二档**（[`SECOND_TIER_OUTPUTS`]）：每一样单独开关（[`Self::outputs`]）；没写的照默认——第三方关、内置开。
-/// - **叫伙伴每天的上限**（[`Self::asks_per_day`]），默认 [`DEFAULT_ASKS_PER_DAY`]；次数记在自动化那一块（`kotone_script`）。
+/// - **叫伙伴每天的上限**（[`Self::asks_per_day`]）：内置默认不限，第三方默认 [`DEFAULT_ASKS_PER_DAY`]，设为 `0` 表示不限；次数记在自动化那一块（`kotone_script`）。
 /// - **输出以外的工具**（`tool("…")`）：只读的直接允许；动本机、动游戏、对外的，第三方要玩家在弹窗或「设置 → 权限」里一条条
 ///   确认（[`Self::tools`]：工具 → 确认时它的副作用，和“伙伴写的自动化保存时确认”同一种记法；副作用多了要重新确认）；
 ///   内置插件**照清单里声明的**（ADR 067）：它自己 `[[tools]]` 里的、`requires` / `uses` 里那些插件的工具直接允许
@@ -382,7 +382,8 @@ pub struct PluginAutomations {
     /// 第二档每一样（[`SECOND_TIER_OUTPUTS`] 里的名字）打开没有；没写的照默认（[`Self::second_tier_on`]）。
     #[serde(default)]
     pub outputs: BTreeMap<String, bool>,
-    /// 叫伙伴每天最多几次；None = [`DEFAULT_ASKS_PER_DAY`]。
+    /// 叫伙伴每天最多几次：`None` + `builtin == true` 默认不限（`None`）；`None` + `builtin == false` 默认
+    /// [`DEFAULT_ASKS_PER_DAY`]（20 次）；`Some(0)` 显式设为不限（`None`）；`Some(n)` (`n >= 1`) 封顶到 [`MAX_ASKS_PER_DAY`]。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks_per_day: Option<u32>,
     /// 玩家确认过的工具：工具名 → 确认时它的副作用。
@@ -402,11 +403,14 @@ impl PluginAutomations {
         self.outputs.get(output).copied().unwrap_or(self.builtin)
     }
 
-    /// 叫伙伴每天最多几次。
-    pub fn ask_limit(&self) -> u32 {
-        self.asks_per_day
-            .unwrap_or(DEFAULT_ASKS_PER_DAY)
-            .min(MAX_ASKS_PER_DAY)
+    /// 叫伙伴每天最多几次（`None` 表示不限：内置插件默认不限，或玩家显式设为 `0`）。
+    pub fn ask_limit(&self) -> Option<u32> {
+        match self.asks_per_day {
+            Some(0) => None,
+            Some(n) => Some(n.min(MAX_ASKS_PER_DAY)),
+            None if self.builtin => None,
+            None => Some(DEFAULT_ASKS_PER_DAY),
+        }
     }
 
     /// 这个工具是不是内置插件清单里声明过的（[`Self::declared_tools`]）。

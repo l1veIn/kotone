@@ -968,7 +968,7 @@ fn plugin_rows_keep_what_the_player_set() {
         &[],
     )
     .unwrap();
-    assert_eq!(row.ask_limit(), 5);
+    assert_eq!(row.ask_limit(), Some(5));
     // 改到一半出错：什么都不写
     assert!(store::set_plugin_automations_in(
         dir.path(),
@@ -983,24 +983,54 @@ fn plugin_rows_keep_what_the_player_set() {
     store::note_plugin_in(dir.path(), "hello", "你好呀", false, Vec::new(), &[]);
     let table = store::load_in(dir.path(), None, &[]);
     let row = &table.plugin_automations["hello"];
-    assert!(row.accepted && row.ask_limit() == 5 && row.name == "你好呀");
+    assert!(row.accepted && row.ask_limit() == Some(5) && row.name == "你好呀");
     store::forget_plugin_in(dir.path(), "hello", &[]);
     store::note_plugin_in(dir.path(), "hello", "你好", false, Vec::new(), &[]);
     let again = &store::load_in(dir.path(), None, &[]).plugin_automations["hello"];
     assert!(
-        !again.accepted && again.ask_limit() == DEFAULT_ASKS_PER_DAY,
+        !again.accepted && again.ask_limit() == Some(DEFAULT_ASKS_PER_DAY),
         "重装要重新点“好”"
     );
     assert_eq!(
         PluginAutomations::default().ask_limit(),
-        DEFAULT_ASKS_PER_DAY
+        Some(DEFAULT_ASKS_PER_DAY)
     );
     assert_eq!(DEFAULT_ASKS_PER_DAY, 20);
     let huge = PluginAutomations {
         asks_per_day: Some(1_000_000),
         ..PluginAutomations::default()
     };
-    assert_eq!(huge.ask_limit(), MAX_ASKS_PER_DAY);
+    assert_eq!(huge.ask_limit(), Some(MAX_ASKS_PER_DAY));
+    // 内置插件默认不限（None），可手动设上限，也可设为 0（不限）；第三方设 0 亦为不限
+    let builtin_default = PluginAutomations {
+        builtin: true,
+        ..PluginAutomations::default()
+    };
+    assert_eq!(builtin_default.ask_limit(), None);
+    let builtin_capped = PluginAutomations {
+        builtin: true,
+        asks_per_day: Some(12),
+        ..PluginAutomations::default()
+    };
+    assert_eq!(builtin_capped.ask_limit(), Some(12));
+    let builtin_huge = PluginAutomations {
+        builtin: true,
+        asks_per_day: Some(1_000_000),
+        ..PluginAutomations::default()
+    };
+    assert_eq!(builtin_huge.ask_limit(), Some(MAX_ASKS_PER_DAY));
+    let builtin_zero = PluginAutomations {
+        builtin: true,
+        asks_per_day: Some(0),
+        ..PluginAutomations::default()
+    };
+    assert_eq!(builtin_zero.ask_limit(), None);
+    let third_party_zero = PluginAutomations {
+        builtin: false,
+        asks_per_day: Some(0),
+        ..PluginAutomations::default()
+    };
+    assert_eq!(third_party_zero.ask_limit(), None);
 }
 
 /// ADR 073 第 2 期的五个能力照权限表（“玩家定的”第一条）：查、看偏离、最近输出只读，谁都直接给；`config.set` / `config.revert`

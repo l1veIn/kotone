@@ -426,5 +426,17 @@
   "chat_stream_folded_category": "{label} {count}",
   "chat_stream_folded_other": "Other {count}",
   "chat_stream_folded_hidden_notice": "{count} in-game light stream items are hidden.",
-  "chat_stream_folded_show_again": "Show again"
+  "chat_stream_folded_show_again": "Show again",
+  "chat_ask_quota_title": "{source} tried to call {name}, but hit its limit",
+  "chat_ask_quota_kind_daily": "Daily limit",
+  "chat_ask_quota_kind_per_match": "Per-match limit",
+  "chat_ask_quota_kind_per_hour": "Hourly limit",
+  "chat_ask_quota_preview_label": "Message:",
+  "chat_ask_quota_allow_once": "Allow once",
+  "chat_ask_quota_lift_today": "Lift limit today",
+  "chat_ask_quota_keep": "Keep limit",
+  "chat_ask_quota_status_allowed_once": "Allowed once",
+  "chat_ask_quota_status_lifted_today": "Limit lifted today",
+  "chat_ask_quota_status_kept": "Limit kept",
+  "chat_ask_quota_failed": "Action failed: {error}"
 }

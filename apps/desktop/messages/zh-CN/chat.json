@@ -426,5 +426,17 @@
   "chat_stream_folded_category": "{label} {count}",
   "chat_stream_folded_other": "其他 {count}",
   "chat_stream_folded_hidden_notice": "已隐藏 {count} 条局内轻流水记录。",
-  "chat_stream_folded_show_again": "切回实时收纳"
+  "chat_stream_folded_show_again": "切回实时收纳",
+  "chat_ask_quota_title": "{source} 想叫{name}，但已触及上限",
+  "chat_ask_quota_kind_daily": "每日上限",
+  "chat_ask_quota_kind_per_match": "单局上限",
+  "chat_ask_quota_kind_per_hour": "每小时上限",
+  "chat_ask_quota_preview_label": "想问的内容：",
+  "chat_ask_quota_allow_once": "本次放行",
+  "chat_ask_quota_lift_today": "今日解除限制",
+  "chat_ask_quota_keep": "保持限制",
+  "chat_ask_quota_status_allowed_once": "已本次放行",
+  "chat_ask_quota_status_lifted_today": "已解除今日限制",
+  "chat_ask_quota_status_kept": "已保持限制",
+  "chat_ask_quota_failed": "处理失败：{error}"
 }

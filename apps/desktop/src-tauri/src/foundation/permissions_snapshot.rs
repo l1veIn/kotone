@@ -15,8 +15,7 @@ use kotone_core::catalog::{Author, Caller, Effect};
 use kotone_core::known_games::KnownGame;
 use kotone_core::permissions::{
     Decision, ExternalAgentRow, GameRules, PluginAutomations, Request, Scope, Standing, Table,
-    DEFAULT_ASKS_PER_DAY, FIRST_TIER_OUTPUTS, MAX_ASKS_PER_DAY, PERMISSION_DENIED, PROGRAM_INPUT,
-    SECOND_TIER_OUTPUTS,
+    FIRST_TIER_OUTPUTS, MAX_ASKS_PER_DAY, PERMISSION_DENIED, PROGRAM_INPUT, SECOND_TIER_OUTPUTS,
 };
 use kotone_core::settings::Settings;
 
@@ -421,16 +420,19 @@ fn plugin_second_tier_outputs_follow_two_tier_defaults() {
         Decision::Deny { .. }
     ));
 
-    // 3. 内置插件默认两档全开，显式关掉单项即拒，且 ask_limit 默认 20、上限封顶
+    // 3. 内置插件默认两档全开，显式关掉单项即拒，且 ask_limit 默认不限（None）、手动设上限封顶
     let mut builtin_row = PluginAutomations {
         name: "内置测试".into(),
         builtin: true,
         accepted: true,
         ..PluginAutomations::default()
     };
-    assert_eq!(builtin_row.ask_limit(), DEFAULT_ASKS_PER_DAY);
+    assert_eq!(builtin_row.ask_limit(), None);
     builtin_row.asks_per_day = Some(99_999);
-    assert_eq!(builtin_row.ask_limit(), MAX_ASKS_PER_DAY);
+    assert_eq!(builtin_row.ask_limit(), Some(MAX_ASKS_PER_DAY));
+    builtin_row.asks_per_day = Some(0);
+    assert_eq!(builtin_row.ask_limit(), None);
+    builtin_row.asks_per_day = None;
     builtin_row
         .outputs
         .insert(kotone_core::permissions::OUTPUT_GAME_VOICE.into(), false);
