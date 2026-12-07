@@ -227,15 +227,6 @@ pub async fn reserve_danmaku(
 
 /// 已经拿到了这一轮再交付（她整段念的话：先排到她、再把字显示在气泡上，字和声音一起出来）。要出弹幕的 `slot` 是
 /// 排说话队列以前先拿好的弹幕位置（[`reserve_danmaku`]）。
-pub async fn deliver_in_turn(
-    app: &AppHandle,
-    turn: Turn,
-    slot: Option<SlotGuard>,
-    kinds: Vec<DeliveryKind>,
-) -> Result<Vec<DeliveryKind>, String> {
-    deliver_in_turn_mirrored(app, turn, slot, kinds, None).await
-}
-
 pub async fn deliver_in_turn_mirrored(
     app: &AppHandle,
     turn: Turn,

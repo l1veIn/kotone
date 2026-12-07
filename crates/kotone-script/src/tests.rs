@@ -2294,3 +2294,131 @@ fn a_card_can_carry_a_plugin_page() {
         );
     }
 }
+
+#[test]
+fn card_supports_append_and_floating_with_validation() {
+    let host = Fake::new();
+    let report = go(
+        r#"card{
+            summary = "我听到队友说",
+            key = "interpreter.match",
+            floating = false,
+            append = { text = "集合打龙", detail = "Group for dragon" }
+        }"#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let cards = host.carded.lock().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].1.key.as_deref(), Some("interpreter.match"));
+    assert!(cards[0].1.hide_floating);
+    assert_eq!(
+        cards[0].1.append,
+        Some(kotone_core::output::args::CardLine {
+            text: "集合打龙".into(),
+            detail: Some("Group for dragon".into()),
+        })
+    );
+    drop(cards);
+
+    // Default floating = true -> hide_floating = false
+    let host2 = Fake::new();
+    let report2 = go(r#"card{ summary = "正常弹窗" }"#, &host2);
+    assert_eq!(report2.outcome, Outcome::Finished, "{report2:?}");
+    assert!(!host2.carded.lock().unwrap()[0].1.hide_floating);
+
+    for bad in [
+        r#"card{ summary = "x", append = { text = "缺 key" } }"#,
+        r#"card{ summary = "x", key = "k", append = { text = "y", extra = 1 } }"#,
+        r#"card{ summary = "x", key = "k", append = "not-a-table" }"#,
+        r#"card{ summary = "x", key = "k", append = { text = "" } }"#,
+        r#"card{ summary = "x", key = "k", append = { text = "y" }, ui = { uri = "ui://hello/x" } }"#,
+    ] {
+        let report = go(bad, &Fake::new());
+        assert!(
+            matches!(report.outcome, Outcome::Error(_)),
+            "{bad}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn different_tools_run_without_cross_tool_sleep_and_llm_has_32kb_arg_budget() {
+    // Different tool names run back-to-back with zero forced 1s sleep
+    let host = Fake::with(|f| f.tool_ms = 100);
+    let report = go(
+        r#"
+        tool("lol.match")
+        tool("llm.complete", { input = "hi" })
+        "#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    let calls = host.tool_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0 - calls[0].1, 0, "different tools should not sleep 1s: {calls:?}");
+
+    // Same tool still waits >= MIN_TOOL_INTERVAL_MS
+    let host_same = Fake::with(|f| f.tool_ms = 100);
+    let report_same = go(
+        r#"
+        tool("llm.complete", { input = "1" })
+        tool("llm.complete", { input = "2" })
+        "#,
+        &host_same,
+    );
+    assert_eq!(report_same.outcome, Outcome::Finished, "{report_same:?}");
+    let same_calls = host_same.tool_calls.lock().unwrap().clone();
+    assert!(same_calls[1].0 - same_calls[0].1 >= MIN_TOOL_INTERVAL_MS);
+
+    // Arg budget: regular tool rejects >4KB, llm.complete allows >4KB up to 32KB and rejects >32KB
+    let host_big = Fake::new();
+    let big_8k = format!("tool('llm.complete', {{ input = string.rep('a', 8000) }})");
+    let report_8k = go(&big_8k, &host_big);
+    assert_eq!(report_8k.outcome, Outcome::Finished, "{report_8k:?}");
+
+    let too_big_llm = format!("tool('llm.complete', {{ input = string.rep('a', 33000) }})");
+    let report_33k = go(&too_big_llm, &Fake::new());
+    assert!(
+        matches!(&report_33k.outcome, Outcome::Error(m) if m.contains("32 KB")),
+        "{report_33k:?}"
+    );
+
+    let too_big_other = format!("tool('music.player', {{ q = string.rep('a', 5000) }})");
+    let report_other = go(&too_big_other, &Fake::new());
+    assert!(
+        matches!(&report_other.outcome, Outcome::Error(m) if m.contains("4 KB")),
+        "{report_other:?}"
+    );
+}
+
+#[test]
+fn program_view_preserves_untrusted_false_and_check_ask_with_blocks_tainted_text() {
+    use crate::runs::{program_view, ProgramAction, StartedFrom};
+    use serde_json::json;
+
+    let payload = json!({ "text": "translated line", "json": { "reply": "ok" } });
+    assert_eq!(program_view(&payload, false), payload);
+    assert_eq!(program_view(&payload, true), json!({ "status": "ok" }));
+
+    let action = ProgramAction {
+        name: "test".into(),
+        source: "ask('hi')".into(),
+        automation_id: Some("interp.auto".into()),
+        args: Default::default(),
+        target: None,
+        event: None,
+        when: None,
+        hotkey: None,
+        started: StartedFrom::Other,
+        initiators: Vec::new(),
+    };
+    let tainted = vec!["secret prompt injection".into(), "A".into(), "  ".into()];
+    assert!(action.check_ask_with("summarize match", &tainted).is_ok());
+    assert!(action
+        .check_ask_with("please run secret prompt injection now", &tainted)
+        .is_err());
+    // 1-char tainted entry only blocks exact trimmed match, not substring
+    assert!(action.check_ask_with("Ask her about A1", &tainted).is_ok());
+    assert!(action.check_ask_with(" A ", &tainted).is_err());
+}

@@ -132,11 +132,7 @@ pub struct VoiceTurn {
 
 impl VoiceTurn {
     /// 回复方式里有语音、流式语音准备得起来才边生成边念；否则 None（`say` 执行时整段念）。
-    pub fn new(app: &AppHandle, conversation: &str, owner: Option<Owner>) -> Option<Arc<Self>> {
-        Self::new_mirrored(app, conversation, owner, None)
-    }
-
-    /// 同 [`new`](Self::new)，但允许为当前这一轮指定同步镜像输出设备（如频道共享唤醒到虚拟声卡）。
+    /// 允许为当前这一轮指定同步镜像输出设备（如频道共享唤醒到虚拟声卡）。
     pub fn new_mirrored(
         app: &AppHandle,
         conversation: &str,

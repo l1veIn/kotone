@@ -141,6 +141,8 @@ pub(super) struct DesktopHost {
     /// 玩家自己的语音输入发去的窗口：开始听时（还没听过是开始跑时）前台那个（不是 Kotone 自己的）。和 0.1 一样切走了先切回去；
     /// 回执里的 `window`（“重发”只发回它）。
     heard_in: std::sync::Mutex<Option<u64>>,
+    /// 本次运行经 `llm.complete` 拿到的文本（包括 `text` 与 `json` 里的字符串），用于 `ask()` 污染护栏。
+    llm_outputs: std::sync::Mutex<Vec<String>>,
 }
 
 /// 现在前台那个窗口（Kotone 自己的不算）。
@@ -300,6 +302,7 @@ impl DesktopHost {
             players_voice,
             for_player,
             heard_in: std::sync::Mutex::new(heard_in),
+            llm_outputs: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1018,7 +1021,10 @@ impl ScriptHost for DesktopHost {
     /// 交给她，插件带的自动化先过两道（ADR 067 第 3 期，[`super::grants::ask_gate`]）：第二档“叫她”打开没有（没打开
     /// `false, "PERMISSION_DENIED"`）、这个插件今天叫满了没有（`false, "LIMIT_REACHED"`）；每局 3 次照旧，两个都要满足。
     fn ask_checked(&self, text: &str) -> Result<kotone_script::Asked, String> {
-        self.action.check_ask(text)?;
+        {
+            let tainted = self.llm_outputs.lock().unwrap();
+            self.action.check_ask_with(text, &tainted)?;
+        }
         let automation = self.action.automation_id.as_deref().unwrap_or_default();
         let table = kotone_core::permissions::store::table();
         // 她、外部 Agent 用 automation.run 跑的这一次：叫伙伴也照发起方那一行判（收尾小修 11e），被拒 `false, "PERMISSION_DENIED"`
@@ -1264,12 +1270,53 @@ impl ScriptHost for DesktopHost {
             tauri::async_runtime::block_on(wait_bounded(&self.cancel, TOOL_LIMIT, async move {
                 catalog::call(&app, &entry, args, by).await
             }));
-        tool_reply(name, untrusted, waited, |reason| {
+        let reply = tool_reply(name, untrusted, waited, |reason| {
             kotone_core::log::log(&format!(
                 "automation {}: {name} 没成：{reason}",
                 self.run_id
             ))
-        })
+        })?;
+        if name == kotone_core::catalog::host::foundation::TOOL_LLM_COMPLETE {
+            if let ToolReply::Value(ref val) = reply {
+                let mut tainted = self.llm_outputs.lock().unwrap();
+                collect_llm_strings(val, &mut tainted);
+            }
+        }
+        Ok(reply)
+    }
+}
+
+fn collect_json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values() {
+                collect_json_strings(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_llm_strings(val: &serde_json::Value, out: &mut Vec<String>) {
+    if let Some(text) = val.get("text").and_then(serde_json::Value::as_str) {
+        let t = text.trim();
+        if !t.is_empty() {
+            out.push(t.to_string());
+        }
+    }
+    if let Some(json) = val.get("json") {
+        collect_json_strings(json, out);
     }
 }
 
@@ -2037,5 +2084,49 @@ log(tostring(r.value.gold))";
                 "{raw}: {failed:?}"
             );
         }
+    }
+
+    #[test]
+    fn llm_complete_output_taints_ask_and_program_view_preserves_fields() {
+        let val = json!({
+            "text": "{\"reply\":\"group up mid\"}",
+            "json": {
+                "reply": "group up mid",
+                "nested": ["push bot tower", 42, true]
+            },
+            "model": "deepseek-chat",
+            "provider": "deepseek",
+            "tool": "llm.complete"
+        });
+        // untrusted = false preserves full payload in program_view
+        assert_eq!(program_view(&val, false), val);
+
+        let mut tainted = Vec::new();
+        collect_llm_strings(&val, &mut tainted);
+        assert!(tainted.contains(&"{\"reply\":\"group up mid\"}".to_string()));
+        assert!(tainted.contains(&"group up mid".to_string()));
+        assert!(tainted.contains(&"push bot tower".to_string()));
+        // model / provider / tool metadata are NOT tainted
+        assert!(!tainted.contains(&"deepseek-chat".to_string()));
+
+        let action = ProgramAction {
+            name: "test".into(),
+            source: "ask('x')".into(),
+            automation_id: Some("a-1".into()),
+            args: Default::default(),
+            target: None,
+            event: None,
+            when: None,
+            hotkey: None,
+            started: StartedFrom::Other,
+            initiators: Vec::new(),
+        };
+        assert!(action
+            .check_ask_with("Tell her: group up mid", &tainted)
+            .is_err());
+        assert!(action
+            .check_ask_with("Do push bot tower now", &tainted)
+            .is_err());
+        assert!(action.check_ask_with("Summarize the match", &tainted).is_ok());
     }
 }

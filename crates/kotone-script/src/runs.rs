@@ -187,11 +187,17 @@ impl ProgramAction {
             .collect()
     }
 
-    /// `ask()` 的两道护栏（ADR 045 D2）。宿主（桌面端 `DesktopHost::ask`）把话交给她**之前**调用，报错就原样
+    /// `ask()` 的护栏（ADR 045 D2）：宿主（桌面端 `DesktopHost::ask`）把话交给她**之前**调用，报错就原样
     /// 交回脚本（脚本引擎只查长度）：
     /// - 只在保存的自动化里能用：临时程序（`automation_id = None`）没人看过，不能花 AI 调用、不能指使她；
-    /// - 话里不能带从游戏事件填进来的入参值（别人起的名字不能进指令的位置）。
+    /// - 话里不能带从游戏事件填进来的入参值（别人起的名字不能进指令的位置）；
+    /// - 话里不能带本次运行中模型 / 外部工具生成的文字（`extra_tainted`）。
     pub fn check_ask(&self, text: &str) -> Result<(), String> {
+        self.check_ask_with(text, &[])
+    }
+
+    /// [`Self::check_ask`]，额外检查本次运行期间生成的受污染文本（`extra_tainted`）。
+    pub fn check_ask_with(&self, text: &str, extra_tainted: &[String]) -> Result<(), String> {
         if self.automation_id.is_none() {
             return Err("ask() 只能在保存的自动化里用：先把这段程序保存成自动化".into());
         }
@@ -204,6 +210,24 @@ impl ProgramAction {
                 "ask() 的话里带了游戏事件填进来的参数 {name}：别人起的名字不能进交给她的话里，\
                  触发它的事件会一起交给她"
             ));
+        }
+        let trimmed_text = text.trim();
+        for entry in extra_tainted {
+            let t = entry.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let hit = if t.chars().count() >= 2 {
+                text.contains(t)
+            } else {
+                trimmed_text == t
+            };
+            if hit {
+                return Err(
+                    "ask() 的话里带了不可直接转交给她的外部或模型生成内容，不能进交给她的话里"
+                        .into(),
+                );
+            }
         }
         Ok(())
     }

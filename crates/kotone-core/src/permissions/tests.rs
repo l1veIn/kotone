@@ -1218,3 +1218,63 @@ fn state_tools_follow_the_table_like_kotone_state() {
         );
     }
 }
+
+#[test]
+fn llm_complete_follows_caller_rules() {
+    use crate::catalog::host::foundation::TOOL_LLM_COMPLETE;
+    let caps = crate::catalog::host::host_capabilities();
+    let cap = caps.iter().find(|c| c.name == TOOL_LLM_COMPLETE).unwrap();
+    assert!(!cap.untrusted);
+    assert_eq!(cap.effect, crate::catalog::Effect::External);
+    let req = Request::new(&cap.name, &cap.side_effects)
+        .with_effect(cap.effect)
+        .with_bindable(true);
+
+    let builtin_prog = Caller::automation("interpreter.translate", Author::Plugin { id: "interpreter".into() });
+    let third_party_prog = Caller::automation("tp.auto", Author::Plugin { id: "tp".into() });
+    let player_prog = Caller::automation("user.auto", Author::Player);
+    let her = Caller::companion();
+    let external = Caller::external_connection("claude", "c-1");
+
+    let mut table = Table::default();
+    table.plugin_automations.insert(
+        "interpreter".into(),
+        PluginAutomations {
+            builtin: true,
+            ..Default::default()
+        },
+    );
+    table.plugin_automations.insert(
+        "tp".into(),
+        PluginAutomations {
+            builtin: false,
+            accepted: false,
+            ..Default::default()
+        },
+    );
+
+    // Built-in plugin automation is allowed directly even without declared_tools
+    assert_eq!(table.decide(&builtin_prog, &req), Decision::Allow);
+    assert_eq!(
+        table.program_standing(&builtin_prog, &req, None, true),
+        Standing::Run
+    );
+
+    // Third-party plugin automation: unaccepted -> Deny; accepted -> Ask (Confirm)
+    assert!(matches!(table.decide(&third_party_prog, &req), Decision::Deny { .. }));
+    table.plugin_automations.get_mut("tp").unwrap().accepted = true;
+    assert!(matches!(table.decide(&third_party_prog, &req), Decision::Ask { .. }));
+    assert!(matches!(
+        table.program_standing(&third_party_prog, &req, None, true),
+        Standing::Confirm { .. }
+    ));
+
+    // User automation, companion, external agent follow llm-request default Ask
+    assert!(matches!(table.decide(&player_prog, &req), Decision::Ask { .. }));
+    assert!(matches!(
+        table.program_standing(&player_prog, &req, None, true),
+        Standing::Confirm { .. }
+    ));
+    assert!(matches!(table.decide(&her, &req), Decision::Ask { .. }));
+    assert!(matches!(table.decide(&external, &req), Decision::Ask { .. }));
+}

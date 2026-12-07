@@ -52,6 +52,8 @@ pub const TOOL_CONFIG_DIFF: &str = "config.diff";
 pub const TOOL_CONFIG_REVERT: &str = "config.revert";
 /// 最近的输出（ADR 073 第 2 期）：地基的输出（ADR 061）最近几分钟说了、弹了、放了什么，谁发的，有没有被合并、打断、过期丢掉。
 pub const TOOL_OUTPUT_RECENT: &str = "output.recent";
+/// 通用单次大模型补全（不带对话工具，也可转给符合同一接口的自定义插件工具）。
+pub const TOOL_LLM_COMPLETE: &str = "llm.complete";
 /// `config.set` / `config.revert` 的副作用标记：改配置目录里的一项（影响“动本机”）。和 `writes-settings` 分开：ADR 073“玩家定的”
 /// 第一条——非敏感配置伙伴默认直接改（不问，必出带「撤销」的回执），凭据、权限、提权开关经它一律改不了（`config::ops::refusal`）。
 pub const WRITES_CONFIG: &str = "writes-config";
@@ -594,6 +596,45 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 // 摘要是插件、自动化、外部 Agent 写的字
                 untrusted: true,
                 order: 71,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_LLM_COMPLETE,
+                description: "Run a single stateless model completion (no tools, no conversation state) using the player's configured API connection, or forward to an optional custom/third-party plugin MCP tool implementing the same standard interface (system?, messages?, input, json?, temperature?, maxTokens?). Returns {text, json?, model?, provider?, tool?, usage?}. Built-in plugin automations may call it directly; other callers follow llm-request confirmation rules.",
+                side_effects: &["llm-request"],
+                egress: "connection-dependent",
+                untrusted: false,
+                input: object(&["input"], json!({
+                    "system": {"type": "string", "maxLength": 16000, "description": "可选系统提示"},
+                    "messages": {
+                        "type": "array",
+                        "maxItems": 64,
+                        "description": "可选历史消息（仅 user / assistant）",
+                        "items": {
+                            "type": "object",
+                            "required": ["role", "content"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "role": {"enum": ["user", "assistant"]},
+                                "content": {"type": "string", "maxLength": 8000}
+                            }
+                        }
+                    },
+                    "input": {"type": "string", "minLength": 1, "maxLength": 16000, "description": "当前用户输入"},
+                    "json": {"type": "boolean", "default": false, "description": "要求模型返回 JSON 对象并解析到结果的 json 字段"},
+                    "temperature": {"type": "number", "minimum": 0.0, "maximum": 2.0},
+                    "maxTokens": {"type": "integer", "minimum": 1, "maximum": 4096},
+                    "tool": {"type": "string", "maxLength": 64, "description": "可选自定义/第三方插件工具名（实现相同接口）"}
+                })),
+                output: object(&["text"], json!({
+                    "text": {"type": "string"},
+                    "json": {},
+                    "model": {"type": "string"},
+                    "provider": {"type": "string"},
+                    "tool": {"type": "string"},
+                    "usage": {"type": "object"}
+                })),
+                order: 72,
                 ..Def::default()
             },
         ],

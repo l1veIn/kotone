@@ -168,7 +168,7 @@ pub fn owner(tool: &str) -> Option<&'static Arc<PluginEntry>> {
 }
 
 /// 这个工具是哪个插件的：内置的和第三方的（MCP 方案第 2 期，`host/third_party.rs`）都看。
-fn any_owner(tool: &str) -> Option<Arc<PluginEntry>> {
+pub(crate) fn any_owner(tool: &str) -> Option<Arc<PluginEntry>> {
     owner(tool).cloned().or_else(|| {
         super::host::third_party::entries()
             .into_iter()

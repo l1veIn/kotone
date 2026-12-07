@@ -47,7 +47,7 @@ const MAX_PENDING: usize = 100;
 const MAX_BATCH: usize = 8;
 const MAX_HISTORY: usize = 1_000;
 pub(crate) const MAX_NAME_CHARS: usize = 40;
-pub(crate) const MAX_ARGS_BYTES: usize = 4_096;
+pub(crate) const MAX_ARGS_BYTES: usize = 32_768;
 /// 触发它的游戏事件随执行记录保存（`ask()` 附上）；太大的只留信封、去掉 `data`，执行记录文件不会撑爆。
 const MAX_EVENT_BYTES: usize = 8_192;
 const MAX_LOG_LINES: usize = 50;

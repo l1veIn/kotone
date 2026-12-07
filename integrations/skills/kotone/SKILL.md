@@ -210,6 +210,7 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `config.diff` | read | true |
 | `config.revert` | local | false |
 | `output.recent` | read | true |
+| `llm.complete` | external | false |
 | `kotone.state` | read | true |
 | `state.get` | read | true |
 | `state.schema` | read | true |

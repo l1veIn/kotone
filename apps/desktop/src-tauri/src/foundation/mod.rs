@@ -19,6 +19,7 @@ pub mod hotkey_bind;
 pub mod hotkey_gate;
 pub mod hotkey_run;
 pub mod hotkey_table_cmd;
+pub mod llm;
 pub mod model_catalog;
 pub mod models_cmd;
 pub mod ocr_engines;

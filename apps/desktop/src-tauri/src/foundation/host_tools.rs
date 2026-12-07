@@ -196,6 +196,7 @@ pub(crate) async fn invoke(
         c::TOOL_CONFIG_DIFF => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_CONFIG_REVERT => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_OUTPUT_RECENT => super::config_cmd::invoke(app, tool, args, caller).await,
+        c::TOOL_LLM_COMPLETE => super::llm::complete(app, args, caller).await,
         c::TOOL_SETTINGS_DESCRIBE => {
             let DescribeArgs { query } = if args.is_null() {
                 DescribeArgs::default()

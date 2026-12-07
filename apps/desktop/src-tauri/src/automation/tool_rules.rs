@@ -53,7 +53,7 @@ impl ToolState {
     }
 
     /// 不运行 / 调不了时交给发起方的一句（带上是哪个工具）。
-    pub(super) fn refusal(&self, tool: &str) -> String {
+    pub(crate) fn refusal(&self, tool: &str) -> String {
         match self {
             ToolState::Ready => String::new(),
             ToolState::Confirm(reason) => {

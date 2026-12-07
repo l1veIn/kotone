@@ -304,7 +304,7 @@ struct State {
     keys: AtomicU64,
     last_key: Mutex<Option<u64>>,
     last_card: Mutex<Option<u64>>,
-    last_tool: Mutex<Option<u64>>,
+    last_tool: Mutex<std::collections::HashMap<String, u64>>,
     log: Mutex<Vec<String>>,
     images: Mutex<std::collections::HashMap<String, Arc<Pixels>>>,
 }
@@ -319,7 +319,7 @@ impl State {
             keys: AtomicU64::new(0),
             last_key: Mutex::new(None),
             last_card: Mutex::new(None),
-            last_tool: Mutex::new(None),
+            last_tool: Mutex::new(std::collections::HashMap::new()),
             log: Mutex::new(Vec::new()),
             images: Mutex::new(std::collections::HashMap::new()),
         })
@@ -412,9 +412,17 @@ impl State {
         self.space_out(&self.last_card, MIN_CARD_INTERVAL_MS)
     }
 
-    /// 调工具前：两次之间至少隔 [`MIN_TOOL_INTERVAL_MS`]（从上一次回来算），太快就等。
-    fn before_tool(&self) -> mlua::Result<()> {
-        self.space_out(&self.last_tool, MIN_TOOL_INTERVAL_MS)
+    /// 调工具前：同一个工具两次之间至少隔 [`MIN_TOOL_INTERVAL_MS`]（从上一次回来算），太快就等；不同工具之间不强行等待。
+    fn before_tool(&self, name: &str) -> mlua::Result<()> {
+        let wait = {
+            let last = self.last_tool.lock().unwrap();
+            last.get(name)
+                .map(|t| (t + MIN_TOOL_INTERVAL_MS).saturating_sub(self.host.now_ms()))
+        };
+        if let Some(ms) = wait.filter(|ms| *ms > 0) {
+            self.sleep(ms)?;
+        }
+        Ok(())
     }
 
     /// 离 `last` 记下的时刻不到 `interval` 毫秒就等到够了再继续。
@@ -446,6 +454,8 @@ pub const MAX_ASK_PLAYER_CHARS: usize = kotone_core::output::args::MAX_ASK_PLAYE
 pub const MAX_TOOL_NAME_CHARS: usize = 64;
 /// `tool()` 的参数（转成 JSON）最多多少字节。
 pub const MAX_TOOL_ARGS_BYTES: usize = 4_096;
+/// `tool("llm.complete", ...)` 的参数（转成 JSON）最多多少字节（容得下多轮对话历史）。
+pub const MAX_LLM_TOOL_ARGS_BYTES: usize = 32_768;
 /// 交给程序的工具结果（JSON）最多多少字节；超过就当没成。
 pub const MAX_TOOL_RESULT_BYTES: usize = 256 * 1024;
 /// 交给程序的工具结果最多几层表。
@@ -1390,16 +1400,62 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     ))
                 }
             };
+            let key = opt::<String>(&opts, "key")?
+                .map(|k| output_arg(kotone_core::output::args::card_key(&k)))
+                .transpose()?;
+            let append = match opt::<Value>(&opts, "append")? {
+                None | Some(Value::Nil) => None,
+                Some(Value::Table(line)) => {
+                    if key.is_none() {
+                        return Err(mlua::Error::runtime(
+                            "append 要和 key 一起用：同一个 key 的那张卡片里一行一行加",
+                        ));
+                    }
+                    for pair in line.pairs::<Value, Value>() {
+                        let (k, _) = pair?;
+                        let k = match &k {
+                            Value::String(s) => s.to_str().ok().map(|s| s.to_string()),
+                            _ => None,
+                        };
+                        if !matches!(k.as_deref(), Some("text" | "detail")) {
+                            let bad = k.unwrap_or_else(|| "未知键".into());
+                            return Err(mlua::Error::runtime(format!("不认识的参数 {bad}")));
+                        }
+                    }
+                    let text_val: Value = line.get("text")?;
+                    let text = match &text_val {
+                        Value::Nil => String::new(),
+                        Value::String(s) => s.to_str()?.to_string(),
+                        _ => return Err(mlua::Error::runtime("append.text 要是字符串")),
+                    };
+                    let detail_val: Value = line.get("detail")?;
+                    let detail = match &detail_val {
+                        Value::Nil => None,
+                        Value::String(s) => Some(s.to_str()?.to_string()),
+                        _ => return Err(mlua::Error::runtime("append.detail 要是字符串")),
+                    };
+                    Some(output_arg(kotone_core::output::args::card_line(
+                        &text,
+                        detail.as_deref(),
+                    ))?)
+                }
+                Some(_) => {
+                    return Err(mlua::Error::runtime(
+                        "append 要写成 { text = …, detail = … }",
+                    ))
+                }
+            };
+            if ui.is_some() && append.is_some() {
+                return Err(mlua::Error::runtime("card 不能同时写 ui 和 append"));
+            }
+            let hide_floating = !opt::<bool>(&opts, "floating")?.unwrap_or(true);
             let card = Card {
                 summary: line_text(&summary)?,
-                key: opt::<String>(&opts, "key")?
-                    .map(|k| output_arg(kotone_core::output::args::card_key(&k)))
-                    .transpose()?,
+                key,
                 tell_her: opt::<bool>(&opts, "tell_her")?.unwrap_or(false),
                 ui,
-                // 追加一行、不在悬浮窗显示只给她和外部 Agent（`card` 工具的 append / floating）；程序里的 card{} 照旧
-                append: None,
-                hide_floating: false,
+                append,
+                hide_floating,
                 tone: tone_of(&opts)?,
             };
             s.post_card(&card)
@@ -1578,11 +1634,11 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     "tool() 的第一个参数要直接写工具名，例如 tool(\"music.player\", { action = \"play\" })",
                 )
             })?;
-            let args = tool_args(&args)?;
-            s.before_tool()?;
+            let args = tool_args_for(&name, &args)?;
+            s.before_tool(&name)?;
             s.deadline_check()?;
             let reply = s.host_result(s.host.tool(&name, &args));
-            *s.last_tool.lock().unwrap() = Some(s.host.now_ms());
+            s.last_tool.lock().unwrap().insert(name.clone(), s.host.now_ms());
             let reply = reply?;
             // 停下了：正在等的那次记成已取消，不再往下跑
             s.deadline_check()?;
@@ -1713,8 +1769,8 @@ fn tool_result(lua: &Lua, value: &serde_json::Value) -> Option<mlua::Result<Valu
 }
 
 /// `tool()` 的第二个参数 → JSON 对象（不写 = `{}`）。表里只能有文字、数字、真假和表；数组从 1 连续编号；
-/// 转出来不超过 [`MAX_TOOL_ARGS_BYTES`]。
-fn tool_args(value: &Value) -> mlua::Result<serde_json::Value> {
+/// 转出来不超过对应工具的上限（常规工具 [`MAX_TOOL_ARGS_BYTES`]，`llm.complete` 为 [`MAX_LLM_TOOL_ARGS_BYTES`]）。
+fn tool_args_for(name: &str, value: &Value) -> mlua::Result<serde_json::Value> {
     let bad = || {
         mlua::Error::runtime(
             "tool() 的第二个参数要写成表，例如 { action = \"play\", query = \"晴天\" }",
@@ -1728,10 +1784,15 @@ fn tool_args(value: &Value) -> mlua::Result<serde_json::Value> {
         },
         _ => return Err(bad()),
     };
-    if serde_json::to_vec(&args).map_or(usize::MAX, |b| b.len()) > MAX_TOOL_ARGS_BYTES {
+    let limit = if name == kotone_core::catalog::host::foundation::TOOL_LLM_COMPLETE {
+        MAX_LLM_TOOL_ARGS_BYTES
+    } else {
+        MAX_TOOL_ARGS_BYTES
+    };
+    if serde_json::to_vec(&args).map_or(usize::MAX, |b| b.len()) > limit {
         return Err(mlua::Error::runtime(format!(
             "tool() 的参数超过 {} KB",
-            MAX_TOOL_ARGS_BYTES / 1024
+            limit / 1024
         )));
     }
     Ok(args)

@@ -14,6 +14,13 @@ pub fn client() -> reqwest::Client {
     CLIENT.get_or_init(reqwest::Client::new).clone()
 }
 
+/// 单次模型调用返回：文本与可选的用量估算。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnceReply {
+    pub text: String,
+    pub usage: Option<crate::agent::TokenUsage>,
+}
+
 /// 一条消息（`system` / `user` / `assistant`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -44,6 +51,17 @@ pub fn request_body(
     temperature: Option<f64>,
     max_tokens: Option<u32>,
 ) -> Value {
+    request_body_with_options(connection, messages, temperature, max_tokens, false)
+}
+
+/// 同 [`request_body`]，可额外开启 `json_mode`（插入 `"response_format": {"type": "json_object"}`）。
+pub fn request_body_with_options(
+    connection: &ResolvedConnection,
+    messages: &[Message],
+    temperature: Option<f64>,
+    max_tokens: Option<u32>,
+    json_mode: bool,
+) -> Value {
     let mut body = json!({
         "model": connection.model,
         "messages": messages
@@ -63,6 +81,9 @@ pub fn request_body(
             n
         };
         map.insert("max_tokens".into(), json!(n));
+    }
+    if json_mode {
+        map.insert("response_format".into(), json!({ "type": "json_object" }));
     }
     // DeepSeek 官方接口（服务商写成“自定义”、地址是 api.deepseek.com 的也算，和她的对话一样认）
     let provider = if crate::agent::deepseek::is_deepseek(connection) {
@@ -89,14 +110,36 @@ pub fn extra_body_for(provider: &str) -> Value {
     }
 }
 
-/// 发一次，回第一条候选的 `content`。错误不带服务商的响应、不带 Key（[`chat_json`]）。回的是空的（推理模型把上限用在了
-/// 思考上、或者服务商什么都没给）当失败，不当“改成了空”：调的那边（语音输入）照“失败时怎么办”处理，玩家看得到原因。
-pub async fn chat_once(
+fn parse_usage(u: &Value, connection: &ResolvedConnection) -> crate::agent::TokenUsage {
+    let n = |p: &str| u.pointer(p).and_then(Value::as_u64);
+    let input = n("/prompt_tokens");
+    let cached = n("/prompt_cache_hit_tokens").or(n("/prompt_tokens_details/cached_tokens"));
+    let output = n("/completion_tokens");
+    let price = kotone_core::usage::price_for(
+        &connection.provider,
+        &connection.model,
+        crate::agent::now_ms(),
+    );
+    crate::agent::TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_input_tokens: cached,
+        reasoning_tokens: n("/completion_tokens_details/reasoning_tokens"),
+        cost_usd: None,
+        cost: price
+            .as_ref()
+            .and_then(|p| kotone_core::usage::estimate(p, input, cached, output)),
+        currency: price.map(|p| p.currency.to_string()),
+    }
+}
+
+/// 发一次，回第一条候选的 `content` 与可选的 `usage`。错误不带服务商的响应、不带 Key（[`chat_json`]）。
+pub async fn chat_once_with_usage(
     client: &reqwest::Client,
     connection: &ResolvedConnection,
     body: Value,
     cancel: &CancellationToken,
-) -> Result<String, AiError> {
+) -> Result<OnceReply, AiError> {
     let parsed = chat_json(
         client,
         &connection.base_url,
@@ -112,7 +155,11 @@ pub async fn chat_once(
         .trim()
         .to_string();
     if !text.is_empty() {
-        return Ok(text);
+        let usage = parsed
+            .get("usage")
+            .filter(|v| v.is_object())
+            .map(|u| parse_usage(u, connection));
+        return Ok(OnceReply { text, usage });
     }
     let thought = parsed
         .pointer("/choices/0/message/reasoning_content")
@@ -130,6 +177,19 @@ pub async fn chat_once(
     } else {
         "模型返回了空文本".into()
     }))
+}
+
+/// 发一次，回第一条候选的 `content`。错误不带服务商的响应、不带 Key（[`chat_json`]）。回的是空的（推理模型把上限用在了
+/// 思考上、或者服务商什么都没给）当失败，不当“改成了空”：调的那边（语音输入）照“失败时怎么办”处理，玩家看得到原因。
+pub async fn chat_once(
+    client: &reqwest::Client,
+    connection: &ResolvedConnection,
+    body: Value,
+    cancel: &CancellationToken,
+) -> Result<String, AiError> {
+    chat_once_with_usage(client, connection, body, cancel)
+        .await
+        .map(|r| r.text)
 }
 
 #[cfg(test)]
@@ -367,5 +427,95 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(text, "闪现交了");
+    }
+
+    #[test]
+    fn request_body_with_options_sets_json_mode() {
+        let messages = [Message {
+            role: "user".into(),
+            content: "return json".into(),
+        }];
+        let conn = resolved("x".into());
+        let plain = request_body_with_options(&conn, &messages, None, None, false);
+        assert!(plain.get("response_format").is_none());
+        let json_mode = request_body_with_options(&conn, &messages, Some(0.1), Some(256), true);
+        assert_eq!(
+            json_mode["response_format"],
+            json!({"type": "json_object"})
+        );
+        assert_eq!(json_mode["temperature"], 0.1);
+        assert_eq!(json_mode["max_tokens"], 256);
+    }
+
+    #[tokio::test]
+    async fn chat_once_with_usage_parses_tokens_cache_hits_and_cost() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "{\"ok\":true}" } }],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 40,
+                    "prompt_cache_hit_tokens": 80,
+                    "completion_tokens_details": { "reasoning_tokens": 12 }
+                }
+            })))
+            .mount(&server)
+            .await;
+        let connection = ResolvedConnection {
+            provider: "deepseek".into(),
+            model: "deepseek-chat".into(),
+            ..resolved(server.uri())
+        };
+        let body = request_body_with_options(&connection, &[], None, Some(128), true);
+        let reply = chat_once_with_usage(
+            &reqwest::Client::new(),
+            &connection,
+            body,
+            &CancellationToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.text, "{\"ok\":true}");
+        let usage = reply.usage.expect("usage should be parsed");
+        assert_eq!(usage.input_tokens, Some(120));
+        assert_eq!(usage.output_tokens, Some(40));
+        assert_eq!(usage.cached_input_tokens, Some(80));
+        assert_eq!(usage.reasoning_tokens, Some(12));
+        assert!(usage.cost.is_some());
+        assert_eq!(usage.currency.as_deref(), Some("CNY"));
+
+        // OpenAI-style prompt_tokens_details.cached_tokens fallback + no usage
+        let server2 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{ "message": { "content": "hi" } }],
+                "usage": {
+                    "prompt_tokens": 50,
+                    "completion_tokens": 10,
+                    "prompt_tokens_details": { "cached_tokens": 25 }
+                }
+            })))
+            .mount(&server2)
+            .await;
+        let openai = ResolvedConnection {
+            provider: "openai".into(),
+            model: "gpt-4o-mini".into(),
+            ..resolved(server2.uri())
+        };
+        let reply2 = chat_once_with_usage(
+            &reqwest::Client::new(),
+            &openai,
+            request_body(&openai, &[], None, None),
+            &CancellationToken::default(),
+        )
+        .await
+        .unwrap();
+        let usage2 = reply2.usage.unwrap();
+        assert_eq!(usage2.cached_input_tokens, Some(25));
+        assert_eq!(usage2.input_tokens, Some(50));
+        assert_eq!(usage2.output_tokens, Some(10));
     }
 }

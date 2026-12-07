@@ -335,7 +335,7 @@ async fn capabilities_list_exactly_the_implemented_tools() {
             // 那个 ADR 070 第 1 期搬进了语音输入插件，插件的工具不在这份目录里）
             let egress = match tool["name"].as_str().unwrap() {
                 // speech.status 的 check 会用这一家的 Key 调一次不花钱的接口（ADR 048）
-                "companion.check" | "speech.status" => "connection-dependent",
+                "companion.check" | "speech.status" | "llm.complete" => "connection-dependent",
                 "game_chat.read" | "automation.run" => "backend-dependent",
                 _ => "none",
             };
@@ -351,7 +351,6 @@ async fn capabilities_list_exactly_the_implemented_tools() {
     for planned in [
         "hotkey.register",
         "workflow.run",
-        "llm.complete",
         "tts.speak",
         "overlay.push",
         "chat.send",

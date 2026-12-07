@@ -833,7 +833,11 @@ impl Table {
                 }
             };
         }
-        if request.effect() == Effect::Read || (row.builtin && row.declares(request.name)) {
+        if request.effect() == Effect::Read
+            || (row.builtin
+                && (row.declares(request.name)
+                    || request.name == crate::catalog::host::foundation::TOOL_LLM_COMPLETE))
+        {
             return Decision::Allow;
         }
         let what = match request.effect() {
