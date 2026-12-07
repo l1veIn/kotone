@@ -32,6 +32,8 @@ pub const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmmirror.com";
 pub const FALLBACK_NPM_REGISTRY: &str = "https://registry.npmjs.org";
 pub const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 pub const CATALOG_PACKAGE: &str = "@kotone-plugins/registry";
+pub const DEFAULT_CATALOG_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/l1veIn/kotone-plugins-registry/main/registry.json";
 pub const INSTALL_META_FILE: &str = "install.json";
 const MAX_TARBALL_BYTES: usize = 256 * 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -608,8 +610,8 @@ async fn fetch_npm_tarball(
     options: &MarketOptions,
     progress: Option<ProgressSink<'_>>,
     plugin_id: Option<&str>,
-) -> Result<NpmTarball, String> {
-    let client = http_client()?;
+) -> Result<NpmTarball, FetchError> {
+    let client = http_client().map_err(FetchError::Fetch)?;
     let candidates = registry_candidates(options);
     let mut last_err = String::new();
     for reg in &candidates {
@@ -617,17 +619,17 @@ async fn fetch_npm_tarball(
             .await
         {
             Ok(tarball) => return Ok(tarball),
-            Err(FetchError::Verify(why)) => return Err(why),
+            Err(FetchError::Verify(why)) => return Err(FetchError::Verify(why)),
             Err(FetchError::Fetch(why)) => {
                 last_err = why;
             }
         }
     }
-    Err(if last_err.is_empty() {
+    Err(FetchError::Fetch(if last_err.is_empty() {
         format!("下载 npm 包 {package} 失败")
     } else {
         last_err
-    })
+    }))
 }
 
 fn sanitize_tar_rel_path(path: &Path) -> Result<PathBuf, String> {
@@ -748,13 +750,20 @@ pub async fn fetch_catalog(
             let index = read_registry_json_from_tgz(&tarball.bytes)?;
             Ok((index, tarball.registry_used))
         }
-        Err(npm_err) => {
-            if let Some(fallback_url) = options
+        Err(FetchError::Verify(why)) => Err(why),
+        Err(FetchError::Fetch(npm_err)) => {
+            let fallback_url = options
                 .catalog_fallback_url
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-            {
+                .or_else(|| {
+                    (options.catalog_fallback_url.is_none()
+                        && options.registry.is_none()
+                        && options.catalog_package.is_none())
+                    .then_some(DEFAULT_CATALOG_FALLBACK_URL)
+                });
+            if let Some(fallback_url) = fallback_url {
                 let client = http_client()?;
                 let bytes = download_bytes(&client, fallback_url, 16 * 1024 * 1024)
                     .await
@@ -934,13 +943,12 @@ pub fn detect_startup_command(
     None
 }
 
-/// 准备从 npm 安装/更新（下载 + SHA-512 校验 + 解压 + `validate_path` 检查）。
-pub async fn prepare_npm(
+async fn prepare_npm_inner(
     package_spec: &str,
     options: &MarketOptions,
     progress: Option<ProgressSink<'_>>,
-) -> Result<PreparedInstall, String> {
-    let (pkg_name, version_req) = parse_npm_spec(package_spec)?;
+) -> Result<PreparedInstall, FetchError> {
+    let (pkg_name, version_req) = parse_npm_spec(package_spec).map_err(FetchError::Verify)?;
     let tarball = fetch_npm_tarball(
         &pkg_name,
         version_req.as_deref(),
@@ -950,9 +958,8 @@ pub async fn prepare_npm(
     )
     .await?;
 
-    let plugins = Path::new("."); // placeholder overridden below
-    let _ = plugins;
-    let staging = staging_dir(&std::env::temp_dir().join("kotone-market-staging"))?;
+    let staging = staging_dir(&std::env::temp_dir().join("kotone-market-staging"))
+        .map_err(FetchError::Verify)?;
     emit(
         progress,
         ProgressStage::Extracting,
@@ -962,7 +969,7 @@ pub async fn prepare_npm(
     );
     if let Err(why) = unpack_tgz_bytes(&tarball.bytes, &staging) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err(why);
+        return Err(FetchError::Verify(why));
     }
     emit(
         progress,
@@ -975,7 +982,7 @@ pub async fn prepare_npm(
         Ok(m) => m,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(why);
+            return Err(FetchError::Verify(why));
         }
     };
     let sha256 = package::sha256_bytes(&tarball.bytes);
@@ -991,6 +998,17 @@ pub async fn prepare_npm(
         command_override: options.command.clone(),
         args_override: options.args.clone(),
     })
+}
+
+/// 准备从 npm 安装/更新（下载 + SHA-512 校验 + 解压 + `validate_path` 检查）。
+pub async fn prepare_npm(
+    package_spec: &str,
+    options: &MarketOptions,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<PreparedInstall, String> {
+    prepare_npm_inner(package_spec, options, progress)
+        .await
+        .map_err(String::from)
 }
 
 /// 准备从 GitHub Releases 直装（解析仓库 -> 查 Release -> 下载 `.zip` 与 `.zip.sha256` -> 校验 -> 解包 -> 检查）。
@@ -1104,14 +1122,13 @@ pub async fn prepare_git(
     Ok(prepared)
 }
 
-/// 准备从直接的 `.zip` URL 安装（用于市场索引带 `latestZipUrl` + `sha256` 的条目）。
-pub async fn prepare_zip_url(
+async fn prepare_zip_url_inner(
     zip_url: &str,
     expected_sha256: &str,
     options: &MarketOptions,
     progress: Option<ProgressSink<'_>>,
-) -> Result<PreparedInstall, String> {
-    let client = http_client()?;
+) -> Result<PreparedInstall, FetchError> {
+    let client = http_client().map_err(FetchError::Fetch)?;
     let url = apply_mirror(zip_url, options.github_mirror.as_deref());
     emit(
         progress,
@@ -1120,9 +1137,7 @@ pub async fn prepare_zip_url(
         "正在下载插件 zip 包…",
         Some(40),
     );
-    let zip_bytes = download_bytes(&client, &url, MAX_TARBALL_BYTES)
-        .await
-        .map_err(String::from)?;
+    let zip_bytes = download_bytes(&client, &url, MAX_TARBALL_BYTES).await?;
     prepare_zip_bytes(
         &zip_bytes,
         expected_sha256,
@@ -1130,6 +1145,19 @@ pub async fn prepare_zip_url(
         options,
         progress,
     )
+    .map_err(FetchError::Verify)
+}
+
+/// 准备从直接的 `.zip` URL 安装（用于市场索引带 `latestZipUrl` + `sha256` 的条目）。
+pub async fn prepare_zip_url(
+    zip_url: &str,
+    expected_sha256: &str,
+    options: &MarketOptions,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<PreparedInstall, String> {
+    prepare_zip_url_inner(zip_url, expected_sha256, options, progress)
+        .await
+        .map_err(String::from)
 }
 
 fn prepare_zip_bytes(
@@ -1541,20 +1569,49 @@ pub async fn prepare_from_market(
 
     let mut opts = options.clone();
     opts.source_override = Some(InstallSourceKind::Market);
+    let repo_opt = entry
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mut last_fetch_err: Option<String> = None;
 
     if let Some(npm_pkg) = entry.npm.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return prepare_npm(npm_pkg, &opts, progress).await;
+        match prepare_npm_inner(npm_pkg, &opts, progress).await {
+            Ok(mut prepared) => {
+                if prepared.repo_url.is_none() {
+                    prepared.repo_url = repo_opt;
+                }
+                return Ok(prepared);
+            }
+            Err(FetchError::Verify(why)) => return Err(why),
+            Err(FetchError::Fetch(why)) => {
+                last_fetch_err = Some(why);
+            }
+        }
     }
     if let (Some(zip_url), Some(sha)) = (
         entry.latest_zip_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         entry.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()),
     ) {
-        return prepare_zip_url(zip_url, sha, &opts, progress).await;
+        match prepare_zip_url_inner(zip_url, sha, &opts, progress).await {
+            Ok(mut prepared) => {
+                if prepared.repo_url.is_none() {
+                    prepared.repo_url = repo_opt;
+                }
+                return Ok(prepared);
+            }
+            Err(FetchError::Verify(why)) => return Err(why),
+            Err(FetchError::Fetch(why)) => {
+                last_fetch_err = Some(why);
+            }
+        }
     }
-    if let Some(repo) = entry.repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(repo) = repo_opt.as_deref() {
         return prepare_git(repo, &opts, progress).await;
     }
-    Err(format!("插件 {id} 在市场索引里没有可用的下载来源"))
+    Err(last_fetch_err.unwrap_or_else(|| format!("插件 {id} 在市场索引里没有可用的下载来源")))
 }
 
 /// 从插件市场安装。
@@ -1581,14 +1638,14 @@ pub async fn prepare_upgrade(
             opts.command = record.command.clone();
             opts.args = record.args.clone();
         }
-        if opts.registry.is_none() {
-            opts.registry = record.registry.clone();
-        }
         match record.source {
             InstallSourceKind::Market => {
                 return prepare_from_market(id, &opts, progress).await;
             }
             InstallSourceKind::Npm => {
+                if opts.registry.is_none() {
+                    opts.registry = record.registry.clone();
+                }
                 let pkg = record
                     .npm_package
                     .as_deref()
@@ -1648,9 +1705,10 @@ pub fn uninstall_plugin(home: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 自动识别 CLI/通用来源字符串是本地路径、npm 包还是 GitHub 仓库。
+/// 自动识别 CLI/通用来源字符串是市场插件 id、本地路径、npm 包还是 GitHub 仓库。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetectedSource {
+    Market(String),
     Local(PathBuf),
     Npm(String),
     Git(String),
@@ -1658,6 +1716,9 @@ pub enum DetectedSource {
 
 pub fn detect_source_kind(source: &str) -> DetectedSource {
     let trimmed = source.trim();
+    if let Some(id) = trimmed.strip_prefix("market:") {
+        return DetectedSource::Market(id.trim().to_string());
+    }
     if trimmed.starts_with("npm:") {
         return DetectedSource::Npm(trimmed.to_string());
     }
@@ -1683,6 +1744,13 @@ pub fn detect_source_kind(source: &str) -> DetectedSource {
         && trimmed.split('/').filter(|p| !p.is_empty()).count() == 2
     {
         return DetectedSource::Git(trimmed.to_string());
+    }
+    if !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return DetectedSource::Market(trimmed.to_string());
     }
     DetectedSource::Local(path.to_path_buf())
 }
@@ -1718,17 +1786,6 @@ pub fn ensure_npm_package_json(
         root.entry("description").or_insert_with(|| json!(manifest.name));
     }
     root.entry("license").or_insert_with(|| json!("MIT"));
-    root.entry("files").or_insert_with(|| {
-        json!([
-            "plugin.toml",
-            "README.md",
-            "messages",
-            "skills",
-            "automations",
-            "bin"
-        ])
-    });
-
     let mut kotone = root
         .get("kotone")
         .and_then(Value::as_object)
@@ -1751,7 +1808,34 @@ pub fn ensure_npm_package_json(
         }
     }
     kotone.entry("args").or_insert_with(|| json!([]));
+    let resolved_cmd = kotone
+        .get("command")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().replace('\\', "/"))
+        .filter(|s| !s.is_empty());
     root.insert("kotone".into(), Value::Object(kotone));
+
+    root.entry("files").or_insert_with(|| {
+        let mut files = vec![
+            "plugin.toml".to_string(),
+            "README.md".to_string(),
+            "messages".to_string(),
+            "skills".to_string(),
+            "automations".to_string(),
+            "app".to_string(),
+            "bin".to_string(),
+        ];
+        if let Some(cmd) = resolved_cmd {
+            let trimmed = cmd.trim_start_matches("./");
+            let covered = files.iter().any(|f| {
+                trimmed == f || trimmed.starts_with(&format!("{f}/"))
+            });
+            if !covered && dir.join(trimmed).is_file() {
+                files.push(trimmed.to_string());
+            }
+        }
+        Value::Array(files.into_iter().map(Value::String).collect())
+    });
 
     let mut text = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("序列化 package.json 失败：{e}"))?;
@@ -1917,6 +2001,14 @@ description = "测试用 v2"
         assert_eq!(
             detect_source_kind("a/b.zip"),
             DetectedSource::Local(PathBuf::from("a/b.zip"))
+        );
+        assert_eq!(
+            detect_source_kind("market:steam"),
+            DetectedSource::Market("steam".into())
+        );
+        assert_eq!(
+            detect_source_kind("steam-demo"),
+            DetectedSource::Market("steam-demo".into())
         );
     }
 
@@ -2201,5 +2293,156 @@ description = "测试用 v2"
         let dir = tempfile::tempdir().unwrap();
         let err = unpack_tgz_bytes(&tgz, dir.path()).unwrap_err();
         assert!(err.contains("跳出了插件目录"), "{err}");
+    }
+
+    #[test]
+    fn ensure_npm_package_json_includes_app_and_root_command() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("plugin.toml"), SAMPLE_MANIFEST_V1).unwrap();
+        std::fs::write(dir.path().join("kotone-plugin-demo.exe"), b"exe").unwrap();
+        std::fs::create_dir_all(dir.path().join("app")).unwrap();
+        let manifest = Manifest::from_toml(SAMPLE_MANIFEST_V1).unwrap();
+        let pkg_path = ensure_npm_package_json(
+            dir.path(),
+            &manifest,
+            "@kotone-plugins",
+            Some("kotone-plugin-demo.exe"),
+        )
+        .unwrap();
+        let pkg: Value =
+            serde_json::from_str(&std::fs::read_to_string(pkg_path).unwrap()).unwrap();
+        let files: Vec<&str> = pkg["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(files.contains(&"app"), "{files:?}");
+        assert!(files.contains(&"kotone-plugin-demo.exe"), "{files:?}");
+        assert_eq!(pkg["kotone"]["command"], "kotone-plugin-demo.exe");
+    }
+
+    #[tokio::test]
+    async fn prepare_from_market_falls_back_from_npm_404_to_zip_and_fails_hard_on_sha512_mismatch() {
+        let zip_v1 = make_zip_bytes(&[
+            ("plugin.toml", SAMPLE_MANIFEST_V1.as_bytes()),
+            ("demo-market.exe", b"exe-v1"),
+        ]);
+        let sha_v1 = package::sha256_bytes(&zip_v1);
+
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        let base = spawn_mock_server(routes.clone()).await;
+
+        let catalog = json!({
+            "version": 1,
+            "updated": "2026-12-08T00:00:00Z",
+            "plugins": [{
+                "id": "demo-market",
+                "name": "示例市场插件",
+                "description": "测试用",
+                "author": "Kotone",
+                "npm": "@kotone-plugins/demo-market",
+                "repo": "https://github.com/acme/demo-market",
+                "version": "0.2.0",
+                "latestZipUrl": format!("{base}/dl/demo-market-0.2.0.zip"),
+                "sha256": sha_v1,
+            }]
+        });
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/registry.json".into(),
+                (200, catalog.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/dl/demo-market-0.2.0.zip".into(),
+                (200, zip_v1, "application/zip"),
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let opts = MarketOptions {
+            registry: Some(base.clone()),
+            catalog_fallback_url: Some(format!("{base}/registry.json")),
+            ..Default::default()
+        };
+
+        // npm 404 时自动回退到 latestZipUrl + sha256，且 install.json 记录 repoUrl
+        let outcome = install_from_market(&home, "demo-market", &opts, None)
+            .await
+            .unwrap();
+        assert_eq!(outcome.id, "demo-market");
+        assert_eq!(outcome.version, "0.2.0");
+        assert_eq!(outcome.source, InstallSourceKind::Market);
+        assert_eq!(outcome.sha256.as_deref(), Some(sha_v1.as_str()));
+        let record = read_install_record(&home, "demo-market").unwrap();
+        assert_eq!(
+            record.repo_url.as_deref(),
+            Some("https://github.com/acme/demo-market")
+        );
+
+        // npm 存在但 SHA-512 校验失败时，必须硬失败，不得回退到 zip
+        let tgz_bytes = make_tgz(&[("package/plugin.toml", SAMPLE_MANIFEST_V1.as_bytes())]);
+        let bad_packument = json!({
+            "dist-tags": { "latest": "0.2.0" },
+            "versions": {
+                "0.2.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/demo-market-0.2.0.tgz"),
+                        "integrity": "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+                    }
+                }
+            }
+        });
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/@kotone-plugins%2Fdemo-market".into(),
+                (200, bad_packument.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/tarballs/demo-market-0.2.0.tgz".into(),
+                (200, tgz_bytes, "application/octet-stream"),
+            );
+        }
+        let err = prepare_from_market("demo-market", &opts, None)
+            .await
+            .err()
+            .expect("SHA-512 mismatch must fail hard");
+        assert!(err.contains("SHA-512"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn fetch_catalog_falls_back_to_catalog_fallback_url_on_npm_404() {
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        let base = spawn_mock_server(routes.clone()).await;
+        let fallback_url = format!("{base}/fallback/registry.json");
+
+        let catalog = json!({
+            "version": 1,
+            "updated": "2026-12-08T00:00:00Z",
+            "plugins": [{
+                "id": "steam",
+                "name": "Steam",
+                "description": "Steam plugin",
+                "author": "l1veIn",
+                "version": "0.2.0"
+            }]
+        });
+        routes.lock().unwrap().insert(
+            "/fallback/registry.json".into(),
+            (200, catalog.to_string().into_bytes(), "application/json"),
+        );
+
+        let opts = MarketOptions {
+            registry: Some(base),
+            catalog_fallback_url: Some(fallback_url.clone()),
+            ..Default::default()
+        };
+        let (index, used_source) = fetch_catalog(&opts).await.unwrap();
+        assert_eq!(used_source, fallback_url);
+        assert_eq!(index.plugins.len(), 1);
+        assert_eq!(index.plugins[0].id, "steam");
     }
 }

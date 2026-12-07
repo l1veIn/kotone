@@ -126,7 +126,7 @@ pub struct CheckArgs {
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
-    /// 插件来源：本地文件夹 / .zip，npm 包（@scope/pkg 或 npm:pkg），或 GitHub 仓库（https://github.com/owner/repo）
+    /// 插件来源：市场 id（steam 或 market:steam）、本地文件夹 / .zip，npm 包（@scope/pkg 或 npm:pkg），或 GitHub 仓库（https://github.com/owner/repo）
     source: String,
     /// zip 的 sha256（不写就读旁边的 <文件名>.sha256）
     #[arg(long)]
@@ -440,6 +440,9 @@ async fn cmd_install(args: &InstallArgs) -> i32 {
         ..Default::default()
     };
     let result = match market::detect_source_kind(&args.source) {
+        DetectedSource::Market(id) => {
+            market::install_from_market(&home, &id, &opts, Some(&print_progress)).await
+        }
         DetectedSource::Local(path) => {
             market::install_from_local(&home, &path, &opts, Some(&print_progress))
         }
