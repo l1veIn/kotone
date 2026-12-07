@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.0-rc.21 — 2026-12-08
+
+「开黑语音」AI 变声（RVC v2 ONNX）与插件市场生态落地：
+
+- **「开黑语音」实时 AI 变声底座与 Dashboard**：新增进程隔离的动态 ONNX Runtime + DirectML（自动回退 CPU）推理 worker，避免与主进程静态 `sherpa-onnx` 符号冲突并实现主安装包零增重；支持 `vec-768-layer-12` / `fcpe` / `rmvpe` 底座按需下载（国内镜像优先 + SHA-256 校验）、固定 chunk + `extra` 上下文 + SOLA 重叠相加拼接、RMS 静音门限跳过推理及超时直通保护；支持本地 `.onnx` 声线导入/管理、按声线持久化参数、「关闭 / DSP 音效 / AI 变声（RVC）」三态切换以及对话/自动化切换声线。
+- **纯 Rust 多源插件市场与全生命周期管理**：内置零 Node.js 依赖的 npm 注册表（`npmmirror` 国内默认 + `npmjs` 切换/回退 + SHA-512 SRI 强制校验）、`@kotone-plugins/registry` 索引（含 GitHub raw 兜底）、GitHub Releases `.zip` + `.sha256` 直装、本地安装包与原子升级回滚/彻底卸载；`kotone-cli plugin` 补齐 `pack`、`market list`、`update`、`uninstall`；桌面端「插件」页新增「插件市场」视图与统一安装弹窗。
+- **官方首批第三方生态插件就绪**：将 `kotone-plugin-steam` 升级至 0.2 最新标准，并新增独立插件仓库 `kotone-plugin-obs`（OBS 控台与高光回放切片）及 `kotone-plugin-bilibili-live`（B站直播副驾：WBI 签名、Zlib/Brotli 二进制帧、防刷屏限流/屏蔽词与 SC 点歌/AI 嘴替自动化），三者均已发布 GitHub Release 并收录于 `kotone-plugins-registry`。
+
 ## 0.2.0-rc.20 — 2026-12-07
 
 界面全面升级、音乐播放器补全与代码架构减负：
