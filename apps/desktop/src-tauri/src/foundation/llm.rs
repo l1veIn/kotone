@@ -166,10 +166,18 @@ pub(crate) fn parse_json_reply(text: &str) -> Result<Value, String> {
     serde_json::from_str::<Value>(inner).map_err(|e| format!("模型返回的 JSON 格式不正确：{e}"))
 }
 
+fn is_tool_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && !name.ends_with('.')
+        && !name.contains("..")
+}
+
 fn validate_delegate_name(target: &str) -> Result<(), HostError> {
-    if !kotone_script::is_tool_name(target)
-        || kotone_core::catalog::capability::is_automation_tool(target)
-    {
+    if !is_tool_name(target) || kotone_core::catalog::capability::is_automation_tool(target) {
         return Err(HostError::InvalidArguments(format!(
             "llm.complete: 非法的目标工具名 {target}"
         )));

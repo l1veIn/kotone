@@ -1,17 +1,10 @@
-//! 升级到 0.2.0（ADR 072 搬迁表，ADR 068 第 4 步 6a）：以前存下的同传设置换成这个插件清单 `[settings]` 第 1 版。外壳启动时调
-//! （`crates/` 不依赖插件）。
+//! 升级到 0.2.0（ADR 072）：将旧版同传设置迁移为插件清单 `[settings]` 第 1 版，并提供已下线事件与旧卡片开关的升级说明。
 //!
-//! 老插件表不照清单存，`plugins.interpreter.settings` 的 `settingsVersion` 是 0（第 3 步 2b 留给 068 的“版本 0 的迁格式”）。以前
-//! 同传页面上存三样：`app`（听哪个程序）、`target`（译成什么）、`display`（气泡 / 弹幕）。[`plan`] 照 4a 网易云、5a 原神的先例
-//! （ADR 072“插件设置恢复默认、在‘变了什么’里列出来”）：
-//!
-//! - **听哪个程序**（`app`）：**照搬**（不恢复默认：填过 Discord.exe 的玩家点“开始”就该听 Discord，恢复成“现在的游戏”她就去听
-//!   游戏、队友在语音软件里说的一句都听不到——能用的突然不能用；待玩家定），记一笔。空的、读不懂的丢掉（按默认）。
-//! - **译成什么**（`target`）、**怎么显示**（`display`）：恢复默认（中文、气泡）。选过别的记一笔，玩家照着在「设置」里改回去。
-//! - 别的键（以前版本写的、程序不读的）去掉；Kotone 自己记的（`trusted` 这类保留名）不动。
-//! - 以前的推送开关 `plugins.interpreter.pushes.lines` 不在这里（插件的设置之外）：第 4 步 6c 删推送时外壳去掉它、关过的记一笔
-//!   （`apps/desktop/src-tauri/src/plugins/interpreter.rs`）。
-//! - 版本写成清单的版本：只跑一次（再跑 `settingsVersion` 已经不是 0，什么都不改）。
+//! 迁移规则：
+//! - `app`（听哪个程序）：保留有效值（避免恢复默认导致玩家原本配置的语音软件失效），无效值丢弃并按默认处理。
+//! - `target`（译成什么）、`display`（怎么显示）：恢复默认（中文、气泡），若原选过其他值则记录一条升级说明。
+//! - 其余未在清单声明的旧键移除；保留字段（`trusted`）不动。
+//! - 将 `settingsVersion` 写为 [`SETTINGS_VERSION`]，保证只迁移一次。
 
 use kotone_plugin::upgrade_note::{Kind, Said};
 use serde_json::{Map, Value};
@@ -25,24 +18,19 @@ pub const APP: &str = "app";
 pub const TARGET: &str = "target";
 pub const DISPLAY: &str = "display";
 
-/// 删掉的事件（第 4 步 6c，ADR 071 第 3 期“删掉的”）：以前每翻好一句发的“同传翻好一句”。玩家写的自动化拿它当触发的，升级时
-/// **不**改成每听到一句的 `interpreter.heard`（ADR 072 搬迁表：能一一对上才改名）——对不上：它的 `text` 是她翻好的译文，新事件的
-/// `text` 是听到的原话，也没有 `heard`；它只在她当同传时发，新事件听麦克风的也发。触发不改，记一笔（[`RETIRED_EVENT_NOTE`]，外壳
-/// `automation::rename_retired_events`，和游戏中心删掉的 `game.*` 同一次、只做一次）。
+/// 已下线事件（ADR 071）：旧版每翻好一句发出的 `interpreter.line`。
+/// 其 `text` 为译文且仅在同传模式触发，与按原话触发的 `interpreter.heard` 无法一一对应，
+/// 因此升级时不自动改写自动化触发器，仅记录一条说明（[`RETIRED_EVENT_NOTE`]）。
 pub const RETIRED_EVENTS: &[&str] = &["interpreter.line"];
-/// 上面那一笔里“为什么、现在用什么”的那半句。
-/// 那一笔算哪一类：变化（同传重做了，要每句做点什么改用新事件；第 4 步 10b 审查纠正，以前照“不会再发生”猜成了“恢复默认”）。
+/// 已下线事件在升级说明中的分类（事件结构已重做，归类为 `Changed`）。
 pub const RETIRED_EVENT_KIND: Kind = Kind::Changed;
 pub const RETIRED_EVENT_NOTE: &str = "同传重做了：译文由她用卡片显示，不再发“同传翻好一句”；要每听到一句就做点什么，改用“同传听到一句”（interpreter.heard，给的是听到的原话、不是译文）";
 
-/// Kotone 自己记在插件设置里的（`kotone_plugin::naming::RESERVED_SETTING_IDS`）：不是插件的设置，升级不动。
+/// Kotone 保留在插件设置中的字段名，升级时保持原样。
 const RESERVED: &[&str] = &["trusted"];
 
-/// 以前的推送开关 `plugins.interpreter.pushes.lines`（“这局的同传”，推送第 4 步 6c 删了，ADR 071 第 3 期）→ 玩家关过时“变了什么”
-/// 里记的一笔（ADR 072：推送开关关过的记一笔）。外壳照通用的搬法去掉开关、记这一笔（第 4 步 9e-1 从外壳挪来，一字没改）。
-///
-/// 要属实：她当同传时每一句都用 card 记进聊天里的“这局的同传”卡片（选了弹幕时 `floating = false`，悬浮窗不出那一行、只出弹幕，
-/// 聊天里照样记），没有开关能让聊天里不记。
+/// 旧版“这局的同传”卡片开关（`plugins.interpreter.pushes.lines`）关闭时的升级说明。
+/// 聊天中的卡片记录现由她统一写入（即使选择弹幕显示也会记录，弹幕仅控制悬浮窗显示），由外壳在清理旧开关时记录。
 pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[(
     "lines",
     "同传以前自己放的“这局的同传”卡片没有了，它的开关也去掉了：聊天里的“这局的同传”卡片现在由她记，同传时一直会记。你以前关过这张卡片，悬浮窗里只想出弹幕的话，在「插件」→「同传」→「设置」把“怎么显示”改成弹幕",
@@ -108,7 +96,7 @@ mod tests {
         (version, stored, plan)
     }
 
-    /// 0.1 / rc 存的：听的程序照搬、记一笔；译成的语言、怎么显示恢复默认、选过别的记一笔；别的键去掉、保留名不动；版本写成 1。
+    /// 保留有效的 `app`，其余重置为默认并记录说明；移除未声明旧键，保留字段不动，写入版本号 1。
     #[test]
     fn old_settings_keep_the_program_and_reset_the_rest() {
         let (version, stored, plan) = run(

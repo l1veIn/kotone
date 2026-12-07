@@ -1,9 +1,8 @@
 //! 地基的“听”给插件（第 4 步 6a；ADR 065 第 1 类 `listen_app`、ADR 056、ADR 071 两类工具的底子）：插件桥的
 //! `kotone/listen.start`（放行在宿主：只给内置插件、只在工具调用里、声明了扬声器 / 麦克风、插件开着、权限表“只读”让）走到这里。
 //!
-//! - **听程序**（`speaker`）：和伙伴的 `hearing.listen_app`（[`super::app_audio`]）同一条路——只录这几个程序的声音（进程回环，
-//!   不是麦克风）→ Silero VAD 切句（每个程序一个切句器，句子带着是哪个程序的）→ 识别（照现在的规则挑：[`super::app_audio`] 的
-//!   `listen_model`，本地模型没加载就先加载）；
+//! - **听程序**（`speaker`）：和伙伴的 `hearing.listen_app`（[`super::app_audio`]）共用 [`super::listen_core`] 管线——只录这几个程序的声音（进程回环，
+//!   不是麦克风）→ Silero VAD 切句（每个程序一个切句器，句子带着是哪个程序的）→ 识别（照现在的规则挑：[`super::listen_core::listen_model`]，本地模型没加载就先加载）；
 //! - **听麦克风**（`mic`）：玩家选的那个麦克风（普通采集，不开回声消除那一路，免得和通话抢）；照 ADR 056 让着呼叫和语音输入：
 //!   玩家按着说话键、在通话里、她在出声时这几块不收，还没说完的那一句也扔掉（切句器重来）；
 //! - 一句一句交给宿主（[`HeardSink`]），宿主发给开它的插件；不进伙伴的对话、不发 `voice.heard`（插件自己发它的事件）；
@@ -220,7 +219,7 @@ pub fn start(
     request: ListenRequest,
     sink: HeardSink,
 ) -> Result<ListenInfo, String> {
-    let model = super::app_audio::listen_model(app)?;
+    let model = super::listen_core::listen_model(app)?;
     let name = crate::plugins::host::builtin::name_of(plugin);
     let info = start_session(app, plugin, &name, request, sink, model)?;
     super::app_audio::refresh_bubble(app);
@@ -228,10 +227,10 @@ pub fn start(
     Ok(info)
 }
 
-/// 现在开始听的话用哪个识别、在不在线（插件桥 `kotone/listen.status`，第 4 步 6c：同传首页开始前写明识别能不能用）：和
-/// [`start`] 同一条规则挑（`app_audio::listen_model`），不录音、不加载模型、不发请求。用不了回原因（去哪儿下载、配好）。
+/// 现在开始听的话用哪个识别、在不在线（插件桥 `kotone/listen.status`）：和
+/// [`start`] 同一条规则挑（[`super::listen_core::listen_model`]），不录音、不加载模型、不发请求。用不了回原因（去哪儿下载、配好）。
 pub fn status(app: &AppHandle) -> Result<(String, bool), String> {
-    let model = super::app_audio::listen_model(app)?;
+    let model = super::listen_core::listen_model(app)?;
     Ok((model.model_id, !model.local))
 }
 
@@ -279,15 +278,6 @@ pub fn stop_local(app: &AppHandle) {
 pub fn stop_all() {
     let all: Vec<Session> = lock().drain().map(|(_, s)| s).collect();
     drop(all);
-}
-
-/// 宿主那边自己停了一路（识别起不来）：从表里去掉、告诉插件。
-#[cfg(feature = "vad-silero")]
-fn fail(app: &AppHandle, plugin: &str, session: &str, why: String) {
-    kotone_core::log::log(&format!(
-        "listen: plugin {plugin} {session} can't recognize: {why}"
-    ));
-    end(app, plugin, session, format!("听不了了：{why}"));
 }
 
 /// 宿主这边收掉一路（识别起不来、要听的程序都退出了）：从表里去掉、录音停掉、告诉插件（`reason`），气泡、状态表跟着变。
@@ -434,142 +424,48 @@ fn start_session(
     drop(tx);
     let source = request.source;
     let session = request.session.clone();
+    let gate = (source == ListenSource::Mic).then(|| {
+        let seg_app = app.clone();
+        let mut mic_gate = MicGate::default();
+        Box::new(move || match mic_gate.feed(microphone_busy(&seg_app)) {
+            Feed::Push => super::listen_core::ChunkAction::Push,
+            Feed::Skip => super::listen_core::ChunkAction::Skip,
+            Feed::Restart => super::listen_core::ChunkAction::Restart,
+        }) as Box<dyn FnMut() -> super::listen_core::ChunkAction + Send>
+    });
 
-    // 切好的句子；识别跟不上时最多攒 8 句，再多丢新的。
-    let (segments_tx, segments_rx) = mpsc::sync_channel::<Chunk>(8);
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-    let mut segmenters = Vec::new();
-    for _ in 0..apps.len().max(1) {
-        segmenters.push(kotone_stt::transcriber::Segmenter::new()?);
-    }
-    let seg_app = app.clone();
-    let seg_label = format!("{plugin} {session}");
-    let segment_worker = std::thread::Builder::new()
-        .name("kotone-plugin-listen-vad".into())
-        .spawn(move || {
-            let (mut samples, mut dropped, mut yielded) = (0usize, 0usize, 0usize);
-            let mut gate = MicGate::default();
-            let mut send = |index: usize, segment: Vec<f32>| {
-                if segments_tx.try_send((index, segment)).is_err() {
-                    dropped += 1;
-                }
-            };
-            while let Ok((index, chunk)) = rx.recv() {
-                if source == ListenSource::Mic {
-                    match gate.feed(microphone_busy(&seg_app)) {
-                        Feed::Skip => continue,
-                        Feed::Restart => {
-                            yielded += 1;
-                            match kotone_stt::transcriber::Segmenter::new() {
-                                Ok(fresh) => segmenters[0] = fresh,
-                                Err(e) => {
-                                    kotone_core::log::log(&format!("listen: {seg_label}: {e}"));
-                                    break;
-                                }
-                            }
-                        }
-                        Feed::Push => {}
-                    }
-                }
-                samples += chunk.len();
-                let Some(segmenter) = segmenters.get_mut(index) else {
-                    continue;
-                };
-                for segment in segmenter.push(&chunk) {
-                    send(index, segment);
-                }
-            }
-            for (index, segmenter) in segmenters.iter_mut().enumerate() {
-                for segment in segmenter.flush() {
-                    send(index, segment);
-                }
-            }
-            kotone_core::log::log(&format!(
-                "listen: {seg_label} heard {:.1}s of audio{}{}",
-                samples as f32 / 16_000.0,
-                if yielded > 0 {
-                    format!(", yielded the microphone {yielded} times")
-                } else {
-                    String::new()
-                },
-                if dropped > 0 {
-                    format!(", {dropped} sentences dropped (recognition too slow)")
-                } else {
-                    String::new()
-                }
-            ));
-        })
-        .map_err(|e| format!("无法启动切句线程：{e}"))?;
-
-    let worker_app = app.clone();
-    let worker_plugin = plugin.to_string();
-    let worker_session = session.clone();
     let worker_apps = apps.clone();
-    let worker_model = model.clone();
     let worker_sink = sink.clone();
-    let by = kotone_core::catalog::Caller::plugin(plugin);
-    let recognize_worker = std::thread::Builder::new()
-        .name("kotone-plugin-listen".into())
-        .spawn(move || {
-            // 等登记好再开始（失败时要能把自己从表里摘掉）。
-            if go_rx.recv().is_err() {
-                return;
-            }
-            let model = worker_model;
-            let fail = |why: String| fail(&worker_app, &worker_plugin, &worker_session, why);
-            if model.local && model.follows_selected {
-                if let Err(e) = super::app_audio::ensure_local_running(&worker_app) {
-                    return fail(e);
-                }
-            }
-            let engines = worker_app.state::<crate::SharedState>().engines.clone();
-            let Some(engine) = engines.get(&model.engine_id) else {
-                return fail(format!("这个版本没有 {} 这个识别", model.engine_id));
-            };
-            if model.local {
-                if let Err(e) = engine.warmup(&model.config) {
-                    return fail(e);
-                }
-            }
-            let (mut sentences, mut errors) = (0usize, 0usize);
-            while let Ok((index, segment)) = segments_rx.recv() {
-                // 在线识别的费用记给开这一路的插件（ADR 067）
-                let heard = kotone_core::usage::with_source(&by, || {
-                    kotone_stt::listen::recognize(engine, &model.config, &segment)
+    let fail_app = app.clone();
+    let fail_plugin = plugin.to_string();
+    let fail_session = session.clone();
+    let workers = super::listen_core::spawn_vad_and_stt_workers(
+        app,
+        rx,
+        super::listen_core::ListenWorkersConfig {
+            vad_thread_name: "kotone-plugin-listen-vad",
+            stt_thread_name: "kotone-plugin-listen",
+            vad_label: format!("{plugin} {session}"),
+            stt_label: format!("plugin {plugin} {session}"),
+            audio_from: None,
+            source_count: apps.len().max(1),
+            model: model.clone(),
+            caller: kotone_core::catalog::Caller::plugin(plugin),
+            gate,
+            on_heard: move |index, heard: kotone_stt::transcriber::Utterance| {
+                worker_sink(Hearing::Heard {
+                    app: worker_apps.get(index).cloned(),
+                    text: heard.text,
+                    language: Some(heard.language)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string),
                 });
-                match heard {
-                    Ok(Some(heard)) => {
-                        sentences += 1;
-                        worker_sink(Hearing::Heard {
-                            app: worker_apps.get(index).cloned(),
-                            text: heard.text,
-                            language: Some(heard.language)
-                                .filter(|l| !l.is_empty())
-                                .map(str::to_string),
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        errors += 1;
-                        if errors == 1 || errors % 10 == 0 {
-                            kotone_core::log::log(&format!(
-                                "listen: plugin {worker_plugin} {worker_session} recognition failed ({errors}): {e}"
-                            ));
-                        }
-                    }
-                }
-            }
-            kotone_core::log::log(&format!(
-                "listen: plugin {worker_plugin} {worker_session} {sentences} sentences with {}{}",
-                model.model_id,
-                if errors > 0 {
-                    format!(", {errors} failed")
-                } else {
-                    String::new()
-                }
-            ));
-        })
-        .map_err(|e| format!("无法启动识别线程：{e}"))?;
+            },
+            on_fail: move |why| {
+                end(&fail_app, &fail_plugin, &fail_session, format!("听不了了：{why}"));
+            },
+        },
+    )?;
 
     lock().insert(
         (plugin.to_string(), session.clone()),
@@ -581,10 +477,9 @@ fn start_session(
             owner: None,
             sink,
             _capture: capture,
-            _workers: vec![segment_worker, recognize_worker],
+            _workers: workers.release(),
         },
     );
-    let _ = go_tx.send(());
     // 听程序：要听的程序都退出了就收掉这一路、告诉插件（只在这一路开着时看）
     if source == ListenSource::Speaker {
         let (watch_app, watch_plugin, watch_session, watch_apps_list) = (

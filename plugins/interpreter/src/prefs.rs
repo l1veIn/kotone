@@ -1,6 +1,6 @@
 //! 同传首页上设的那几样（插件自己的设置 `plugins.interpreter.settings`：听哪个程序、译成什么、怎么显示、发言输出与翻译引擎）。
 //!
-//! 第 4 步 6c 从过渡那一层（`legacy.rs`，随 `interpreter.show` 删掉）搬过来：首页、`interpreter.status`、自带的自动化、升级都用它。
+//! 首页、`interpreter.status`、自带的自动化与升级共用这份读取与校验逻辑。
 
 use serde_json::{json, Value};
 
@@ -35,7 +35,7 @@ pub fn split_apps(text: &str) -> Vec<String> {
 }
 
 /// “听哪个程序”（设置 `app`）只能是进程名：一个或几个（逗号、顿号、空格隔开），每个 `xxx.exe`、1–60 个字、没有空白和
-/// `\ / : * ? " < > |`；空 = 现在的游戏。整理成用“, ”连起来的一串；写错的回原因（第 4 步 6b 审查：它会交给她，不能是一段话）。
+/// `\ / : * ? " < > |`；空 = 现在的游戏。整理成用“, ”连起来的一串；格式不对时返回错误原因（防止被注入长文本）。
 pub fn parse_apps(text: &str) -> Result<String, String> {
     let names = split_apps(text);
     if names.len() > MAX_APPS {

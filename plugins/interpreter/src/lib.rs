@@ -1,4 +1,4 @@
-//! 同传插件（ADR 021、038、071；ADR 068 第 4 步 6a 走插件桥；事件驱动重做）。
+//! 同传插件（ADR 021、038、068、071；走插件桥，事件驱动）。
 //!
 //! - **听**（[`listen`]）：`interpreter.speaker.start`（某几个程序的声音）、`interpreter.mic.start`（玩家的麦克风）、
 //!   `interpreter.stop`、`interpreter.status`。录音、切句、识别都是地基的（插件桥的 `kotone/listen.start`），插件
@@ -52,7 +52,7 @@ pub const OLD_PAGES: &[(&str, &str)] = &[
     ("ui://kotone/interpreter/home", HOME_PAGE),
     (OLD_LINES_PAGE, LINES_CARD),
 ];
-/// 6c 以前“这局的同传”推送的卡片地址。
+/// 旧版“这局的同传”卡片地址（迁移目标为 [`LINES_CARD`]）。
 pub const OLD_LINES_PAGE: &str = "ui://kotone/interpreter/lines";
 /// 地基输出 `card` 一行一行累积的那种卡片。
 pub const LINES_CARD: &str = "ui://kotone/companion/lines";
@@ -303,7 +303,7 @@ pub fn app_html(app: &str) -> String {
 mod tests {
     use super::*;
 
-    /// 清单按内置插件查没有错误；每个工具都有处理函数（SDK 起服务时查）；旧页面的设置字段、语言和 [`Prefs`] 一样。
+    /// 清单按内置插件校验无误；工具处理函数、旧页面迁移路径、配置字段及默认语言与 [`Prefs`] 一致。
     #[test]
     fn the_manifest_and_the_tools_agree() {
         let manifest = kotone_plugin::Manifest::from_toml(MANIFEST).unwrap();

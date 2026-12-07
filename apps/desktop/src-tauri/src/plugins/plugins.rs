@@ -2117,6 +2117,10 @@ visible_to = ["page"]
             "（网易云音乐插件：music.player、music.mode、music.seek）",
             "（网易云音乐插件：music.player）",
         ),
+        (
+            "（同传插件：interpreter.speaker.start、interpreter.mic.start、interpreter.stop）",
+            "（同传插件：interpreter.speaker.start、interpreter.speaker.read、interpreter.mic.start）",
+        ),
     ];
 
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的

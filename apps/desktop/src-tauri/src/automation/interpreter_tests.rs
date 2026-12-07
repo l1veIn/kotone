@@ -1,5 +1,5 @@
 //! 同传自带两条自动化（`listen.luau` 队友外语同传、`speak.luau` 我的发言同传）在真实脚本引擎和安排分发上的测试：
-//! - 事件触发元数据与参数（`interpreter.heard`，`mode = "queued"`）；
+//! - 事件触发元数据与参数（[`interpreter::EVENT_HEARD`]，`mode = "queued"`）；
 //! - `listen.luau`：快速跳过（空、纯标点/数字、单字杂音、已是目标语言）、`llm.complete` JSON 解析与防失控裁剪、`问你：` 前缀、
 //!   气泡/弹幕卡片输出、`interpreter.record` 回写；
 //! - `speak.luau`：快速跳过、目标语言优先级（`args.target` > `prefs.speakTarget` > `detectedTeammateLanguage` > 英语）、

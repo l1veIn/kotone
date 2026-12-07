@@ -1007,19 +1007,20 @@ mod tests {
         assert!(post.page.is_none());
     }
 
-    /// 第 4 步 6b 审查（以前 `interpreter.show` 写明“选了弹幕时不显示”）：玩家选了弹幕时同传只出弹幕、不出气泡——技能照设置给
-    /// `card` 带 `floating: false`，这张卡片只记进聊天、不在悬浮窗显示（`post_card` 照 [`shows_in_floating`] 定）；缺省照旧显示。
+    /// 玩家选了弹幕时同传只出弹幕、不出气泡——自带自动化 `listen.luau` 照 `prefs.display == "danmaku"` 给
+    /// `card` 带 `floating = false`，这张卡片只记进聊天、不在悬浮窗显示（`post_card` 照 [`shows_in_floating`] 定）；缺省照旧显示。
     #[test]
     fn a_card_with_floating_off_stays_out_of_the_floating_window() {
         use kotone_core::output::args::parse_card;
-        let skill = kotone_plugin_interpreter::SKILLS[0].1;
-        let danmaku = skill
-            .lines()
-            .find(|l| l.contains("**显示**"))
-            .expect("技能里写着怎么显示");
+        let listen_luau = kotone_plugin_interpreter::AUTOMATIONS
+            .iter()
+            .find(|(name, _)| *name == "listen.luau")
+            .expect("同传带有 listen.luau")
+            .1;
         assert!(
-            danmaku.contains("`danmaku` 时：`card` 加上 `floating: false`"),
-            "{danmaku}"
+            listen_luau.contains("prefs.display == \"danmaku\"")
+                && listen_luau.contains("floating = not is_danmaku"),
+            "listen.luau 应根据 danmaku 设置关闭悬浮窗卡片"
         );
         let quiet = parse_card(
             &json!({"summary": "他们从左边来", "key": "interpreter.match", "floating": false}),

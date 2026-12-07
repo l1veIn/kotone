@@ -77,23 +77,6 @@ fn default_app() -> Result<String, String> {
         .ok_or_else(|| "读不到前台程序的名字：指定 app".to_string())
 }
 
-/// 按现在的设置挑同传的识别，在线识别把连接（地址、模型、密钥）填好。插件听（[`super::plugin_listen`]）也照它挑。
-pub(super) fn listen_model(app: &AppHandle) -> Result<kotone_stt::listen::ListenModel, String> {
-    let shared = app.state::<crate::SharedState>();
-    let settings = shared.settings.read().unwrap().clone();
-    let mut model = kotone_stt::listen::listen_model(&settings, &shared.engines)?;
-    if !model.local {
-        // 和呼叫 / 语音输入同一份填法（kotone-core）
-        kotone_stt::hearing::stt::add_remote_connection(
-            &settings,
-            &model.engine_id,
-            &mut model.config,
-            Some(shared.secrets.as_ref()),
-        );
-    }
-    Ok(model)
-}
-
 /// `hearing.listen_app`（伙伴开始听）：`owner` 是调用它的会话。同一个会话再调用会先停掉旧的。
 /// `languages` 参数收下但不用：识别自动判语种（见 `kotone-agent` 里这个工具的说明）。
 pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, String> {
@@ -105,33 +88,13 @@ pub fn start(app: &AppHandle, owner: &str, arguments: &Value) -> Result<Value, S
     if trees == 0 {
         return Err(format!("{app_name} 没有在运行"));
     }
-    let model = listen_model(app)?;
+    let model = super::listen_core::listen_model(app)?;
     stop_owner(app, owner);
 
     let started = start_listener(app, owner, app_name, trees, model);
     // 谁在听变了：写进状态表的 kotone 命名空间（ADR 075 第 3 期）
     crate::foundation::catalog::live_changed();
     started
-}
-
-/// 本地模型没加载就先加载（和聊天页的呼叫按钮一样：玩家要用识别了，ADR 056）。在识别线程里调（会等）。
-#[cfg(feature = "vad-silero")]
-pub(super) fn ensure_local_running(app: &AppHandle) -> Result<(), String> {
-    use kotone_stt::hearing::local_model::LocalModelPhase;
-    if super::phase(app) == LocalModelPhase::Unloaded && !super::ready(app) {
-        kotone_core::log::log("listen: 本地模型没加载，先加载");
-        tauri::async_runtime::block_on(super::load(app))?;
-    }
-    for _ in 0..150 {
-        if super::ready(app) {
-            return Ok(());
-        }
-        if super::phase(app) == LocalModelPhase::Unloaded {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    Err("本地语音识别没启动起来".into())
 }
 
 #[cfg(feature = "vad-silero")]
@@ -144,118 +107,44 @@ fn start_listener(
 ) -> Result<Value, String> {
     use std::sync::mpsc;
 
-    let mut segmenter = kotone_stt::transcriber::Segmenter::new()?;
-    let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
+    let (tx, rx) = mpsc::sync_channel::<(usize, Vec<f32>)>(64);
     let capture = MultiCapture::start(
         &app_name,
         Box::new(move |chunk: &[f32]| {
             // 切句跟不上时丢最新的块，不阻塞录音线程。
-            let _ = tx.try_send(chunk.to_vec());
+            let _ = tx.try_send((0, chunk.to_vec()));
         }),
     )?;
-    // 切好的句子；识别跟不上（在线识别一句一两秒）时最多攒 8 句，再多丢新的。
-    let (segments_tx, segments_rx) = mpsc::sync_channel::<Vec<f32>>(8);
-    let (go_tx, go_rx) = mpsc::channel::<()>();
-
-    let (seg_owner, seg_name) = (owner.to_string(), app_name.clone());
-    let segment_worker = std::thread::Builder::new()
-        .name("kotone-listen-vad".into())
-        .spawn(move || {
-            // 录音停了（Listener 被丢弃）发送端随之关闭，这里结束。
-            let (mut samples, mut peak, mut dropped) = (0usize, 0f32, 0usize);
-            let mut send = |segment: Vec<f32>| {
-                if segments_tx.try_send(segment).is_err() {
-                    dropped += 1;
-                }
-            };
-            while let Ok(chunk) = rx.recv() {
-                samples += chunk.len();
-                peak = chunk.iter().fold(peak, |m, x| m.max(x.abs()));
-                segmenter.push(&chunk).into_iter().for_each(&mut send);
-            }
-            segmenter.flush().into_iter().for_each(&mut send);
-            kotone_core::log::log(&format!(
-                "listen: {seg_owner} heard {:.1}s of audio from {seg_name} (peak {peak:.2}){}",
-                samples as f32 / 16_000.0,
-                if dropped > 0 {
-                    format!(", {dropped} sentences dropped (recognition too slow)")
-                } else {
-                    String::new()
-                }
-            ));
-        })
-        .map_err(|e| format!("无法启动切句线程：{e}"))?;
 
     let worker_app = app.clone();
     let worker_owner = owner.to_string();
     let worker_name = app_name.clone();
-    let worker_model = model.clone();
-    let by = listener_source(app, owner);
-    let recognize_worker = std::thread::Builder::new()
-        .name("kotone-listen".into())
-        .spawn(move || {
-            // 等登记好再开始（失败时要能把自己从表里摘掉）。
-            if go_rx.recv().is_err() {
-                return;
-            }
-            let model = worker_model;
-            let fail = |why: String| {
-                kotone_core::log::log(&format!("listen: {worker_owner} can't recognize: {why}"));
+    let fail_app = app.clone();
+    let fail_owner = owner.to_string();
+    let workers = super::listen_core::spawn_vad_and_stt_workers(
+        app,
+        rx,
+        super::listen_core::ListenWorkersConfig {
+            vad_thread_name: "kotone-listen-vad",
+            stt_thread_name: "kotone-listen",
+            vad_label: owner.to_string(),
+            stt_label: owner.to_string(),
+            audio_from: Some(app_name.clone()),
+            source_count: 1,
+            model: model.clone(),
+            caller: listener_source(app, owner),
+            gate: None,
+            on_heard: move |_, heard| publish(&worker_app, &worker_owner, &worker_name, &heard),
+            on_fail: move |why| {
                 crate::companion::agent::deliver_listen_note(
-                    &worker_app,
-                    &worker_owner,
+                    &fail_app,
+                    &fail_owner,
                     &format!("（同传的监听停了：{why}）"),
                 );
-                stop_owner(&worker_app, &worker_owner);
-            };
-            if model.local && model.follows_selected {
-                if let Err(e) = ensure_local_running(&worker_app) {
-                    return fail(e);
-                }
-            }
-            let engines = worker_app.state::<crate::SharedState>().engines.clone();
-            let Some(engine) = engines.get(&model.engine_id) else {
-                return fail(format!("这个版本没有 {} 这个识别", model.engine_id));
-            };
-            if model.local {
-                // 本体已经加载了同一份时直接用（offline_sherpa 按模型缓存），否则现在加载。
-                if let Err(e) = engine.warmup(&model.config) {
-                    return fail(e);
-                }
-            }
-            let (mut sentences, mut errors) = (0usize, 0usize);
-            while let Ok(segment) = segments_rx.recv() {
-                // 在线识别的费用记给开这个监听的（ADR 067；识别在这个线程里同步做完）
-                let heard = kotone_core::usage::with_source(&by, || {
-                    kotone_stt::listen::recognize(engine, &model.config, &segment)
-                });
-                match heard {
-                    Ok(Some(heard)) => {
-                        sentences += 1;
-                        publish(&worker_app, &worker_owner, &worker_name, &heard);
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        errors += 1;
-                        if errors == 1 || errors % 10 == 0 {
-                            kotone_core::log::log(&format!(
-                                "listen: {worker_owner} recognition failed ({errors}): {e}"
-                            ));
-                        }
-                    }
-                }
-            }
-            kotone_core::log::log(&format!(
-                "listen: {worker_owner} {sentences} sentences with {}{}",
-                model.model_id,
-                if errors > 0 {
-                    format!(", {errors} failed")
-                } else {
-                    String::new()
-                }
-            ));
-        })
-        .map_err(|e| format!("无法启动识别线程：{e}"))?;
+                stop_owner(&fail_app, &fail_owner);
+            },
+        },
+    )?;
 
     state(app)
         .ok_or("监听尚未就绪")?
@@ -268,10 +157,9 @@ fn start_listener(
                 app_name: app_name.clone(),
                 local: model.local,
                 _capture: capture,
-                _workers: vec![segment_worker, recognize_worker],
+                _workers: workers.release(),
             },
         );
-    let _ = go_tx.send(());
     kotone_core::log::log(&format!(
         "listen: {owner} listens to {app_name} ({trees} processes) with {}{}",
         model.model_id,

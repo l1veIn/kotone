@@ -10,6 +10,7 @@
 
 pub mod app_audio;
 pub mod commands;
+mod listen_core;
 pub mod plugin_listen;
 pub mod wake;
 

@@ -26,7 +26,7 @@ description: 同传：玩家说“帮我跑同传 / 翻译队友 / 翻我说的�
 - 如果模型 Key 缺失或无效，提醒玩家到「设置 → API 连接」配置连接和 Key。
 - 如果工具返回“插件关着”或“插件没在运行”，说明同传插件已被关闭、录音已经停了，回一句“同传停了：同传插件关着”并结束，**不要重试**。
 
-## 事件参考
+## 事件
 
 - `interpreter.heard`：听到一句（`text`、`source`、`app`、`language`、`session`、`atMs`、`history`、`recent`）。
 - `interpreter.stopped`：任一路停听（`session`、`source`、`reason`、`apps`）。
