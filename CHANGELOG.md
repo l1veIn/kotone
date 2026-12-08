@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0-rc.26 — 2026-12-08
+
+插件市场图标全局统一：
+
+- **统一插件市场图标展示**：[PluginLogo.svelte](file:///c:/Users/A/Desktop/kotone/apps/desktop/src/lib/components/plugins/PluginLogo.svelte) 在内置 `logo.svg` 之外优先读取 `$marketListStore` 中带 `data:image/` 校验的市场官方图标，使「插件」已安装卡片、插件详情弹窗、第三方插件顶栏、消息角标与悬浮窗同步展示最新官方/自定义矢量图标；[RemotePluginPage.svelte](file:///c:/Users/A/Desktop/kotone/apps/desktop/src/lib/components/plugins/RemotePluginPage.svelte) 补充首次挂载拉取市场索引逻辑，并新增 Playwright 回归测试覆盖全链路图标展示。
+
 ## 0.2.0-rc.25 — 2026-12-08
 
 快捷轮盘增量配槽工具、`kotone.companion` 世界状态与配置技能刷新：
