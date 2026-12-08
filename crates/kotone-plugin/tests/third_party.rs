@@ -1464,11 +1464,14 @@ async fn detaching_wins_over_a_pending_switch_and_never_removes_a_newer_registra
     }))
     .unwrap();
     let old = Server::attach(&rig.host, "twin", Ok(spec.clone()), no_keys());
+    assert!(!old.is_detached());
     let old_serial = rig.host.serial("twin").unwrap();
     old.detach().await;
+    assert!(old.is_detached());
     assert!(rig.host.status("twin").is_none(), "拆掉了");
     // 同名新加一份；旧的再拆、再“换登记”都碰不到它
     let new = Server::attach(&rig.host, "twin", Ok(spec), no_keys());
+    assert!(!new.is_detached());
     let new_serial = rig.host.serial("twin").unwrap();
     assert_ne!(old_serial, new_serial);
     old.detach().await;

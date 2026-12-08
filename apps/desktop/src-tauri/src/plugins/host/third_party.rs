@@ -506,13 +506,15 @@ pub async fn reload(app: &AppHandle) -> Result<(), String> {
         problems,
     };
     let old = plugins();
-    // 先拿掉不要了的（配置变了、删掉了）：同一个 id 的新配置要在宿主里重新登记
-    let same_spec =
-        |p: &RemotePlugin, spec: &Result<ServerSpec, String>| match (p.server().spec(), spec) {
-            (Ok(a), Ok(b)) => a == b,
-            (Err(a), Err(b)) => a == b,
-            _ => false,
-        };
+    // 先拿掉不要了的（配置变了、删掉了、或者已 detach 需重建的，例如市场升级前停掉了旧进程）
+    let same_spec = |p: &RemotePlugin, spec: &Result<ServerSpec, String>| {
+        !p.server().is_detached()
+            && match (p.server().spec(), spec) {
+                (Ok(a), Ok(b)) => a == b,
+                (Err(a), Err(b)) => a == b,
+                _ => false,
+            }
+    };
     let gone: Vec<Arc<RemotePlugin>> = old
         .iter()
         .filter(|p| {

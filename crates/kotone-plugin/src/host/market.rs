@@ -1645,6 +1645,10 @@ pub fn commit_prepared(
         format!("写不了 {}：{e}", meta_path.display())
     })?;
 
+    if upgraded {
+        let _ = std::fs::remove_file(plugin_root.join(CACHE_FILE));
+    }
+
     guard.commit();
 
     emit(
@@ -2384,9 +2388,10 @@ description = "测试用 v2"
         assert_eq!(installed.version, "0.2.0");
         assert!(installed.command.as_deref().unwrap().ends_with("demo-market.exe"));
 
-        // 写一点用户数据验证升级后保留
+        // 写一点用户数据与旧版工具清单缓存验证：升级后保留 data/ 且清掉过期 remote-cache.json
         std::fs::create_dir_all(home.join("plugins/demo-market/data")).unwrap();
         std::fs::write(home.join("plugins/demo-market/data/state.json"), "{}").unwrap();
+        std::fs::write(home.join("plugins/demo-market").join(CACHE_FILE), "{}").unwrap();
 
         // 升级到 v2
         let release_v2 = json!({
@@ -2415,6 +2420,7 @@ description = "测试用 v2"
         assert_eq!(upgraded.previous_version.as_deref(), Some("0.2.0"));
         assert_eq!(upgraded.version, "0.3.0");
         assert!(home.join("plugins/demo-market/data/state.json").is_file());
+        assert!(!home.join("plugins/demo-market").join(CACHE_FILE).exists());
 
         // 若新包校验失败，旧包 0.3.0 完好保留，不留残留 .backup-* 目录
         let release_bad = json!({

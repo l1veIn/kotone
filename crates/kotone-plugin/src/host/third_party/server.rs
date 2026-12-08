@@ -824,6 +824,11 @@ impl Server {
         }
     }
 
+    /// 是否已经从宿主里拆掉（[`Server::detach`] 后不可再复用，重载时必须重新 [`Server::attach`]）。
+    pub fn is_detached(&self) -> bool {
+        self.lock().detached
+    }
+
     /// 删掉这个插件时清干净（[`super::forget`]）：装进来的包、记着的工具清单、它经桥存的凭据。数据目录 `data/` 不动（ADR 065
     /// 没写删插件时删不删，待玩家定）。要先 [`Server::detach`]。
     pub fn purge(&self) {
