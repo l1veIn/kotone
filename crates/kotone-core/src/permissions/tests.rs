@@ -1230,7 +1230,12 @@ fn llm_complete_follows_caller_rules() {
         .with_effect(cap.effect)
         .with_bindable(true);
 
-    let builtin_prog = Caller::automation("interpreter.translate", Author::Plugin { id: "interpreter".into() });
+    let builtin_prog = Caller::automation(
+        "interpreter.translate",
+        Author::Plugin {
+            id: "interpreter".into(),
+        },
+    );
     let third_party_prog = Caller::automation("tp.auto", Author::Plugin { id: "tp".into() });
     let player_prog = Caller::automation("user.auto", Author::Player);
     let her = Caller::companion();
@@ -1261,20 +1266,32 @@ fn llm_complete_follows_caller_rules() {
     );
 
     // Third-party plugin automation: unaccepted -> Deny; accepted -> Ask (Confirm)
-    assert!(matches!(table.decide(&third_party_prog, &req), Decision::Deny { .. }));
+    assert!(matches!(
+        table.decide(&third_party_prog, &req),
+        Decision::Deny { .. }
+    ));
     table.plugin_automations.get_mut("tp").unwrap().accepted = true;
-    assert!(matches!(table.decide(&third_party_prog, &req), Decision::Ask { .. }));
+    assert!(matches!(
+        table.decide(&third_party_prog, &req),
+        Decision::Ask { .. }
+    ));
     assert!(matches!(
         table.program_standing(&third_party_prog, &req, None, true),
         Standing::Confirm { .. }
     ));
 
     // User automation, companion, external agent follow llm-request default Ask
-    assert!(matches!(table.decide(&player_prog, &req), Decision::Ask { .. }));
+    assert!(matches!(
+        table.decide(&player_prog, &req),
+        Decision::Ask { .. }
+    ));
     assert!(matches!(
         table.program_standing(&player_prog, &req, None, true),
         Standing::Confirm { .. }
     ));
     assert!(matches!(table.decide(&her, &req), Decision::Ask { .. }));
-    assert!(matches!(table.decide(&external, &req), Decision::Ask { .. }));
+    assert!(matches!(
+        table.decide(&external, &req),
+        Decision::Ask { .. }
+    ));
 }

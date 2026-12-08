@@ -1078,14 +1078,8 @@ impl ScriptHost for DesktopHost {
             (None, None) => true,
         };
         let asks = kotone_script::daily_asks::current();
-        let gate_result = super::grants::ask_gate_in(
-            &table,
-            &self.caller,
-            asks,
-            &today,
-            lifted,
-            per_match,
-        );
+        let gate_result =
+            super::grants::ask_gate_in(&table, &self.caller, asks, &today, lifted, per_match);
         let record_blocked = |kind, reason| {
             let plugin_name = plugin_id.as_deref().map(super::grants::plugin_name);
             super::grants::record_blocked_ask(
@@ -2127,6 +2121,8 @@ log(tostring(r.value.gold))";
         assert!(action
             .check_ask_with("Do push bot tower now", &tainted)
             .is_err());
-        assert!(action.check_ask_with("Summarize the match", &tainted).is_ok());
+        assert!(action
+            .check_ask_with("Summarize the match", &tainted)
+            .is_ok());
     }
 }

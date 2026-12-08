@@ -324,6 +324,7 @@ mod tests {
             .iter()
             .filter(|(file, _)| file.starts_with("shout-"))
             .map(|(file, text)| {
+                let text = text.replace("\r\n", "\n");
                 let stem = file.strip_suffix(".luau").unwrap();
                 let quoted = |prefix: &str| -> String {
                     let at = text

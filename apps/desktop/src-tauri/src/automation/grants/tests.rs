@@ -921,7 +921,9 @@ fn builtin_unlimited_bypasses_per_match_and_daily_while_capped_or_third_party_en
     );
     let fresh_asks = DailyAsks::load(tempfile::tempdir().unwrap().path());
     assert_eq!(
-        super::ask_gate_in(&capped, &builtin_caller, &fresh_asks, TODAY, false, || false),
+        super::ask_gate_in(&capped, &builtin_caller, &fresh_asks, TODAY, false, || {
+            false
+        }),
         Ok(false),
         "手动设限的内置插件恢复每局/每小时保护"
     );
@@ -952,7 +954,10 @@ fn builtin_unlimited_bypasses_per_match_and_daily_while_capped_or_third_party_en
         None,
     )
     .unwrap();
-    assert_eq!(third_party_unlimited.plugin_automations["hello"].ask_limit(), None);
+    assert_eq!(
+        third_party_unlimited.plugin_automations["hello"].ask_limit(),
+        None
+    );
     let hello_caller = hello_program("greet-ask");
     assert_eq!(
         super::ask_gate_in(
@@ -1010,7 +1015,10 @@ fn ask_quota_state_deduplicates_and_handles_decisions() {
     assert_eq!(first.id, second.id);
     assert_eq!(state.list().len(), 1);
     assert_eq!(state.list()[0].prompt_preview, "第二句更新后的内容");
-    assert_eq!(state.list()[0].limit_kind, super::AskQuotaLimitKind::PerMatch);
+    assert_eq!(
+        state.list()[0].limit_kind,
+        super::AskQuotaLimitKind::PerMatch
+    );
 
     // allow_once：标记 allowed_once 并返回待发送请求，不写入 lifted_today
     let req = state
@@ -1049,7 +1057,11 @@ fn ask_quota_state_deduplicates_and_handles_decisions() {
     let dir = tempfile::tempdir().unwrap();
     let asks = DailyAsks::load(dir.path());
     let mut table = third_party(true, &[output::ASK]);
-    table.plugin_automations.get_mut("hello").unwrap().asks_per_day = Some(1);
+    table
+        .plugin_automations
+        .get_mut("hello")
+        .unwrap()
+        .asks_per_day = Some(1);
     let caller = hello_program("greet-ask");
     assert_eq!(
         super::ask_gate_in(&table, &caller, &asks, TODAY, false, || true),

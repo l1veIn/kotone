@@ -281,14 +281,8 @@ pub(super) async fn deliver_voice_reply_mirrored(
     let speak_text = text.clone();
     crate::bubble::say(app, &text, || async {
         if let Some(turn) = turn {
-            result = output::deliver_in_turn_mirrored(
-                &speak_app,
-                turn,
-                slot,
-                kinds,
-                mirror_device,
-            )
-            .await;
+            result = output::deliver_in_turn_mirrored(&speak_app, turn, slot, kinds, mirror_device)
+                .await;
         } else if !kinds.is_empty() {
             result = output::deliver(&speak_app, speak_text, kinds, output::By::Her).await;
         }

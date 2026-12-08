@@ -619,8 +619,18 @@ pub(super) async fn turn(
     child: Option<&ChildSpec>,
     voice: Option<&Arc<crate::companion::voice_reply::VoiceTurn>>,
 ) -> StopReason {
-    turn_with_channel_share(app, conversation, user, entry, cancel, inbox, child, voice, None)
-        .await
+    turn_with_channel_share(
+        app,
+        conversation,
+        user,
+        entry,
+        cancel,
+        inbox,
+        child,
+        voice,
+        None,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]

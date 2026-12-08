@@ -607,7 +607,11 @@ fn every_player_facing_text_has_an_english_translation() {
         assert_eq!(app.matches(cs2::MESSAGES_SLOT).count(), 1);
         assert!(!html.contains(cs2::MESSAGES_SLOT));
         let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-        let end = start + html[start..].find(";\n").unwrap();
+        let end = start
+            + html[start..]
+                .find(";\r\n")
+                .or_else(|| html[start..].find(";\n"))
+                .unwrap();
         let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
         assert_eq!(embedded["en"]["下包倒数"], "Bomb countdown");
         assert_eq!(embedded["en"]["这一局"], "This match");

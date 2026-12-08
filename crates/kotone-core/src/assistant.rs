@@ -188,10 +188,7 @@ impl ChannelShareWakeConfig {
         }
         for proc in &self.processes {
             let trimmed = proc.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > 128
-                || trimmed.contains(['/', '\\', '\0'])
-            {
+            if trimmed.is_empty() || trimmed.len() > 128 || trimmed.contains(['/', '\\', '\0']) {
                 return Err(
                     "频道共享的程序名无效（应为不含路径的可执行文件名，如 Discord.exe）".into(),
                 );

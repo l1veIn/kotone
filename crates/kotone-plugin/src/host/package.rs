@@ -297,9 +297,7 @@ pub fn pack_dir(src: &Path, out_dir: &Path) -> Result<Packed, String> {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         write_dir_to_zip(src, src, &mut writer, options, &mut count)?;
-        writer
-            .finish()
-            .map_err(|e| format!("写 zip 失败：{e}"))?;
+        writer.finish().map_err(|e| format!("写 zip 失败：{e}"))?;
     }
     if zip_path.exists() {
         let _ = std::fs::remove_file(&zip_path);
@@ -361,8 +359,8 @@ fn write_dir_to_zip<W: Write + std::io::Seek>(
             writer
                 .start_file(&rel, options)
                 .map_err(|e| format!("写 zip 项 {rel} 失败：{e}"))?;
-            let data = std::fs::read(&path)
-                .map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+            let data =
+                std::fs::read(&path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
             writer
                 .write_all(&data)
                 .map_err(|e| format!("写 zip 项 {rel} 失败：{e}"))?;

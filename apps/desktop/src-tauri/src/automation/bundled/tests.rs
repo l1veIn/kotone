@@ -696,11 +696,7 @@ const USES_THE_GAME_WINDOW: &[(&str, &str, &str)] = &[
         "resend-last",
         "重发最近一条：chat() 把上一句再发到游戏聊天",
     ),
-    (
-        "interpreter",
-        "speak",
-        "我的发言同传：chat() 发到游戏聊天",
-    ),
+    ("interpreter", "speak", "我的发言同传：chat() 发到游戏聊天"),
 ];
 
 /// 自己往游戏里按键、打字、点鼠标的内置插件自带自动化（[`kotone_script::library::presses_keys`]，插件带的要玩家确认这一条）：

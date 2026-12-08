@@ -696,13 +696,16 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
 }
 
 fn radial_submenu_child_action_schema() -> serde_json::Value {
-    object(&["type"], json!({
-        "type": {"enum": ["empty", "automation", "tool", "ask"]},
-        "id": {"type": "string", "maxLength": 128},
-        "name": {"type": "string", "maxLength": 128},
-        "args": {"type": "object"},
-        "text": {"type": "string", "maxLength": 200}
-    }))
+    object(
+        &["type"],
+        json!({
+            "type": {"enum": ["empty", "automation", "tool", "ask"]},
+            "id": {"type": "string", "maxLength": 128},
+            "name": {"type": "string", "maxLength": 128},
+            "args": {"type": "object"},
+            "text": {"type": "string", "maxLength": 200}
+        }),
+    )
 }
 
 fn radial_set_slot_action_schema() -> serde_json::Value {
@@ -716,19 +719,22 @@ fn radial_set_slot_action_schema() -> serde_json::Value {
             "action": radial_submenu_child_action_schema()
         }
     });
-    object(&["type"], json!({
-        "type": {"enum": ["automation", "tool", "ask", "submenu"]},
-        "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=automation 时的自动化 ID"},
-        "name": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=tool 时的工具名"},
-        "args": {"type": "object", "description": "type=automation / tool 时的参数对象"},
-        "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "type=ask 时对她说的话"},
-        "title": {"type": "string", "maxLength": 40, "description": "type=submenu 时的子轮盘标题"},
-        "slotCount": {"type": "integer", "enum": [4, 6, 8], "description": "type=submenu 时的扇区数（4 / 6 / 8，缺省 6）"},
-        "slots": {
-            "type": "array",
-            "maxItems": 8,
-            "description": "type=submenu 时的子槽位列表；修改已有子轮盘标题/扇区数时留空可保留原槽位",
-            "items": child_slot
-        }
-    }))
+    object(
+        &["type"],
+        json!({
+            "type": {"enum": ["automation", "tool", "ask", "submenu"]},
+            "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=automation 时的自动化 ID"},
+            "name": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=tool 时的工具名"},
+            "args": {"type": "object", "description": "type=automation / tool 时的参数对象"},
+            "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "type=ask 时对她说的话"},
+            "title": {"type": "string", "maxLength": 40, "description": "type=submenu 时的子轮盘标题"},
+            "slotCount": {"type": "integer", "enum": [4, 6, 8], "description": "type=submenu 时的扇区数（4 / 6 / 8，缺省 6）"},
+            "slots": {
+                "type": "array",
+                "maxItems": 8,
+                "description": "type=submenu 时的子槽位列表；修改已有子轮盘标题/扇区数时留空可保留原槽位",
+                "items": child_slot
+            }
+        }),
+    )
 }

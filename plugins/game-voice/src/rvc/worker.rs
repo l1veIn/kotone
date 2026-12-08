@@ -160,7 +160,7 @@ impl<'a> BinReader<'a> {
         }
         let raw = self.take(count * 4)?;
         let mut out = Vec::with_capacity(count);
-        for chunk in raw.chunks_exact(4) {
+        for chunk in raw.as_chunks::<4>().0 {
             out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
         }
         Ok(out)
@@ -415,8 +415,8 @@ pub struct RvcWorkerClient {
 
 impl RvcWorkerClient {
     pub fn spawn(cfg: &WorkerLaunchConfig) -> Result<Self, String> {
-        let exe = std::env::current_exe()
-            .map_err(|e| format!("获取当前可执行文件路径失败：{e}"))?;
+        let exe =
+            std::env::current_exe().map_err(|e| format!("获取当前可执行文件路径失败：{e}"))?;
         let mut cmd = Command::new(exe);
         cmd.arg("__rvc-worker")
             .stdin(Stdio::piped())
@@ -793,7 +793,10 @@ pub fn worker_main(_args: &[String]) -> i32 {
             Ok(Some(f)) => f,
             Ok(None) => break,
             Err(e) => {
-                let _ = write_frame(&mut writer, &encode_response(&WorkerResponse::Error { message: e }));
+                let _ = write_frame(
+                    &mut writer,
+                    &encode_response(&WorkerResponse::Error { message: e }),
+                );
                 return 1;
             }
         };
@@ -801,7 +804,10 @@ pub fn worker_main(_args: &[String]) -> i32 {
         let req = match decode_request(&frame) {
             Ok(r) => r,
             Err(e) => {
-                let _ = write_frame(&mut writer, &encode_response(&WorkerResponse::Error { message: e }));
+                let _ = write_frame(
+                    &mut writer,
+                    &encode_response(&WorkerResponse::Error { message: e }),
+                );
                 continue;
             }
         };

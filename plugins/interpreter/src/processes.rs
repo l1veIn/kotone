@@ -122,10 +122,7 @@ pub fn scan_from(running_exes: &[String], game_library: Option<&Value>) -> Vec<P
                 else {
                     continue;
                 };
-                let label = entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(game_id);
+                let label = entry.get("name").and_then(Value::as_str).unwrap_or(game_id);
                 let is_fg = foreground_id == Some(game_id);
                 if let Some(procs) = entry.get("processNames").and_then(Value::as_array) {
                     for proc_name in procs.iter().filter_map(Value::as_str) {

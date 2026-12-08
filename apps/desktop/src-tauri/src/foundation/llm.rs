@@ -136,7 +136,9 @@ fn validate_args(args: Value) -> Result<ValidatedArgs, HostError> {
         .tool
         .as_deref()
         .map(str::trim)
-        .filter(|t| !t.is_empty() && *t != kotone_core::catalog::host::foundation::TOOL_LLM_COMPLETE)
+        .filter(|t| {
+            !t.is_empty() && *t != kotone_core::catalog::host::foundation::TOOL_LLM_COMPLETE
+        })
         .map(str::to_string);
 
     Ok(ValidatedArgs {
@@ -332,7 +334,11 @@ fn normalize_tool_reply(
 }
 
 /// 执行 `llm.complete`。
-pub(crate) async fn complete(app: &AppHandle, args: Value, caller: &Caller) -> super::catalog::HostResult {
+pub(crate) async fn complete(
+    app: &AppHandle,
+    args: Value,
+    caller: &Caller,
+) -> super::catalog::HostResult {
     let validated = validate_args(args)?;
 
     if let Some(ref target) = validated.delegate_tool {
@@ -374,8 +380,8 @@ pub(crate) async fn complete(app: &AppHandle, args: Value, caller: &Caller) -> s
         .read()
         .unwrap()
         .clone();
-    let connection = crate::companion::companion::connection_ready(app, &settings)
-        .map_err(HostError::Failed)?;
+    let connection =
+        crate::companion::companion::connection_ready(app, &settings).map_err(HostError::Failed)?;
 
     let mut messages = Vec::with_capacity(validated.messages.len() + 2);
     if let Some(system) = validated.system {
@@ -501,11 +507,11 @@ mod tests {
             parse_json_reply("```json\n{\"a\": 1}\n```").unwrap(),
             json!({"a": 1})
         );
+        assert_eq!(parse_json_reply("```\n[1, 2]\n```").unwrap(), json!([1, 2]));
         assert_eq!(
-            parse_json_reply("```\n[1, 2]\n```").unwrap(),
-            json!([1, 2])
+            parse_json_reply("{\"ok\":true}").unwrap(),
+            json!({"ok": true})
         );
-        assert_eq!(parse_json_reply("{\"ok\":true}").unwrap(), json!({"ok": true}));
         assert!(parse_json_reply("not json").is_err());
     }
 
@@ -569,11 +575,7 @@ mod tests {
         .is_err());
 
         // Disabled plugin rejected
-        settings
-            .plugins
-            .entry("mock".into())
-            .or_default()
-            .enabled = Some(false);
+        settings.plugins.entry("mock".into()).or_default().enabled = Some(false);
         let llm_spec = &plugin.tools()[0];
         assert!(validate_delegate_target(
             "mock.llm",

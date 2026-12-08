@@ -422,8 +422,7 @@ pub fn kotone_schema() -> NamespaceSchema {
     properties["hearing"]["description"] = json!("听（语音识别）准备好没有、谁在听");
     properties["hearing"]["properties"]["ready"]["description"] = json!("听准备好了");
     properties["companion"]["description"] = json!("当前角色、忙碌状态与最近一次互动时间");
-    properties["companion"]["properties"]["lastUserMessageAtMs"]["unit"] =
-        json!("Unix 时间，毫秒");
+    properties["companion"]["properties"]["lastUserMessageAtMs"]["unit"] = json!("Unix 时间，毫秒");
     properties["companion"]["properties"]["lastProactiveAtMs"]["unit"] = json!("Unix 时间，毫秒");
     NamespaceSchema::new(
         KOTONE,
@@ -1191,7 +1190,10 @@ mod tests {
         assert_eq!(truncated.chars().count(), MAX_PERSONA_SUMMARY_CHARS);
         assert!(truncated.ends_with('…'));
         assert_eq!(
-            truncated.chars().take(MAX_PERSONA_SUMMARY_CHARS - 1).collect::<String>(),
+            truncated
+                .chars()
+                .take(MAX_PERSONA_SUMMARY_CHARS - 1)
+                .collect::<String>(),
             "鱼".repeat(MAX_PERSONA_SUMMARY_CHARS - 1)
         );
     }

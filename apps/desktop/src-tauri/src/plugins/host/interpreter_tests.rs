@@ -261,7 +261,10 @@ fn the_old_manifest_parts_carry_over() {
     assert!(m.games.is_empty());
     // 新清单：“听到一句”（不可信、不给外部 Agent）和“同传已停止”（可信、不给外部 Agent）
     let names: Vec<&str> = bridge.events.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, [interpreter::EVENT_HEARD, interpreter::EVENT_STOPPED]);
+    assert_eq!(
+        names,
+        [interpreter::EVENT_HEARD, interpreter::EVENT_STOPPED]
+    );
     let heard = &bridge.events[0];
     assert!(heard.untrusted && !heard.external);
     let stopped = &bridge.events[1];
@@ -398,7 +401,10 @@ async fn a_switched_off_interpreter_answers_not_running_and_the_skill_says_stop(
     let (scope, _end) = Scope::new(&Caller::companion());
     host.stop(interpreter::ID).await;
     for (tool, args) in [
-        (interpreter::TOOL_SPEAKER_START, json!({"apps": ["Discord.exe"]})),
+        (
+            interpreter::TOOL_SPEAKER_START,
+            json!({"apps": ["Discord.exe"]}),
+        ),
         (interpreter::TOOL_STATUS, json!({})),
     ] {
         let error = call(&host, &scope, tool, args).await.unwrap_err();

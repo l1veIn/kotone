@@ -747,10 +747,18 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         let declared = manifest.tools.iter().find(|t| t.name == tool).unwrap();
         assert_eq!(declared.visible_to, [Audience::Page], "{tool}");
     }
-    let say_declared = manifest.tools.iter().find(|t| t.name == gv::TOOL_SAY).unwrap();
+    let say_declared = manifest
+        .tools
+        .iter()
+        .find(|t| t.name == gv::TOOL_SAY)
+        .unwrap();
     assert_eq!(
         say_declared.visible_to,
-        [Audience::Companion, Audience::Automation, Audience::External],
+        [
+            Audience::Companion,
+            Audience::Automation,
+            Audience::External
+        ],
         "game-voice.say 给伙伴、自动化、外部 Agent，不直接给页面"
     );
     let cleanup_declared = manifest
@@ -758,7 +766,11 @@ fn the_manifest_is_valid_and_the_crate_only_depends_on_the_bridge() {
         .iter()
         .find(|t| t.name == gv::TOOL_CLEANUP)
         .unwrap();
-    assert!(cleanup_declared.visible_to.is_empty(), "{}", gv::TOOL_CLEANUP);
+    assert!(
+        cleanup_declared.visible_to.is_empty(),
+        "{}",
+        gv::TOOL_CLEANUP
+    );
     assert!(manifest.methods.is_empty(), "不再声明 [[methods]]");
     let event = manifest.event("game-voice.said").unwrap();
     assert!(!event.external, "照旧不给外部 Agent");
@@ -937,7 +949,11 @@ fn every_player_facing_text_has_an_english_translation() {
 fn the_card_carries_its_translations() {
     for (app, key, english) in [
         (gv::SAID_APP, "她对队友说了", "She said to teammates"),
-        (gv::HOME_APP, "实时变声器控制", "Real-Time Voice Changer Controls"),
+        (
+            gv::HOME_APP,
+            "实时变声器控制",
+            "Real-Time Voice Changer Controls",
+        ),
     ] {
         let html = gv::app_html(app);
         assert_eq!(app.matches(gv::MESSAGES_SLOT).count(), 1);
@@ -1079,9 +1095,15 @@ async fn changer_tools_persist_live_update_and_companion_ducks() {
 
     // 琴音本地出声时触发闪避
     host.set_companion_audible(true);
-    eventually("开启闪避", || route.companion_speaking.load(Ordering::Relaxed)).await;
+    eventually("开启闪避", || {
+        route.companion_speaking.load(Ordering::Relaxed)
+    })
+    .await;
     host.set_companion_audible(false);
-    eventually("解除闪避", || !route.companion_speaking.load(Ordering::Relaxed)).await;
+    eventually("解除闪避", || {
+        !route.companion_speaking.load(Ordering::Relaxed)
+    })
+    .await;
 
     // 设置页改回 radio：不重启音频流，热更新并覆盖持久化
     let mut change = Map::new();
@@ -1096,7 +1118,11 @@ async fn changer_tools_persist_live_update_and_companion_ducks() {
             .is_some_and(|c| c.preset == gv::changer::ChangerPreset::Radio)
     })
     .await;
-    assert_eq!(system.started.lock().unwrap().len(), 1, "仅变声设置不重启流");
+    assert_eq!(
+        system.started.lock().unwrap().len(),
+        1,
+        "仅变声设置不重启流"
+    );
     host.close().await;
 
     // 重启后（即使宿主设置为空），仍从 data/changer.json 恢复 radio
@@ -1139,7 +1165,10 @@ async fn status_reads_kotone_channel_share_state_from_host() {
     assert_eq!(st["wakeModelReady"], true);
     assert_eq!(st["channelShare"]["enabled"], true);
     assert_eq!(st["channelShare"]["active"], true);
-    assert_eq!(st["channelShare"]["listeningProcesses"], json!(["KOOK.exe"]));
+    assert_eq!(
+        st["channelShare"]["listeningProcesses"],
+        json!(["KOOK.exe"])
+    );
     assert_eq!(st["channelShare"]["mirrorReady"], true);
     assert_eq!(st["channelShare"]["permissionMode"], "chat-only");
     host.close().await;
@@ -1303,19 +1332,22 @@ async fn rvc_voice_management_mode_switching_persistence_and_cleanup() {
     assert_eq!(updated["voice"]["params"]["device"], "cpu");
 
     // 4. 通过 voiceName 模糊切换声线：自动进 RVC 模式并加载该声线参数
-    let sw = call(
-        &host,
-        gv::TOOL_CHANGER_SET,
-        json!({"voiceName": "大叔"}),
-    )
-    .await;
+    let sw = call(&host, gv::TOOL_CHANGER_SET, json!({"voiceName": "大叔"})).await;
     assert_eq!(sw["mode"], "rvc");
     assert_eq!(sw["rvc"]["activeVoiceId"], "uncle-32k");
     assert_eq!(sw["rvc"]["activeVoiceName"], "低沉大叔");
     assert_eq!(sw["rvc"]["activeParams"]["pitchSemitones"], -3.5);
     assert_eq!(sw["rvc"]["activeParams"]["f0Engine"], "rmvpe");
     assert_eq!(
-        route.changers.lock().unwrap().last().unwrap().rvc.voice_id.as_deref(),
+        route
+            .changers
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .rvc
+            .voice_id
+            .as_deref(),
         Some("uncle-32k")
     );
 
@@ -1339,7 +1371,12 @@ async fn rvc_voice_management_mode_switching_persistence_and_cleanup() {
     assert_eq!(restored["rvc"]["activeParams"]["pitchSemitones"], -3.5);
 
     // 6. 删除一条声线并验证清理全部 RVC 资产
-    let del = call(&host2, gv::TOOL_RVC_VOICE_DELETE, json!({"id": "uncle-32k"})).await;
+    let del = call(
+        &host2,
+        gv::TOOL_RVC_VOICE_DELETE,
+        json!({"id": "uncle-32k"}),
+    )
+    .await;
     assert_eq!(del["deleted"], "uncle-32k");
     assert_eq!(del["rvc"]["activeVoiceId"], Value::Null);
 

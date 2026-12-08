@@ -82,9 +82,9 @@ pub fn resample_sinc(input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
         return input.to_vec();
     }
 
-    let out_len =
-        ((input.len() as u64 * u64::from(dst_rate) + u64::from(src_rate) / 2) / u64::from(src_rate))
-            .max(1) as usize;
+    let out_len = ((input.len() as u64 * u64::from(dst_rate) + u64::from(src_rate) / 2)
+        / u64::from(src_rate))
+    .max(1) as usize;
     let step = f64::from(src_rate) / f64::from(dst_rate);
     // 抗混叠低通截止比例：降采样时按 src/dst 缩窄 sinc 主瓣
     let cutoff = if dst_rate < src_rate {

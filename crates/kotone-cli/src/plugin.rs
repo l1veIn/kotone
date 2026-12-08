@@ -462,7 +462,11 @@ async fn cmd_install(args: &InstallArgs) -> i32 {
     };
     println!(
         "{}：{} {}（{}）{}",
-        if outcome.upgraded { "更新好了" } else { "装好了" },
+        if outcome.upgraded {
+            "更新好了"
+        } else {
+            "装好了"
+        },
         outcome.id,
         outcome.version,
         outcome.dir.display(),
@@ -557,10 +561,7 @@ async fn cmd_market(args: MarketArgs) -> i32 {
                 }
             };
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&res).unwrap_or_default()
-                );
+                println!("{}", serde_json::to_string_pretty(&res).unwrap_or_default());
                 return 0;
             }
             println!(
@@ -903,10 +904,7 @@ mod tests {
         assert_eq!(args.source, "farm.zip");
         assert_eq!(args.sha256.as_deref(), Some("ab"));
         assert_eq!(args.command.as_deref(), Some("bin/farm.exe"));
-        assert_eq!(
-            args.registry.as_deref(),
-            Some("https://registry.npmjs.org")
-        );
+        assert_eq!(args.registry.as_deref(), Some("https://registry.npmjs.org"));
         assert_eq!(args.args, ["--stdio"]);
     }
 
@@ -935,9 +933,10 @@ mod tests {
         let sha_path = out_dir.path().join("farm-0.2.0.zip.sha256");
         assert!(zip_path.is_file());
         assert!(sha_path.is_file());
-        let pkg_json: Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.path().join("package.json")).unwrap())
-                .unwrap();
+        let pkg_json: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("package.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(pkg_json["name"], "@kotone-plugins/farm");
         assert_eq!(pkg_json["version"], "0.2.0");
         assert_eq!(pkg_json["kotone"]["command"], "farm.exe");

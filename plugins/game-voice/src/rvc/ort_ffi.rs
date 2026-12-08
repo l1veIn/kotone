@@ -76,7 +76,9 @@ fn read_varint<R: Read>(r: &mut R) -> Result<Option<u64>, String> {
     let mut shift = 0_u32;
     let mut byte = [0_u8; 1];
     loop {
-        let n = r.read(&mut byte).map_err(|e| format!("读取 ONNX 失败：{e}"))?;
+        let n = r
+            .read(&mut byte)
+            .map_err(|e| format!("读取 ONNX 失败：{e}"))?;
         if n == 0 {
             if shift == 0 {
                 return Ok(None);
@@ -108,8 +110,7 @@ fn read_bytes_exact<R: Read>(r: &mut R, len: u64, limit: u64) -> Result<Vec<u8>,
 fn skip_field<R: Read + Seek>(r: &mut R, wire_type: u8) -> Result<(), String> {
     match wire_type {
         WIRE_VARINT => {
-            read_varint(r)?
-                .ok_or_else(|| "ONNX Protobuf 缺少 varint".to_string())?;
+            read_varint(r)?.ok_or_else(|| "ONNX Protobuf 缺少 varint".to_string())?;
             Ok(())
         }
         WIRE_64BIT => {
@@ -118,8 +119,7 @@ fn skip_field<R: Read + Seek>(r: &mut R, wire_type: u8) -> Result<(), String> {
             Ok(())
         }
         WIRE_LEN => {
-            let len = read_varint(r)?
-                .ok_or_else(|| "ONNX Protobuf 缺少长度前缀".to_string())?;
+            let len = read_varint(r)?.ok_or_else(|| "ONNX Protobuf 缺少长度前缀".to_string())?;
             let len_i64 = i64::try_from(len).map_err(|_| "ONNX 字段长度溢出".to_string())?;
             r.seek(SeekFrom::Current(len_i64))
                 .map_err(|e| format!("跳过变长字段失败：{e}"))?;
@@ -451,8 +451,7 @@ pub fn inspect_onnx_bytes(
 }
 
 pub fn inspect_onnx_file(path: &Path) -> Result<OnnxModelInspection, String> {
-    let file =
-        File::open(path).map_err(|e| format!("打不开 ONNX 文件 {}：{e}", path.display()))?;
+    let file = File::open(path).map_err(|e| format!("打不开 ONNX 文件 {}：{e}", path.display()))?;
     let mut reader = BufReader::new(file);
     let hint = path.file_name().and_then(|s| s.to_str());
     inspect_onnx_reader(&mut reader, hint)
@@ -706,7 +705,12 @@ pub fn shift_and_quantize_f0(f0_hz: &[f32], semitones: f32) -> (Vec<i64>, Vec<f3
 }
 
 /// 将 RMVPE 360-bin 概率输出解码为 Hz。
-pub fn decode_rmvpe_salience(salience: &[f32], t_frames: usize, bins: usize, threshold: f32) -> Vec<f32> {
+pub fn decode_rmvpe_salience(
+    salience: &[f32],
+    t_frames: usize,
+    bins: usize,
+    threshold: f32,
+) -> Vec<f32> {
     if t_frames == 0 || bins == 0 || salience.len() < t_frames * bins {
         return Vec::new();
     }
@@ -729,9 +733,9 @@ pub fn decode_rmvpe_salience(salience: &[f32], t_frames: usize, bins: usize, thr
         let end = (max_idx + 4).min(bins - 1);
         let mut num = 0.0_f64;
         let mut den = 0.0_f64;
-        for b in start..=end {
-            let w = f64::from(row[b].max(0.0));
-            let cents = 20.0 * b as f64 + 1997.3794084376191;
+        for (b, &val) in row.iter().enumerate().take(end + 1).skip(start) {
+            let w = f64::from(val.max(0.0));
+            let cents = 20.0 * b as f64 + 1_997.379_408_437_619;
             num += w * cents;
             den += w;
         }
@@ -772,7 +776,8 @@ struct OrtApiBase {
 }
 
 type FnOrtGetApiBase = unsafe extern "system" fn() -> *const OrtApiBase;
-type FnAppendDml = unsafe extern "system" fn(opts: OrtSessionOptionsPtr, device_id: c_int) -> OrtStatusPtr;
+type FnAppendDml =
+    unsafe extern "system" fn(opts: OrtSessionOptionsPtr, device_id: c_int) -> OrtStatusPtr;
 
 // OrtApi vtable 固定槽位（ONNX Runtime 1.14..1.20 只追加、不重排）
 const SLOT_GET_ERROR_MESSAGE: usize = 2;
@@ -849,7 +854,10 @@ impl OrtVtable {
     fn load(runtime_dir: &Path) -> Result<Self, String> {
         let ort_path = runtime_dir.join(super::assets::ONNXRUNTIME_DLL);
         if !ort_path.is_file() {
-            return Err(format!("找不到 ONNX Runtime 运行时：{}", ort_path.display()));
+            return Err(format!(
+                "找不到 ONNX Runtime 运行时：{}",
+                ort_path.display()
+            ));
         }
 
         // 先尝试同目录预加载 DirectML.dll，确保 onnxruntime.dll 加载 DML EP 时命中插件目录
@@ -977,8 +985,7 @@ impl Drop for OrtEnvGuard {
         unsafe {
             let release_mem: unsafe extern "system" fn(OrtMemoryInfoPtr) =
                 self.api.slot(SLOT_RELEASE_MEMORY_INFO);
-            let release_env: unsafe extern "system" fn(OrtEnvPtr) =
-                self.api.slot(SLOT_RELEASE_ENV);
+            let release_env: unsafe extern "system" fn(OrtEnvPtr) = self.api.slot(SLOT_RELEASE_ENV);
             if !self.mem_info.is_null() {
                 release_mem(self.mem_info);
             }
@@ -1054,6 +1061,8 @@ fn path_to_ort_chars(path: &Path) -> Vec<OrtChar> {
         .map(|b| b as c_char)
         .collect()
 }
+
+type OrtOutputs = Vec<(Vec<i64>, Vec<f32>)>;
 
 impl OrtSessionHandle {
     fn create(
@@ -1273,7 +1282,7 @@ impl OrtSessionHandle {
         &self,
         feeds: &mut [(&CString, &[i64], TensorBuffer)],
         output_names: &[&CString],
-    ) -> Result<Vec<(Vec<i64>, Vec<f32>)>, String> {
+    ) -> Result<OrtOutputs, String> {
         let api = &self.env.api;
         unsafe {
             let create_tensor: unsafe extern "system" fn(
@@ -1346,8 +1355,7 @@ impl OrtSessionHandle {
                 in_vals.push(val);
             }
 
-            let out_c_names: Vec<*const c_char> =
-                output_names.iter().map(|c| c.as_ptr()).collect();
+            let out_c_names: Vec<*const c_char> = output_names.iter().map(|c| c.as_ptr()).collect();
             let mut out_vals: Vec<OrtValuePtr> = vec![std::ptr::null_mut(); output_names.len()];
 
             let run_res = api.status_to_result(run_fn(
@@ -1508,7 +1516,7 @@ impl OrtRvcEngine {
 
         let model_sample_rate = inspected
             .inferred_sample_rate
-            .unwrap_or_else(|| match sample_rate_hint {
+            .unwrap_or(match sample_rate_hint {
                 32_000 | 40_000 | 48_000 => sample_rate_hint,
                 _ => 40_000,
             });
@@ -1578,10 +1586,7 @@ impl OrtRvcEngine {
         let cv_buf = make_float_buffer(audio_16k.to_vec(), cv_in.elem_type);
         let mut cv_feeds = vec![(&cv_in.c_name, cv_shape.as_slice(), cv_buf)];
         let cv_res = self.contentvec.run(&mut cv_feeds, &[&cv_out.c_name])?;
-        let (cv_dims, cv_data) = cv_res
-            .into_iter()
-            .next()
-            .ok_or("ContentVec 未返回输出")?;
+        let (cv_dims, cv_data) = cv_res.into_iter().next().ok_or("ContentVec 未返回输出")?;
         if cv_dims.len() < 3 || cv_dims[2] != 768 {
             return Err(format!("ContentVec 输出维度异常：{cv_dims:?}"));
         }
@@ -1597,7 +1602,7 @@ impl OrtRvcEngine {
         let target_100hz = (audio_16k.len() / 160).max(1);
         let (phone_data, t_phone) = if t_cv * 2 <= target_100hz + 4 {
             let mut doubled = Vec::with_capacity(t_cv * 2 * 768);
-            for frame in cv_data.chunks_exact(768) {
+            for frame in cv_data.as_chunks::<768>().0 {
                 doubled.extend_from_slice(frame);
                 doubled.extend_from_slice(frame);
             }
@@ -1697,43 +1702,44 @@ impl OrtRvcEngine {
 
         // 判断输入是否为梅尔频谱（如 RMVPE [1, 128, T] 或 [1, T, 128]）或原始波形（[1, N, 1] / [1, N]）
         let is_mel_128 = f0_in.dims.len() == 3 && f0_in.dims.contains(&128);
-        let (shape, buf, t_hint) = if is_mel_128 || self.f0_engine == F0Engine::Rmvpe && f0_in.dims.get(1) == Some(&128) {
-            let (mel_data, t_frames) = self.mel.extract(audio_16k);
-            // 若模型期望 [1, T, 128] 则转置，否则保持 [1, 128, T]
-            if f0_in.dims.get(2) == Some(&128) {
-                let mut transposed = vec![0.0_f32; t_frames * 128];
-                for m in 0..128 {
-                    for t in 0..t_frames {
-                        transposed[t * 128 + m] = mel_data[m * t_frames + t];
+        let (shape, buf, t_hint) =
+            if is_mel_128 || self.f0_engine == F0Engine::Rmvpe && f0_in.dims.get(1) == Some(&128) {
+                let (mel_data, t_frames) = self.mel.extract(audio_16k);
+                // 若模型期望 [1, T, 128] 则转置，否则保持 [1, 128, T]
+                if f0_in.dims.get(2) == Some(&128) {
+                    let mut transposed = vec![0.0_f32; t_frames * 128];
+                    for m in 0..128 {
+                        for t in 0..t_frames {
+                            transposed[t * 128 + m] = mel_data[m * t_frames + t];
+                        }
                     }
+                    (
+                        vec![1_i64, t_frames as i64, 128],
+                        make_float_buffer(transposed, f0_in.elem_type),
+                        t_frames,
+                    )
+                } else {
+                    (
+                        vec![1_i64, 128, t_frames as i64],
+                        make_float_buffer(mel_data, f0_in.elem_type),
+                        t_frames,
+                    )
                 }
+            } else if f0_in.dims.len() == 3 {
+                // gzivdo/fcpe-onnx 契约: [1, n_samples, 1]
                 (
-                    vec![1_i64, t_frames as i64, 128],
-                    make_float_buffer(transposed, f0_in.elem_type),
-                    t_frames,
+                    vec![1_i64, audio_16k.len() as i64, 1],
+                    make_float_buffer(audio_16k.to_vec(), f0_in.elem_type),
+                    audio_16k.len() / 160 + 1,
                 )
             } else {
+                // [1, n_samples]
                 (
-                    vec![1_i64, 128, t_frames as i64],
-                    make_float_buffer(mel_data, f0_in.elem_type),
-                    t_frames,
+                    vec![1_i64, audio_16k.len() as i64],
+                    make_float_buffer(audio_16k.to_vec(), f0_in.elem_type),
+                    audio_16k.len() / 160 + 1,
                 )
-            }
-        } else if f0_in.dims.len() == 3 {
-            // gzivdo/fcpe-onnx 契约: [1, n_samples, 1]
-            (
-                vec![1_i64, audio_16k.len() as i64, 1],
-                make_float_buffer(audio_16k.to_vec(), f0_in.elem_type),
-                audio_16k.len() / 160 + 1,
-            )
-        } else {
-            // [1, n_samples]
-            (
-                vec![1_i64, audio_16k.len() as i64],
-                make_float_buffer(audio_16k.to_vec(), f0_in.elem_type),
-                audio_16k.len() / 160 + 1,
-            )
-        };
+            };
 
         let mut feeds = vec![(&f0_in.c_name, shape.as_slice(), buf)];
         let res = self.f0_session.run(&mut feeds, &[&f0_out.c_name])?;

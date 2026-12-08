@@ -43,8 +43,8 @@ use crate::stream::{DeepseekStream, StreamEvent, SAMPLE_RATE};
 use crate::stream_player::{
     AudioDevice, DefaultOutputDevice, NamedOutputDevice, PcmQueue, PlayEnd,
 };
-use cpal::traits::{DeviceTrait, HostTrait};
 use crate::CANCELLED;
+use cpal::traits::{DeviceTrait, HostTrait};
 
 /// 同时在合成的句子最多这么多（DeepSeek 每个账号最多 50 路并发；多合成的句子被打断就白花钱）。
 pub const MAX_IN_FLIGHT: usize = 2;
@@ -225,7 +225,12 @@ impl SpeechStream {
                     name: name.to_string(),
                 }) as Arc<dyn AudioDevice>
             });
-        Self::with_devices(engine, options, Arc::new(DefaultOutputDevice), mirror_device)
+        Self::with_devices(
+            engine,
+            options,
+            Arc::new(DefaultOutputDevice),
+            mirror_device,
+        )
     }
 
     /// 同 [`start`](Self::start)，指定输出设备（测试用假设备）。
@@ -948,16 +953,14 @@ impl Coordinator {
                 .ok();
         }
         if self.mirror_playback.is_none() {
-            if let (Some(mirror_queue), Some(mirror_device)) = (
-                self.shared.mirror_queue.clone(),
-                self.mirror_device.clone(),
-            ) {
+            if let (Some(mirror_queue), Some(mirror_device)) =
+                (self.shared.mirror_queue.clone(), self.mirror_device.clone())
+            {
                 let shared = self.shared.clone();
                 self.mirror_playback = std::thread::Builder::new()
                     .name("kotone-speech-mirror-playback".into())
                     .spawn(move || {
-                        if let Err(error) =
-                            playback(&shared, &mirror_queue, mirror_device.as_ref())
+                        if let Err(error) = playback(&shared, &mirror_queue, mirror_device.as_ref())
                         {
                             // 镜像输出失败只记警告并关闭镜像队列，不影响耳机主播放。
                             kotone_core::log::log(&format!(
@@ -1107,7 +1110,11 @@ fn synthesize_with_retry(
 }
 
 /// 播放线程：有声音就开设备播，空闲久了先关设备，播完或被停就退出。
-fn playback(shared: &Shared, queue: &Arc<PcmQueue>, device: &dyn AudioDevice) -> Result<(), String> {
+fn playback(
+    shared: &Shared,
+    queue: &Arc<PcmQueue>,
+    device: &dyn AudioDevice,
+) -> Result<(), String> {
     // 前面还有别的话在播：先不开设备（合成照常进行）
     if !shared.wait_released() {
         return Ok(());

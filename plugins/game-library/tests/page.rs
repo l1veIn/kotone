@@ -367,7 +367,11 @@ fn the_page_carries_its_translations() {
     assert_eq!(kotone_plugin_game_library::APP.matches(slot).count(), 1);
     assert!(!html.contains(slot));
     let start = html.find("var MESSAGES = ").unwrap() + "var MESSAGES = ".len();
-    let end = start + html[start..].find(";\n").unwrap();
+    let end = start
+        + html[start..]
+            .find(";\r\n")
+            .or_else(|| html[start..].find(";\n"))
+            .unwrap();
     let embedded: Value = serde_json::from_str(&html[start..end]).unwrap();
     assert_eq!(embedded["en"]["游戏库"], "Game library");
     assert_eq!(embedded["en"]["保存"], "Save");

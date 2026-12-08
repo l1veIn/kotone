@@ -137,18 +137,16 @@ pub async fn plugin_market_install(
         .map(|spec| spec.fingerprint())
         .unwrap_or_default();
 
-    let already_has_enabled = app
-        .try_state::<crate::SharedState>()
-        .is_some_and(|state| {
-            state
-                .settings
-                .read()
-                .unwrap()
-                .plugins
-                .get(&id)
-                .and_then(|p| p.enabled)
-                .is_some()
-        });
+    let already_has_enabled = app.try_state::<crate::SharedState>().is_some_and(|state| {
+        state
+            .settings
+            .read()
+            .unwrap()
+            .plugins
+            .get(&id)
+            .and_then(|p| p.enabled)
+            .is_some()
+    });
 
     let mut plugin_patch = serde_json::Map::new();
     if !outcome.upgraded || !already_has_enabled {
@@ -169,7 +167,11 @@ pub async fn plugin_market_install(
     let remote = third_party::find(&id).map(|p| third_party::describe(&p));
     kotone_core::log::log(&format!(
         "插件市场：{} {} {}（来源 {:?}）",
-        if outcome.upgraded { "更新了" } else { "安装了" },
+        if outcome.upgraded {
+            "更新了"
+        } else {
+            "安装了"
+        },
         outcome.id,
         outcome.version,
         outcome.source

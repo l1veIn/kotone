@@ -68,9 +68,8 @@ use crate::bridge::{
     SecretValue, SendChatSequenceParams, SendChatSequenceResult, SetHotwordsParams,
     SetHotwordsResult, SettingsChanged, SettingsInvalidParams, SettingsTestMeta, SettingsValues,
     SourceStatusParams, StateGetParams, StatePatchParams, StatePutParams, SynthesizeParams,
-    Synthesized,
-    VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
-    WindowFocusParams,
+    Synthesized, VoiceStatus, WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams,
+    WebWindowState, WindowFocusParams,
 };
 use crate::{Effect, Manifest, MANIFEST_URI};
 

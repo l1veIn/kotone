@@ -48,16 +48,14 @@ pub const FCPE_URLS: &[&str] = &[
     "https://hf-mirror.com/gzivdo/fcpe-onnx/resolve/main/fcpe.onnx",
     "https://huggingface.co/gzivdo/fcpe-onnx/resolve/main/fcpe.onnx",
 ];
-pub const FCPE_SHA256: &str =
-    "b7e4f3871b10641869b7ac5a2d56ed94deb37552c0336d77e17ad6e66760adf0";
+pub const FCPE_SHA256: &str = "b7e4f3871b10641869b7ac5a2d56ed94deb37552c0336d77e17ad6e66760adf0";
 
 /// RMVPE（高精度抗噪 F0 提取，MIT 许可，国内镜像优先 + 官方回退）。
 pub const RMVPE_URLS: &[&str] = &[
     "https://hf-mirror.com/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx",
     "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx",
 ];
-pub const RMVPE_SHA256: &str =
-    "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd";
+pub const RMVPE_SHA256: &str = "5370e71ac80af8b4b7c793d27efd51fd8bf962de3a7ede0766dac0befa3660fd";
 
 /// 下载进度状态机。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -72,7 +70,9 @@ pub enum DownloadProgressState {
         total: u64,
     },
     Ready,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 /// 单个模型资产规格。
@@ -311,8 +311,7 @@ pub fn extract_runtime_nupkg(nupkg_path: &Path, target_runtime_dir: &Path) -> Re
         .map_err(|e| format!("打不开运行时安装包 {}：{e}", nupkg_path.display()))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("运行时安装包格式损坏：{e}"))?;
-    std::fs::create_dir_all(target_runtime_dir)
-        .map_err(|e| format!("创建运行时目录失败：{e}"))?;
+    std::fs::create_dir_all(target_runtime_dir).map_err(|e| format!("创建运行时目录失败：{e}"))?;
 
     let mut got_ort = false;
     let mut got_dml = false;
@@ -381,20 +380,14 @@ pub async fn ensure_runtime(
         total: ORT_DML_NUPKG_SIZE,
     });
 
-    let nupkg_path = match download_with_mirrors(
-        bridge,
-        &[ORT_DML_NUPKG_URL],
-        ORT_DML_NUPKG_DEST,
-        None,
-    )
-    .await
-    {
-        Ok(p) => p,
-        Err(e) => {
-            on_progress(DownloadProgressState::Error { message: e.clone() });
-            return Err(e);
-        }
-    };
+    let nupkg_path =
+        match download_with_mirrors(bridge, &[ORT_DML_NUPKG_URL], ORT_DML_NUPKG_DEST, None).await {
+            Ok(p) => p,
+            Err(e) => {
+                on_progress(DownloadProgressState::Error { message: e.clone() });
+                return Err(e);
+            }
+        };
 
     if let Err(e) = verify_sha512_b64_file(&nupkg_path, ORT_DML_NUPKG_SHA512_B64) {
         let _ = std::fs::remove_file(&nupkg_path);
@@ -440,8 +433,7 @@ pub async fn ensure_models(
             completed: idx as u64,
             total,
         });
-        if let Err(e) =
-            download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
+        if let Err(e) = download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
         {
             on_progress(DownloadProgressState::Error { message: e.clone() });
             return Err(e);
@@ -477,8 +469,7 @@ pub async fn ensure_single_model(
             completed: 0,
             total: 1,
         });
-        if let Err(e) =
-            download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
+        if let Err(e) = download_with_mirrors(bridge, spec.urls, spec.dest, Some(spec.sha256)).await
         {
             on_progress(DownloadProgressState::Error { message: e.clone() });
             return Err(e);
@@ -567,11 +558,8 @@ mod tests {
         std::fs::write(mdir.join(CONTENTVEC_FILENAME), b"cv").unwrap();
         std::fs::write(mdir.join(FCPE_FILENAME), b"fcpe").unwrap();
 
-        let ready = inspect_assets_status(
-            data,
-            DownloadProgressState::Ready,
-            Some("DirectML".into()),
-        );
+        let ready =
+            inspect_assets_status(data, DownloadProgressState::Ready, Some("DirectML".into()));
         assert!(ready.runtime.ready);
         assert!(ready.contentvec_ready);
         assert!(ready.fcpe_ready);
@@ -654,24 +642,25 @@ visible_to = ["companion"]
 input_schema = { type = "object", properties = {} }
 "#;
 
-        let server = PluginServer::from_toml(manifest)
-            .unwrap()
-            .tool("mirror-test.run", move |ctx, _| {
-                let out = result_path_clone.clone();
-                let sha = expected_sha_clone.clone();
-                async move {
-                    let p = download_with_mirrors(
-                        ctx.bridge(),
-                        &[mirror_url, official_url],
-                        FCPE_DEST,
-                        Some(&sha),
-                    )
-                    .await
-                    .map_err(kotone_plugin::sdk::ToolError::new)?;
-                    *out.lock().unwrap() = Some(p.to_string_lossy().into_owned());
-                    Ok(kotone_plugin::sdk::ToolOutput::text("ok"))
-                }
-            });
+        let server =
+            PluginServer::from_toml(manifest)
+                .unwrap()
+                .tool("mirror-test.run", move |ctx, _| {
+                    let out = result_path_clone.clone();
+                    let sha = expected_sha_clone.clone();
+                    async move {
+                        let p = download_with_mirrors(
+                            ctx.bridge(),
+                            &[mirror_url, official_url],
+                            FCPE_DEST,
+                            Some(&sha),
+                        )
+                        .await
+                        .map_err(kotone_plugin::sdk::ToolError::new)?;
+                        *out.lock().unwrap() = Some(p.to_string_lossy().into_owned());
+                        Ok(kotone_plugin::sdk::ToolOutput::text("ok"))
+                    }
+                });
 
         let root = dir.path();
         let host = FakeHost::start_with(

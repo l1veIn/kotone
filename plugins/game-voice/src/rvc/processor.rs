@@ -139,9 +139,7 @@ impl RvcOnnxProcessor {
     }
 
     fn infer_timeout(&self) -> Duration {
-        let ms = u64::from(self.config.chunk_ms)
-            .saturating_mul(2)
-            .max(180);
+        let ms = u64::from(self.config.chunk_ms).saturating_mul(2).max(180);
         Duration::from_millis(ms)
     }
 
@@ -187,7 +185,9 @@ impl RvcOnnxProcessor {
                     .fetch_add(1, Ordering::Relaxed);
                 let silence_candidate =
                     vec![0.0_f32; self.block_frame_router + self.sola.sola_buffer_frame()];
-                let out_block = self.sola.process(&silence_candidate, self.block_frame_router);
+                let out_block = self
+                    .sola
+                    .process(&silence_candidate, self.block_frame_router);
                 self.pending_out.extend(out_block);
                 continue;
             }
@@ -310,7 +310,9 @@ impl MicProcessor for RvcOnnxProcessor {
 
 impl Drop for RvcOnnxProcessor {
     fn drop(&mut self) {
-        self.telemetry.worker_running.store(false, Ordering::Relaxed);
+        self.telemetry
+            .worker_running
+            .store(false, Ordering::Relaxed);
         self.backend.shutdown();
     }
 }
@@ -320,8 +322,7 @@ fn compute_frame_sizes(router_sr: u32, chunk_ms: u32) -> (usize, usize, usize, u
     let block_router = ((u64::from(router_sr) * u64::from(chunk_ms)) / 1000).max(160) as usize;
     let extra_router =
         ((u64::from(router_sr) * u64::from(DEFAULT_EXTRA_MS)) / 1000).max(160) as usize;
-    let block_16k =
-        ((u64::from(RVC_FEATURE_SR) * u64::from(chunk_ms)) / 1000).max(160) as usize;
+    let block_16k = ((u64::from(RVC_FEATURE_SR) * u64::from(chunk_ms)) / 1000).max(160) as usize;
     let extra_16k =
         ((u64::from(RVC_FEATURE_SR) * u64::from(DEFAULT_EXTRA_MS)) / 1000).max(160) as usize;
     (block_router, extra_router, block_16k, extra_16k)

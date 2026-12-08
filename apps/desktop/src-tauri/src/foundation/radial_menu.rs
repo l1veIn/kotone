@@ -39,6 +39,9 @@ pub struct RadialBindableTool {
     pub reason: Option<String>,
 }
 
+type AutomationLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+type OwnedAutomationLookup = Box<dyn Fn(&str) -> Option<String>>;
+
 /// 轮盘当前展开层级（顶层或 1 级子轮盘）。
 #[derive(Debug, Clone, PartialEq)]
 enum LevelState {
@@ -94,7 +97,7 @@ impl SessionViewState {
         root_index: usize,
         settings: &Settings,
         catalog: &Catalog,
-        lookup_automation: Option<&dyn Fn(&str) -> Option<String>>,
+        lookup_automation: Option<AutomationLookup<'_>>,
         new_center: (f64, f64),
     ) -> bool {
         if !matches!(self.level, LevelState::Root) {
@@ -111,13 +114,8 @@ impl SessionViewState {
         else {
             return false;
         };
-        let sub_views = build_submenu_views(
-            settings,
-            catalog,
-            *slot_count,
-            slots,
-            lookup_automation,
-        );
+        let sub_views =
+            build_submenu_views(settings, catalog, *slot_count, slots, lookup_automation);
         self.submenu_views = Some(sub_views);
         self.level = LevelState::Submenu {
             root_index,
@@ -135,19 +133,25 @@ impl SessionViewState {
 
     fn leaf_action_at(&self, index: usize) -> Option<RadialLeafAction> {
         match &self.level {
-            LevelState::Root => self.root_set.slots.get(index).and_then(|s| match &s.action {
-                RadialAction::Empty => Some(RadialLeafAction::Empty),
-                RadialAction::Automation { id, args } => Some(RadialLeafAction::Automation {
-                    id: id.clone(),
-                    args: args.clone(),
+            LevelState::Root => self
+                .root_set
+                .slots
+                .get(index)
+                .and_then(|s| match &s.action {
+                    RadialAction::Empty => Some(RadialLeafAction::Empty),
+                    RadialAction::Automation { id, args } => Some(RadialLeafAction::Automation {
+                        id: id.clone(),
+                        args: args.clone(),
+                    }),
+                    RadialAction::Tool { name, args } => Some(RadialLeafAction::Tool {
+                        name: name.clone(),
+                        args: args.clone(),
+                    }),
+                    RadialAction::Ask { text } => {
+                        Some(RadialLeafAction::Ask { text: text.clone() })
+                    }
+                    RadialAction::Submenu { .. } => None,
                 }),
-                RadialAction::Tool { name, args } => Some(RadialLeafAction::Tool {
-                    name: name.clone(),
-                    args: args.clone(),
-                }),
-                RadialAction::Ask { text } => Some(RadialLeafAction::Ask { text: text.clone() }),
-                RadialAction::Submenu { .. } => None,
-            }),
             LevelState::Submenu { slots, .. } => slots.get(index).map(|s| s.action.clone()),
         }
     }
@@ -234,7 +238,10 @@ fn binding_for_tool(name: &str, args: &Value) -> Binding {
 fn state_to_availability(state: CustomState) -> (bool, Option<String>) {
     match state {
         CustomState::Ready => (true, None),
-        CustomState::Off => (false, Some("相关插件已关闭（可在左侧栏「插件」中开启）".into())),
+        CustomState::Off => (
+            false,
+            Some("相关插件已关闭（可在左侧栏「插件」中开启）".into()),
+        ),
         CustomState::NeedsConfirm(reason) => (
             false,
             Some(format!(
@@ -245,6 +252,7 @@ fn state_to_availability(state: CustomState) -> (bool, Option<String>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_leaf_slot(
     index: usize,
     id: &str,
@@ -253,7 +261,7 @@ fn evaluate_leaf_slot(
     action: &RadialLeafAction,
     settings: &Settings,
     catalog: &Catalog,
-    lookup_automation: Option<&dyn Fn(&str) -> Option<String>>,
+    lookup_automation: Option<AutomationLookup<'_>>,
 ) -> RadialSlotView {
     match action {
         RadialLeafAction::Empty => RadialSlotView {
@@ -295,9 +303,7 @@ fn evaluate_leaf_slot(
             let resolved_label = if !label.trim().is_empty() {
                 label.to_string()
             } else {
-                auto_name
-                    .clone()
-                    .unwrap_or_else(|| trimmed_id.to_string())
+                auto_name.clone().unwrap_or_else(|| trimmed_id.to_string())
             };
             let (available, blocked_reason) = if trimmed_id.is_empty() {
                 (false, Some("未指定自动化 ID".to_string()))
@@ -363,7 +369,7 @@ fn build_root_views(
     settings: &Settings,
     catalog: &Catalog,
     set: &RadialSet,
-    lookup_automation: Option<&dyn Fn(&str) -> Option<String>>,
+    lookup_automation: Option<AutomationLookup<'_>>,
 ) -> Vec<RadialSlotView> {
     (0..set.slot_count as usize)
         .map(|index| {
@@ -385,7 +391,7 @@ fn evaluate_root_slot(
     slot: &RadialSlot,
     settings: &Settings,
     catalog: &Catalog,
-    lookup_automation: Option<&dyn Fn(&str) -> Option<String>>,
+    lookup_automation: Option<AutomationLookup<'_>>,
 ) -> RadialSlotView {
     match &slot.action {
         RadialAction::Empty => evaluate_leaf_slot(
@@ -467,7 +473,7 @@ fn build_submenu_views(
     catalog: &Catalog,
     slot_count: u8,
     slots: &[RadialSubSlot],
-    lookup_automation: Option<&dyn Fn(&str) -> Option<String>>,
+    lookup_automation: Option<AutomationLookup<'_>>,
 ) -> Vec<RadialSlotView> {
     (0..slot_count as usize)
         .map(|index| {
@@ -493,7 +499,7 @@ fn build_submenu_views(
         .collect()
 }
 
-fn make_automation_lookup(app: &AppHandle) -> Option<Box<dyn Fn(&str) -> Option<String>>> {
+fn make_automation_lookup(app: &AppHandle) -> Option<OwnedAutomationLookup> {
     let lib = crate::automation::library(app).ok()?;
     Some(Box::new(move |id: &str| lib.get(id).map(|a| a.name)))
 }
@@ -681,12 +687,12 @@ fn spawn_tracking_loop(app: AppHandle, generation: u64) {
 
             // 扫描数字键 1..=8（0x31..=0x38）上升沿
             let mut pressed_digit: Option<usize> = None;
-            for i in 0..8 {
+            for (i, slot) in prev_digits.iter_mut().enumerate() {
                 let down = is_vk_down(0x31 + i as i32);
-                if down && !prev_digits[i] && pressed_digit.is_none() {
+                if down && !*slot && pressed_digit.is_none() {
                     pressed_digit = Some(i);
                 }
-                prev_digits[i] = down;
+                *slot = down;
             }
 
             enum LoopAction {
@@ -703,7 +709,9 @@ fn spawn_tracking_loop(app: AppHandle, generation: u64) {
                 let Some(session) = guard.active.as_mut() else {
                     break;
                 };
-                if session.generation != generation || session.cancelled || session.keyboard_triggered
+                if session.generation != generation
+                    || session.cancelled
+                    || session.keyboard_triggered
                 {
                     break;
                 }
@@ -921,7 +929,9 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
                 ) {
                     Ok(_) => kotone_core::log::log(&format!("radial menu: automation {id} ok")),
                     Err(err) => {
-                        kotone_core::log::log(&format!("radial menu: automation {id} failed: {err}"));
+                        kotone_core::log::log(&format!(
+                            "radial menu: automation {id} failed: {err}"
+                        ));
                         crate::companion::companion::tell(
                             &app,
                             format!("快捷轮盘运行自动化「{id}」没成：{err}"),
@@ -997,11 +1007,8 @@ fn bindable_tools_from(settings: &Settings, catalog: &Catalog) -> Vec<RadialBind
         .iter()
         .filter(|entry| entry.bindable())
         .map(|entry| {
-            let state = super::hotkey_bind::state(
-                settings,
-                catalog,
-                &Binding(json!({"tool": entry.name})),
-            );
+            let state =
+                super::hotkey_bind::state(settings, catalog, &Binding(json!({"tool": entry.name})));
             let (state_code, reason) = match state {
                 CustomState::Ready => ("ready".into(), None),
                 CustomState::Off => ("off".into(), Some("相关插件已关闭".into())),

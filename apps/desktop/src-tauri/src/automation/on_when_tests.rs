@@ -542,8 +542,7 @@ fn program_state_follows_the_state_get_permission() {
     companion.record_user_message(1000);
     companion.record_proactive_ask(2000);
     assert!(kotone_core::catalog::state::write_companion(
-        &store,
-        &companion
+        &store, &companion
     ));
     let companion_called =
         kotone_script::library::tools_called("return state(\"kotone.companion\")").unwrap();

@@ -406,7 +406,8 @@ pub fn cut_in_mirrored(
         .map_err(|unspoken| cut_in_error(&unspoken))?;
     let (speaker, request) = voice::speaker_and_request(app, text)?;
     spoken(text);
-    let result = tauri::async_runtime::block_on(turn.speak_mirrored(speaker, request, mirror_device));
+    let result =
+        tauri::async_runtime::block_on(turn.speak_mirrored(speaker, request, mirror_device));
     turn.finish(&result);
     if result.is_ok() {
         spoken(text);

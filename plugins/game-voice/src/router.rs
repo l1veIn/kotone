@@ -112,7 +112,11 @@ impl Mixer {
         if (target - self.companion_gain).abs() > 1e-5 {
             let fs = self.rate.max(1) as f32;
             // 约 25 ms 快速闪避、160 ms 平滑恢复
-            let tau = if target < self.companion_gain { 0.025 } else { 0.160 };
+            let tau = if target < self.companion_gain {
+                0.025
+            } else {
+                0.160
+            };
             let coeff = 1.0 - (-1.0 / (tau * fs)).exp();
             self.companion_gain += (target - self.companion_gain) * coeff;
         } else {
@@ -258,10 +262,7 @@ where
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
-                let mut buf = shared
-                    .monitor_buf
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let mut buf = shared.monitor_buf.lock().unwrap_or_else(|p| p.into_inner());
                 for frame in output.chunks_mut(channels) {
                     let s = buf.pop_front().unwrap_or(0.0).clamp(-1.0, 1.0);
                     frame.fill(T::from_sample(s));
@@ -340,10 +341,7 @@ where
                     .mic_level
                     .store(next_level.to_bits(), Ordering::Relaxed);
 
-                let mut proc_guard = shared
-                    .processor
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                let mut proc_guard = shared.processor.lock().unwrap_or_else(|p| p.into_inner());
                 let processed: &[f32] = if proc_guard.is_bypass() {
                     &samples
                 } else {
@@ -452,11 +450,8 @@ fn open(config: &RouterConfig, shared: &Arc<Shared>) -> Result<OpenedRoute, Stri
 impl VoiceRouter {
     /// 打开设备开始转发；设备打不开时返回原因。
     pub fn start(config: RouterConfig) -> Result<Self, String> {
-        let composite = CompositeVoiceProcessor::new(
-            48_000,
-            config.changer.clone(),
-            config.data_dir.clone(),
-        );
+        let composite =
+            CompositeVoiceProcessor::new(48_000, config.changer.clone(), config.data_dir.clone());
         let rvc_telemetry = composite.telemetry();
         let processor: Box<dyn MicProcessor> = Box::new(composite);
         let shared = Arc::new(Shared {
@@ -702,7 +697,10 @@ mod tests {
         assert!(m.companion_speaking());
         m.push_mic(&vec![1.0; 9_600]); // 200 ms
         let first = m.next_sample();
-        assert!(first > COMPANION_DUCK_GAIN && first < 1.0, "smooth attack: {first}");
+        assert!(
+            first > COMPANION_DUCK_GAIN && first < 1.0,
+            "smooth attack: {first}"
+        );
         let mut last = first;
         for _ in 0..8_000 {
             last = m.next_sample();
@@ -726,8 +724,12 @@ mod tests {
 
     #[test]
     fn monitor_output_rejects_cable_input_to_prevent_feedback() {
-        assert!(!is_safe_monitor_output("CABLE Input (VB-Audio Virtual Cable)"));
-        assert!(!is_safe_monitor_output("CABLE Input (2- VB-Audio Virtual Cable)"));
+        assert!(!is_safe_monitor_output(
+            "CABLE Input (VB-Audio Virtual Cable)"
+        ));
+        assert!(!is_safe_monitor_output(
+            "CABLE Input (2- VB-Audio Virtual Cable)"
+        ));
         assert!(is_safe_monitor_output("扬声器 (Realtek(R) Audio)"));
         assert!(is_safe_monitor_output("Headphones (USB Audio)"));
     }
@@ -740,7 +742,10 @@ mod tests {
         assert!(l1 > 0.35, "fast attack expected, got {l1}");
         let silence = vec![0.0_f32; 480];
         let l2 = update_level(l1, &silence, rate);
-        assert!(l2 < l1 && l2 > l1 * 0.8, "smooth decay expected: {l1} -> {l2}");
+        assert!(
+            l2 < l1 && l2 > l1 * 0.8,
+            "smooth decay expected: {l1} -> {l2}"
+        );
     }
 
     /// 评估第二节第 4 条：`game-voice.default_mic` 把 Windows 默认麦克风设成 CABLE Output 以后，

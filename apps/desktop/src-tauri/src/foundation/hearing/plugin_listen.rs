@@ -462,7 +462,12 @@ fn start_session(
                 });
             },
             on_fail: move |why| {
-                end(&fail_app, &fail_plugin, &fail_session, format!("听不了了：{why}"));
+                end(
+                    &fail_app,
+                    &fail_plugin,
+                    &fail_session,
+                    format!("听不了了：{why}"),
+                );
             },
         },
     )?;

@@ -44,9 +44,10 @@ pub fn resolve_mirror_device(configured: &str, available_outputs: &[String]) -> 
         return None;
     }
     if trimmed.is_empty() {
-        if let Some(exact_cable) = available_outputs.iter().find(|name| {
-            name.eq_ignore_ascii_case("CABLE Input (VB-Audio Virtual Cable)")
-        }) {
+        if let Some(exact_cable) = available_outputs
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case("CABLE Input (VB-Audio Virtual Cable)"))
+        {
             return Some(exact_cable.clone());
         }
         return available_outputs
@@ -224,9 +225,10 @@ pub(crate) fn play_with_mirror(
         if mirror_failed {
             mirror = None;
         }
-        let mirror_done = mirror
-            .as_ref()
-            .is_none_or(|(_, m_complete, _)| m_complete.load(Ordering::SeqCst));
+        let mirror_done = match mirror.as_ref() {
+            Some((_, m_complete, _)) => m_complete.load(Ordering::SeqCst),
+            None => true,
+        };
         if complete.load(Ordering::SeqCst) && mirror_done {
             // The callback filled the last buffer; keep the device alive while
             // it drains, otherwise its last syllable may be cut off.
@@ -334,10 +336,7 @@ mod tests {
         assert_eq!(resolve_mirror_device("", &no_cable), None);
 
         // Other virtual cable naming falls back to is_virtual_cable_output
-        let alt_cable = vec![
-            "Speakers".to_string(),
-            "VB-Audio Virtual AUX".to_string(),
-        ];
+        let alt_cable = vec!["Speakers".to_string(), "VB-Audio Virtual AUX".to_string()];
         assert_eq!(
             resolve_mirror_device("", &alt_cable).as_deref(),
             Some("VB-Audio Virtual AUX")

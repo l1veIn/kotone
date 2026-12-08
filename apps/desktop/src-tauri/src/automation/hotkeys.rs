@@ -244,7 +244,11 @@ mod tests {
     #[test]
     fn a_voice_chat_say_hotkey_becomes_a_game_voice_automation() {
         let mut settings = Settings::default();
-        settings.plugins.entry(kotone_plugin_game_voice::ID.into()).or_default().enabled = Some(true);
+        settings
+            .plugins
+            .entry(kotone_plugin_game_voice::ID.into())
+            .or_default()
+            .enabled = Some(true);
         settings.hotkeys.bindings = vec![Binding(serde_json::json!({
             "key": "F6", "id": "v1", "tool": "voice_chat.say", "args": {"text": "集合"}, "confirmed": ["speaks-to-teammates"]
         }))];

@@ -686,7 +686,11 @@ mod tests {
             ("game.act", Effect::Game, vec!["input".to_string()]),
             ("input.key", Effect::Game, vec![]),
             ("game_chat.send", Effect::Game, vec!["input".to_string()]),
-            ("voice-input.send", Effect::External, vec!["input".to_string()]),
+            (
+                "voice-input.send",
+                Effect::External,
+                vec!["input".to_string()],
+            ),
             (
                 "game-voice.say",
                 Effect::External,
@@ -695,7 +699,11 @@ mod tests {
             ("settings.update", Effect::Local, vec![]),
             ("exec", Effect::Local, vec![]),
             ("saved.my_macro", Effect::Read, vec![]),
-            ("file.write", Effect::Local, vec!["writes-files".to_string()]),
+            (
+                "file.write",
+                Effect::Local,
+                vec!["writes-files".to_string()],
+            ),
         ] {
             assert!(
                 channel_share_tool_allowed(

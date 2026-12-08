@@ -306,9 +306,9 @@ fn registry_candidates(options: &MarketOptions) -> Vec<String> {
         if !list.contains(&fb) {
             list.push(fb);
         }
-    } else if primary != FALLBACK_NPM_REGISTRY && options.registry.is_none() {
-        list.push(FALLBACK_NPM_REGISTRY.to_string());
-    } else if primary == DEFAULT_NPM_REGISTRY {
+    } else if (primary != FALLBACK_NPM_REGISTRY && options.registry.is_none())
+        || primary == DEFAULT_NPM_REGISTRY
+    {
         list.push(FALLBACK_NPM_REGISTRY.to_string());
     }
     list
@@ -321,7 +321,11 @@ pub fn encode_npm_name(name: &str) -> String {
 
 /// 解析 `@scope/name@version`、`name@version` 或 `npm:...`。
 pub fn parse_npm_spec(spec: &str) -> Result<(String, Option<String>), String> {
-    let raw = spec.trim().strip_prefix("npm:").unwrap_or(spec.trim()).trim();
+    let raw = spec
+        .trim()
+        .strip_prefix("npm:")
+        .unwrap_or(spec.trim())
+        .trim();
     if raw.is_empty() {
         return Err("npm 包名不能为空".into());
     }
@@ -385,7 +389,10 @@ pub fn parse_github_repo(input: &str) -> Result<(String, String, Option<String>)
         ));
     }
     let owner = parts[0].trim();
-    let repo = parts[1].trim().strip_suffix(".git").unwrap_or(parts[1].trim());
+    let repo = parts[1]
+        .trim()
+        .strip_suffix(".git")
+        .unwrap_or(parts[1].trim());
     if owner.is_empty()
         || repo.is_empty()
         || owner.contains("..")
@@ -458,14 +465,16 @@ fn resolve_npm_version<'a>(
             if let Some(info) = versions.get(target) {
                 return Ok((target.to_string(), info));
             }
-            if let Some(tagged) = dist_tags.and_then(|t| t.get(target)).and_then(Value::as_str) {
+            if let Some(tagged) = dist_tags
+                .and_then(|t| t.get(target))
+                .and_then(Value::as_str)
+            {
                 if let Some(info) = versions.get(tagged) {
                     return Ok((tagged.to_string(), info));
                 }
             }
-            let ver_req = semver::VersionReq::parse(target).map_err(|_| {
-                FetchError::Fetch(format!("npm registry 里找不到版本 {target}"))
-            })?;
+            let ver_req = semver::VersionReq::parse(target)
+                .map_err(|_| FetchError::Fetch(format!("npm registry 里找不到版本 {target}")))?;
             let mut matched: Vec<(semver::Version, &String, &Value)> = versions
                 .iter()
                 .filter_map(|(k, v)| {
@@ -544,7 +553,10 @@ async fn fetch_npm_tarball_from(
     );
     let resp = client
         .get(&url)
-        .header(reqwest::header::ACCEPT, "application/vnd.npm.install-v1+json, application/json")
+        .header(
+            reqwest::header::ACCEPT,
+            "application/vnd.npm.install-v1+json, application/json",
+        )
         .send()
         .await
         .map_err(|e| FetchError::Fetch(format!("连不上 {registry}：{e}")))?;
@@ -618,8 +630,15 @@ async fn fetch_npm_tarball(
     let candidates = registry_candidates(options);
     let mut last_err = String::new();
     for reg in &candidates {
-        match fetch_npm_tarball_from(&client, reg, package, requested_version, progress, plugin_id)
-            .await
+        match fetch_npm_tarball_from(
+            &client,
+            reg,
+            package,
+            requested_version,
+            progress,
+            plugin_id,
+        )
+        .await
         {
             Ok(tarball) => return Ok(tarball),
             Err(FetchError::Verify(why)) => return Err(FetchError::Verify(why)),
@@ -667,9 +686,7 @@ pub fn unpack_tgz_bytes(bytes: &[u8], dest_dir: &Path) -> Result<(), String> {
     let gz = GzDecoder::new(std::io::Cursor::new(bytes));
     let mut archive = tar::Archive::new(gz);
     let mut total: u64 = 0;
-    let entries = archive
-        .entries()
-        .map_err(|e| format!("解不开 .tgz：{e}"))?;
+    let entries = archive.entries().map_err(|e| format!("解不开 .tgz：{e}"))?;
     for entry in entries {
         let mut entry = entry.map_err(|e| format!("解不开 .tgz 条目：{e}"))?;
         let kind = entry.header().entry_type();
@@ -740,9 +757,7 @@ fn read_registry_json_from_tgz(bytes: &[u8]) -> Result<RegistryIndex, String> {
 }
 
 /// 从 `@kotone-plugins/registry` 拉取插件市场索引（支持国内镜像、回退 npmjs 及可选 GitHub raw 备用地址）。
-pub async fn fetch_catalog(
-    options: &MarketOptions,
-) -> Result<(RegistryIndex, String), String> {
+pub async fn fetch_catalog(options: &MarketOptions) -> Result<(RegistryIndex, String), String> {
     let pkg = options
         .catalog_package
         .as_deref()
@@ -1107,14 +1122,8 @@ async fn prepare_npm_inner(
     progress: Option<ProgressSink<'_>>,
 ) -> Result<PreparedInstall, FetchError> {
     let (pkg_name, version_req) = parse_npm_spec(package_spec).map_err(FetchError::Verify)?;
-    let tarball = fetch_npm_tarball(
-        &pkg_name,
-        version_req.as_deref(),
-        options,
-        progress,
-        None,
-    )
-    .await?;
+    let tarball =
+        fetch_npm_tarball(&pkg_name, version_req.as_deref(), options, progress, None).await?;
 
     let staging = staging_dir(&std::env::temp_dir().join("kotone-market-staging"))
         .map_err(FetchError::Verify)?;
@@ -1256,8 +1265,8 @@ pub async fn prepare_git(
     let sha_bytes = download_bytes(&client, &mirrored_sha_url, 64 * 1024)
         .await
         .map_err(String::from)?;
-    let sha_text = String::from_utf8(sha_bytes)
-        .map_err(|_| format!("{sha_name} 不是有效的文本"))?;
+    let sha_text =
+        String::from_utf8(sha_bytes).map_err(|_| format!("{sha_name} 不是有效的文本"))?;
     let expected_sha = sha_text
         .split_whitespace()
         .next()
@@ -1606,7 +1615,10 @@ pub fn commit_prepared(
         mcp_file.set(&id, &spec);
         mcp_file.save(&mcp_path)?;
         Some((cmd, args))
-    } else if let Some(existing) = existing_entry.as_ref().and_then(|e| ServerSpec::parse(e).ok()) {
+    } else if let Some(existing) = existing_entry
+        .as_ref()
+        .and_then(|e| ServerSpec::parse(e).ok())
+    {
         match existing.launch {
             crate::host::third_party::SpecLaunch::Stdio { command, args, .. } => {
                 Some((command, args))
@@ -1655,7 +1667,10 @@ pub fn commit_prepared(
         progress,
         ProgressStage::Done,
         Some(&id),
-        format!("已安装 {} {}", installed.manifest.name, installed.manifest.version),
+        format!(
+            "已安装 {} {}",
+            installed.manifest.name, installed.manifest.version
+        ),
         Some(100),
     );
 
@@ -1668,9 +1683,7 @@ pub fn commit_prepared(
         upgraded,
         previous_version,
         command: final_cmd_args.as_ref().map(|(c, _)| c.clone()),
-        args: final_cmd_args
-            .map(|(_, a)| a)
-            .unwrap_or_default(),
+        args: final_cmd_args.map(|(_, a)| a).unwrap_or_default(),
         sha256: installed.sha256,
         integrity: prepared.integrity.clone(),
     })
@@ -1739,7 +1752,12 @@ pub async fn prepare_from_market(
         .map(str::to_string);
     let mut last_fetch_err: Option<String> = None;
 
-    if let Some(npm_pkg) = entry.npm.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(npm_pkg) = entry
+        .npm
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         match prepare_npm_inner(npm_pkg, &opts, progress).await {
             Ok(mut prepared) => {
                 if prepared.repo_url.is_none() {
@@ -1754,8 +1772,16 @@ pub async fn prepare_from_market(
         }
     }
     if let (Some(zip_url), Some(sha)) = (
-        entry.latest_zip_url.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-        entry.sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        entry
+            .latest_zip_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        entry
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
     ) {
         match prepare_zip_url_inner(zip_url, sha, &opts, progress).await {
             Ok(mut prepared) => {
@@ -1934,8 +1960,7 @@ pub fn ensure_npm_package_json(
     let mut root: serde_json::Map<String, Value> = if path.is_file() {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("读不了 {}：{e}", path.display()))?;
-        serde_json::from_str(&text)
-            .map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))?
+        serde_json::from_str(&text).map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))?
     } else {
         serde_json::Map::new()
     };
@@ -1945,7 +1970,8 @@ pub fn ensure_npm_package_json(
     if !manifest.description.is_empty() {
         root.insert("description".into(), json!(manifest.description));
     } else {
-        root.entry("description").or_insert_with(|| json!(manifest.name));
+        root.entry("description")
+            .or_insert_with(|| json!(manifest.name));
     }
     root.entry("license").or_insert_with(|| json!("MIT"));
     let mut kotone = root
@@ -1989,9 +2015,9 @@ pub fn ensure_npm_package_json(
         ];
         if let Some(cmd) = resolved_cmd {
             let trimmed = cmd.trim_start_matches("./");
-            let covered = files.iter().any(|f| {
-                trimmed == f || trimmed.starts_with(&format!("{f}/"))
-            });
+            let covered = files
+                .iter()
+                .any(|f| trimmed == f || trimmed.starts_with(&format!("{f}/")));
             if !covered && dir.join(trimmed).is_file() {
                 files.push(trimmed.to_string());
             }
@@ -2032,7 +2058,12 @@ mod tests {
             mut self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
         ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
-            Poll::Ready(self.0.take().filter(|b| !b.is_empty()).map(|b| Ok(hyper::body::Frame::data(b))))
+            Poll::Ready(
+                self.0
+                    .take()
+                    .filter(|b| !b.is_empty())
+                    .map(|b| Ok(hyper::body::Frame::data(b))),
+            )
         }
     }
 
@@ -2094,14 +2125,14 @@ description = "测试用 v2"
         )
     }
 
-    async fn spawn_mock_server(
-        routes: Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, &'static str)>>>,
-    ) -> String {
+    type MockRoutes = Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, &'static str)>>>;
+
+    async fn spawn_mock_server(routes: MockRoutes) -> String {
         spawn_mock_server_with_hits(routes, None).await
     }
 
     async fn spawn_mock_server_with_hits(
-        routes: Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, &'static str)>>>,
+        routes: MockRoutes,
         hits: Option<Arc<Mutex<BTreeMap<String, usize>>>>,
     ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2115,24 +2146,27 @@ description = "测试用 v2"
                 let hits = hits.clone();
                 tokio::spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);
-                    let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
-                        let routes = routes.clone();
-                        let hits = hits.clone();
-                        async move {
-                            let path = req.uri().path().to_string();
-                            if let Some(counter) = hits.as_ref() {
-                                *counter.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                    let svc = hyper::service::service_fn(
+                        move |req: hyper::Request<hyper::body::Incoming>| {
+                            let routes = routes.clone();
+                            let hits = hits.clone();
+                            async move {
+                                let path = req.uri().path().to_string();
+                                if let Some(counter) = hits.as_ref() {
+                                    *counter.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                                }
+                                let hit = routes.lock().unwrap().get(&path).cloned();
+                                let (status, body, ct) =
+                                    hit.unwrap_or((404, b"not found".to_vec(), "text/plain"));
+                                let resp = hyper::Response::builder()
+                                    .status(status)
+                                    .header("content-type", ct)
+                                    .body(BytesBody(Some(hyper::body::Bytes::from(body))))
+                                    .unwrap();
+                                Ok::<_, Infallible>(resp)
                             }
-                            let hit = routes.lock().unwrap().get(&path).cloned();
-                            let (status, body, ct) = hit.unwrap_or((404, b"not found".to_vec(), "text/plain"));
-                            let resp = hyper::Response::builder()
-                                .status(status)
-                                .header("content-type", ct)
-                                .body(BytesBody(Some(hyper::body::Bytes::from(body))))
-                                .unwrap();
-                            Ok::<_, Infallible>(resp)
-                        }
-                    });
+                        },
+                    );
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(io, svc)
                         .await;
@@ -2214,7 +2248,10 @@ description = "测试用 v2"
                 "tags": ["test"]
             }]
         });
-        let cat_tgz = make_tgz(&[("package/registry.json", registry_json.to_string().as_bytes())]);
+        let cat_tgz = make_tgz(&[(
+            "package/registry.json",
+            registry_json.to_string().as_bytes(),
+        )]);
         let cat_sri = sri_sha512(&cat_tgz);
 
         // 模拟：主镜像缺少包（404），备用官方源有包 -> 自动回退成功
@@ -2258,7 +2295,11 @@ description = "测试用 v2"
             );
             map.insert(
                 "/@kotone-plugins%2Fregistry".into(),
-                (200, cat_packument.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    cat_packument.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/registry.tgz".into(),
@@ -2314,7 +2355,11 @@ description = "测试用 v2"
         });
         official_routes.lock().unwrap().insert(
             "/@kotone-plugins%2Fdemo-market".into(),
-            (200, bad_packument.to_string().into_bytes(), "application/json"),
+            (
+                200,
+                bad_packument.to_string().into_bytes(),
+                "application/json",
+            ),
         );
         let err = install_from_npm(&home, "@kotone-plugins/demo-market", &opts, None)
             .await
@@ -2372,7 +2417,11 @@ description = "测试用 v2"
             map.insert("/dl/v1.zip".into(), (200, zip_v1, "application/zip"));
             map.insert(
                 "/dl/v1.zip.sha256".into(),
-                (200, format!("{sha_v1}  demo-market-0.2.0.zip\n").into_bytes(), "text/plain"),
+                (
+                    200,
+                    format!("{sha_v1}  demo-market-0.2.0.zip\n").into_bytes(),
+                    "text/plain",
+                ),
             );
         }
 
@@ -2386,7 +2435,11 @@ description = "测试用 v2"
             .await
             .unwrap();
         assert_eq!(installed.version, "0.2.0");
-        assert!(installed.command.as_deref().unwrap().ends_with("demo-market.exe"));
+        assert!(installed
+            .command
+            .as_deref()
+            .unwrap()
+            .ends_with("demo-market.exe"));
 
         // 写一点用户数据与旧版工具清单缓存验证：升级后保留 data/ 且清掉过期 remote-cache.json
         std::fs::create_dir_all(home.join("plugins/demo-market/data")).unwrap();
@@ -2410,7 +2463,11 @@ description = "测试用 v2"
             map.insert("/dl/v2.zip".into(), (200, zip_v2, "application/zip"));
             map.insert(
                 "/dl/v2.zip.sha256".into(),
-                (200, format!("{sha_v2}  demo-market-0.3.0.zip\n").into_bytes(), "text/plain"),
+                (
+                    200,
+                    format!("{sha_v2}  demo-market-0.3.0.zip\n").into_bytes(),
+                    "text/plain",
+                ),
             );
         }
         let upgraded = upgrade_plugin(&home, "demo-market", &opts, None)
@@ -2434,16 +2491,29 @@ description = "测试用 v2"
             let mut map = routes.lock().unwrap();
             map.insert(
                 "/repos/acme/demo-market/releases/latest".into(),
-                (200, release_bad.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    release_bad.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert("/dl/bad.zip".into(), (200, zip_bad, "application/zip"));
             map.insert(
                 "/dl/bad.zip.sha256".into(),
-                (200, format!("{sha_bad}  demo-market-0.4.0.zip\n").into_bytes(), "text/plain"),
+                (
+                    200,
+                    format!("{sha_bad}  demo-market-0.4.0.zip\n").into_bytes(),
+                    "text/plain",
+                ),
             );
         }
-        assert!(upgrade_plugin(&home, "demo-market", &opts, None).await.is_err());
-        assert_eq!(installed_version_of(&home, "demo-market").as_deref(), Some("0.3.0"));
+        assert!(upgrade_plugin(&home, "demo-market", &opts, None)
+            .await
+            .is_err());
+        assert_eq!(
+            installed_version_of(&home, "demo-market").as_deref(),
+            Some("0.3.0")
+        );
         assert_eq!(
             std::fs::read(home.join("plugins/demo-market/package/demo-market.exe")).unwrap(),
             b"exe-v2"
@@ -2485,8 +2555,7 @@ description = "测试用 v2"
             Some("kotone-plugin-demo.exe"),
         )
         .unwrap();
-        let pkg: Value =
-            serde_json::from_str(&std::fs::read_to_string(pkg_path).unwrap()).unwrap();
+        let pkg: Value = serde_json::from_str(&std::fs::read_to_string(pkg_path).unwrap()).unwrap();
         let files: Vec<&str> = pkg["files"]
             .as_array()
             .unwrap()
@@ -2499,7 +2568,8 @@ description = "测试用 v2"
     }
 
     #[tokio::test]
-    async fn prepare_from_market_falls_back_from_npm_404_to_zip_and_fails_hard_on_sha512_mismatch() {
+    async fn prepare_from_market_falls_back_from_npm_404_to_zip_and_fails_hard_on_sha512_mismatch()
+    {
         let zip_v1 = make_zip_bytes(&[
             ("plugin.toml", SAMPLE_MANIFEST_V1.as_bytes()),
             ("demo-market.exe", b"exe-v1"),
@@ -2575,7 +2645,11 @@ description = "测试用 v2"
             let mut map = routes.lock().unwrap();
             map.insert(
                 "/@kotone-plugins%2Fdemo-market".into(),
-                (200, bad_packument.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    bad_packument.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/demo-market-0.2.0.tgz".into(),
@@ -2670,7 +2744,10 @@ description = "测试用 v2"
                 }
             ]
         });
-        let cat_tgz = make_tgz(&[("package/registry.json", registry_json.to_string().as_bytes())]);
+        let cat_tgz = make_tgz(&[(
+            "package/registry.json",
+            registry_json.to_string().as_bytes(),
+        )]);
         let cat_sri = sri_sha512(&cat_tgz);
 
         let routes = Arc::new(Mutex::new(BTreeMap::new()));
@@ -2703,7 +2780,11 @@ description = "测试用 v2"
             let mut map = routes.lock().unwrap();
             map.insert(
                 "/@kotone-plugins%2Fregistry".into(),
-                (200, cat_packument.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    cat_packument.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/registry.tgz".into(),
@@ -2711,7 +2792,11 @@ description = "测试用 v2"
             );
             map.insert(
                 "/@kotone-plugins%2Fdemo-market".into(),
-                (200, packument_v1.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    packument_v1.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/demo-0.2.0.tgz".into(),
@@ -2750,7 +2835,11 @@ description = "测试用 v2"
         });
         routes.lock().unwrap().insert(
             "/@kotone-plugins%2Fdemo-market".into(),
-            (200, packument_v2.to_string().into_bytes(), "application/json"),
+            (
+                200,
+                packument_v2.to_string().into_bytes(),
+                "application/json",
+            ),
         );
         hits.lock().unwrap().clear();
 
@@ -2761,12 +2850,19 @@ description = "测试用 v2"
         assert_eq!(demo.version, "0.3.0");
         assert!(demo.update_available);
 
-        let other = list.plugins.iter().find(|p| p.id == "other-plugin").unwrap();
+        let other = list
+            .plugins
+            .iter()
+            .find(|p| p.id == "other-plugin")
+            .unwrap();
         assert!(!other.installed);
         assert_eq!(other.version, "0.1.0");
         assert!(!other.update_available);
         assert_eq!(
-            hits.lock().unwrap().get("/@kotone-plugins%2Fother-plugin").copied(),
+            hits.lock()
+                .unwrap()
+                .get("/@kotone-plugins%2Fother-plugin")
+                .copied(),
             None
         );
 
@@ -2776,7 +2872,11 @@ description = "测试用 v2"
         assert_eq!(upgraded.version, "0.3.0");
 
         let after = list_market(&home, &opts).await.unwrap();
-        let demo_after = after.plugins.iter().find(|p| p.id == "demo-market").unwrap();
+        let demo_after = after
+            .plugins
+            .iter()
+            .find(|p| p.id == "demo-market")
+            .unwrap();
         assert_eq!(demo_after.installed_version.as_deref(), Some("0.3.0"));
         assert_eq!(demo_after.version, "0.3.0");
         assert!(!demo_after.update_available);
@@ -2817,7 +2917,10 @@ description = "测试用 v2"
                 }
             ]
         });
-        let cat_tgz = make_tgz(&[("package/registry.json", registry_json.to_string().as_bytes())]);
+        let cat_tgz = make_tgz(&[(
+            "package/registry.json",
+            registry_json.to_string().as_bytes(),
+        )]);
         let cat_sri = sri_sha512(&cat_tgz);
 
         let routes = Arc::new(Mutex::new(BTreeMap::new()));
@@ -2853,7 +2956,11 @@ description = "测试用 v2"
             let mut map = routes.lock().unwrap();
             map.insert(
                 "/@kotone-plugins%2Fregistry".into(),
-                (200, cat_packument.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    cat_packument.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/registry.tgz".into(),
@@ -2861,7 +2968,11 @@ description = "测试用 v2"
             );
             map.insert(
                 "/@kotone-plugins%2Fdemo-market".into(),
-                (200, packument_v1.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    packument_v1.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
             map.insert(
                 "/tarballs/demo-0.2.0.tgz".into(),
@@ -2869,7 +2980,11 @@ description = "测试用 v2"
             );
             map.insert(
                 "/@kotone-plugins%2Fversionless".into(),
-                (200, versionless_packument.to_string().into_bytes(), "application/json"),
+                (
+                    200,
+                    versionless_packument.to_string().into_bytes(),
+                    "application/json",
+                ),
             );
         }
 

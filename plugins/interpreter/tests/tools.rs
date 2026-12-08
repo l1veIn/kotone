@@ -173,7 +173,9 @@ async fn speaker_start_falls_back_to_prefs_then_game_library_then_error() {
     let host = FakeHost::start_with(
         interpreter::server(),
         Fake {
-            settings: [("app".to_string(), json!("KOOK.exe"))].into_iter().collect(),
+            settings: [("app".to_string(), json!("KOOK.exe"))]
+                .into_iter()
+                .collect(),
             ..builtin()
         },
     )
@@ -287,7 +289,10 @@ async fn record_updates_recent_and_truncates_chunked_sliding_window() {
     for i in 1..=19 {
         let orig = format!("line {i}");
         let trans = format!("译文 {i}");
-        assert!(host.hear(&session, Some("Discord.exe"), &orig, Some("en")).await);
+        assert!(
+            host.hear(&session, Some("Discord.exe"), &orig, Some("en"))
+                .await
+        );
         events_at_least(&host, i).await;
         let rec = call(
             &host,
@@ -310,7 +315,10 @@ async fn record_updates_recent_and_truncates_chunked_sliding_window() {
     }
 
     // 第 20 条触发截断到 5 条（避开假宿主每秒 20 条事件限流）
-    assert!(host.hear(&session, Some("Discord.exe"), "line 20", Some("en")).await);
+    assert!(
+        host.hear(&session, Some("Discord.exe"), "line 20", Some("en"))
+            .await
+    );
     events_at_least(&host, 20).await;
     let rec20 = call(
         &host,
@@ -329,15 +337,30 @@ async fn record_updates_recent_and_truncates_chunked_sliding_window() {
 
     tokio::time::sleep(Duration::from_millis(1100)).await;
     // 再听一句，检查 heard 事件里的 history（5 对 = 10 条消息）和 recent（最近 5 条原话）
-    assert!(host.hear(&session, Some("Discord.exe"), "line 21", Some("en")).await);
+    assert!(
+        host.hear(&session, Some("Discord.exe"), "line 21", Some("en"))
+            .await
+    );
     let events = events_at_least(&host, 21).await;
     let last = &events[20];
     let history = last.data["history"].as_array().unwrap();
     assert_eq!(history.len(), 10);
-    assert_eq!(history[0], json!({"role": "user", "content": "<src>line 16</src>"}));
-    assert_eq!(history[1], json!({"role": "assistant", "content": "{\"t\":\"译文 16\"}"}));
-    assert_eq!(history[8], json!({"role": "user", "content": "<src>line 20</src>"}));
-    assert_eq!(history[9], json!({"role": "assistant", "content": "{\"t\":\"译文 20\"}"}));
+    assert_eq!(
+        history[0],
+        json!({"role": "user", "content": "<src>line 16</src>"})
+    );
+    assert_eq!(
+        history[1],
+        json!({"role": "assistant", "content": "{\"t\":\"译文 16\"}"})
+    );
+    assert_eq!(
+        history[8],
+        json!({"role": "user", "content": "<src>line 20</src>"})
+    );
+    assert_eq!(
+        history[9],
+        json!({"role": "assistant", "content": "{\"t\":\"译文 20\"}"})
+    );
     assert_eq!(
         last.data["recent"],
         json!(["line 16", "line 17", "line 18", "line 19", "line 20"])
@@ -810,11 +833,7 @@ fn the_bundled_automations_and_the_home_page_agree() {
     ] {
         assert!(app.contains(&format!("call(\"{tool}\"")), "{tool}");
     }
-    for tool in [
-        "kotone.automation.run",
-        "game_chat.send",
-        "game-voice.say",
-    ] {
+    for tool in ["kotone.automation.run", "game_chat.send", "game-voice.say"] {
         assert!(
             !app.contains(&format!("call(\"{tool}\"")),
             "首页不直接调 {tool}"

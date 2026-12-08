@@ -231,7 +231,10 @@ mod tests {
         // WS_OVERLAPPEDWINDOW = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
         const WS_OVERLAPPEDWINDOW_BITS: u32 = 0x00CF_0000;
         const WS_POPUP_BIT: u32 = 0x8000_0000;
-        assert_eq!(borderless_popup_style(WS_OVERLAPPEDWINDOW_BITS), WS_POPUP_BIT);
+        assert_eq!(
+            borderless_popup_style(WS_OVERLAPPEDWINDOW_BITS),
+            WS_POPUP_BIT
+        );
     }
 
     #[test]

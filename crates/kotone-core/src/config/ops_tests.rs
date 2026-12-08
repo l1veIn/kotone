@@ -2316,7 +2316,10 @@ fn channel_share_wake_fields_work_in_config_catalog() {
         &f.store,
         &f.history,
         &Caller::companion(),
-        &[change("kotone.assistant.wake.channel_share.enabled", json!(true))],
+        &[change(
+            "kotone.assistant.wake.channel_share.enabled",
+            json!(true),
+        )],
         "擅自开启频道共享",
     );
     assert!(refused.is_err());

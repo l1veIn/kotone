@@ -485,10 +485,7 @@ pub const BUILTINS: &[Builtin] = &[
                 kotone_plugin_interpreter::TOOL_MIC_START,
                 &["listens-to-microphone"],
             ),
-            (
-                kotone_plugin_interpreter::TOOL_RECORD,
-                &["records-run"],
-            ),
+            (kotone_plugin_interpreter::TOOL_RECORD, &["records-run"]),
             (
                 kotone_plugin_interpreter::TOOL_HOME_SAVE,
                 &["writes-settings"],

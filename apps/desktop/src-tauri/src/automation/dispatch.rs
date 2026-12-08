@@ -275,8 +275,11 @@ pub(super) fn run_target(
         return Ok(None);
     }
     let best_effort_for_voice = ProgramUses::window_only_for_chat(source)
-        && library::tools_called(source)
-            .is_ok_and(|tools| tools.iter().any(|t| t == kotone_plugin_game_voice::TOOL_SAY));
+        && library::tools_called(source).is_ok_and(|tools| {
+            tools
+                .iter()
+                .any(|t| t == kotone_plugin_game_voice::TOOL_SAY)
+        });
     match window_target(source, foreground, input_allowed) {
         Ok(target) => Ok(target),
         Err(_) if best_effort_for_voice => Ok(None),

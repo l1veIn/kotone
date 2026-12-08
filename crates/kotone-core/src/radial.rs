@@ -193,10 +193,7 @@ fn is_valid_slot_count(n: u8) -> bool {
     matches!(n, 4 | 6 | 8)
 }
 
-fn validate_leaf_action(
-    action: &RadialLeafAction,
-    context: &str,
-) -> Result<(), String> {
+fn validate_leaf_action(action: &RadialLeafAction, context: &str) -> Result<(), String> {
     match action {
         RadialLeafAction::Empty => Ok(()),
         RadialLeafAction::Automation { id, .. } => {
@@ -257,9 +254,7 @@ fn validate_set(set: &RadialSet, context: &str) -> Result<(), String> {
                 }
             }
             RadialAction::Submenu {
-                slot_count,
-                slots,
-                ..
+                slot_count, slots, ..
             } => {
                 if !is_valid_slot_count(*slot_count) {
                     return Err(format!("{slot_ctx}子轮盘的扇区数必须是 4、6 或 8"));
@@ -290,9 +285,7 @@ impl RadialMenuConfig {
             ));
         }
         if self.sound_volume > MAX_SOUND_VOLUME {
-            return Err(format!(
-                "轮盘音效音量必须在 0 到 {MAX_SOUND_VOLUME} 之间"
-            ));
+            return Err(format!("轮盘音效音量必须在 0 到 {MAX_SOUND_VOLUME} 之间"));
         }
         let hotkey = self.hotkey.trim();
         if !hotkey.is_empty() && crate::hotkey::parse_hotkey(hotkey).is_none() {
@@ -714,7 +707,8 @@ pub fn resolve_release(
     if hit.hovered.is_some() {
         return hit.hovered;
     }
-    if elapsed_ms <= BLIND_FLICK_MAX_MS && hit.distance_px >= BLIND_FLICK_MIN_DIST_PX.min(deadzone_px)
+    if elapsed_ms <= BLIND_FLICK_MAX_MS
+        && hit.distance_px >= BLIND_FLICK_MIN_DIST_PX.min(deadzone_px)
     {
         return Some(sector_for_angle(hit.angle_deg, slot_count));
     }
@@ -744,7 +738,10 @@ mod tests {
         cfg.validate().unwrap();
 
         let json = serde_json::to_value(&cfg).unwrap();
-        assert!(json.get("gameSets").is_some(), "gameSets 必须出现在默认 JSON 中");
+        assert!(
+            json.get("gameSets").is_some(),
+            "gameSets 必须出现在默认 JSON 中"
+        );
         let roundtrip: RadialMenuConfig = serde_json::from_value(json).unwrap();
         assert_eq!(roundtrip, cfg);
     }
@@ -752,19 +749,33 @@ mod tests {
     #[test]
     fn edge_clamping_handles_all_four_edges_and_tiny_screens() {
         let margin = OUTER_RADIUS_PX + EDGE_PADDING_PX; // 160.0
-        // 左上角越界
+                                                        // 左上角越界
         assert_eq!(
             clamp_center(10.0, 20.0, 1920.0, 1080.0, OUTER_RADIUS_PX, EDGE_PADDING_PX),
             (margin, margin)
         );
         // 右下角越界
         assert_eq!(
-            clamp_center(1910.0, 1070.0, 1920.0, 1080.0, OUTER_RADIUS_PX, EDGE_PADDING_PX),
+            clamp_center(
+                1910.0,
+                1070.0,
+                1920.0,
+                1080.0,
+                OUTER_RADIUS_PX,
+                EDGE_PADDING_PX
+            ),
             (1920.0 - margin, 1080.0 - margin)
         );
         // 安全区内部不动
         assert_eq!(
-            clamp_center(960.0, 540.0, 1920.0, 1080.0, OUTER_RADIUS_PX, EDGE_PADDING_PX),
+            clamp_center(
+                960.0,
+                540.0,
+                1920.0,
+                1080.0,
+                OUTER_RADIUS_PX,
+                EDGE_PADDING_PX
+            ),
             (960.0, 540.0)
         );
         // 超小屏幕：各轴居中
@@ -872,8 +883,10 @@ mod tests {
 
     #[test]
     fn validation_rejects_invalid_values_and_accepts_valid_submenu() {
-        let mut cfg = RadialMenuConfig::default();
-        cfg.deadzone_px = 19;
+        let mut cfg = RadialMenuConfig {
+            deadzone_px: 19,
+            ..Default::default()
+        };
         assert!(cfg.validate().is_err());
         cfg.deadzone_px = 81;
         assert!(cfg.validate().is_err());
@@ -911,9 +924,7 @@ mod tests {
         };
         assert!(cfg.validate().is_err());
 
-        cfg.default_set.slots[0].action = RadialAction::Ask {
-            text: "   ".into(),
-        };
+        cfg.default_set.slots[0].action = RadialAction::Ask { text: "   ".into() };
         assert!(cfg.validate().is_err());
 
         cfg.default_set.slots[0].action = RadialAction::Ask {
@@ -1076,7 +1087,10 @@ mod tests {
         ));
 
         cfg.clear_slot_incremental(None, 0, None).unwrap();
-        assert!(matches!(cfg.default_set.slots[0].action, RadialAction::Empty));
+        assert!(matches!(
+            cfg.default_set.slots[0].action,
+            RadialAction::Empty
+        ));
         assert!(cfg.default_set.slots[0].label.is_empty());
         assert_eq!(cfg.default_set.slots[0].id, "slot-1");
     }
@@ -1151,7 +1165,9 @@ mod tests {
         assert_eq!(cfg, snapshot_with_sub);
 
         // 清空不存在的游戏配置
-        assert!(cfg.clear_slot_incremental(Some("no-such-game"), 0, None).is_err());
+        assert!(cfg
+            .clear_slot_incremental(Some("no-such-game"), 0, None)
+            .is_err());
         assert_eq!(cfg, snapshot_with_sub);
 
         // 还原后校验失败（空 Ask 文本）不会污染配置
@@ -1166,6 +1182,11 @@ mod tests {
                 RadialAction::Ask { text: "   ".into() },
             )
             .is_err());
-        assert_eq!(clean.default_set.slots[0].action, RadialAction::Ask { text: "保留我".into() });
+        assert_eq!(
+            clean.default_set.slots[0].action,
+            RadialAction::Ask {
+                text: "保留我".into()
+            }
+        );
     }
 }

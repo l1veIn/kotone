@@ -439,10 +439,7 @@ mod tests {
         let plain = request_body_with_options(&conn, &messages, None, None, false);
         assert!(plain.get("response_format").is_none());
         let json_mode = request_body_with_options(&conn, &messages, Some(0.1), Some(256), true);
-        assert_eq!(
-            json_mode["response_format"],
-            json!({"type": "json_object"})
-        );
+        assert_eq!(json_mode["response_format"], json!({"type": "json_object"}));
         assert_eq!(json_mode["temperature"], 0.1);
         assert_eq!(json_mode["max_tokens"], 256);
     }

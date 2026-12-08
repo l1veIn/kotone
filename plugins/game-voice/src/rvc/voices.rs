@@ -122,8 +122,7 @@ fn slugify_voice_id(raw: &str) -> String {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
             last_dash = false;
-        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !last_dash && !slug.is_empty()
-        {
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !last_dash && !slug.is_empty() {
             slug.push('-');
             last_dash = true;
         }
@@ -244,7 +243,10 @@ pub fn import_local_onnx(
         name: display_name,
         model_path: dest.to_string_lossy().into_owned(),
         sample_rate,
-        description: format!("本地导入（{}）", src.file_name().and_then(|s| s.to_str()).unwrap_or("onnx")),
+        description: format!(
+            "本地导入（{}）",
+            src.file_name().and_then(|s| s.to_str()).unwrap_or("onnx")
+        ),
         signature_summary,
         source: "local".into(),
         created_at_ms: now_ms(),
@@ -282,13 +284,13 @@ pub fn register_downloaded_voice(
             return Err(e);
         }
     };
-    let sample_rate = info.inferred_sample_rate.unwrap_or_else(|| {
+    let sample_rate = info.inferred_sample_rate.unwrap_or(
         if matches!(fallback_sample_rate, 32_000 | 40_000 | 48_000) {
             fallback_sample_rate
         } else {
             detected_sr
-        }
-    });
+        },
+    );
 
     let mut reg = load_voices(data_dir);
     let entry = if let Some(existing) = reg.voices.iter_mut().find(|v| v.id == id) {
@@ -480,9 +482,9 @@ pub fn find_voice_by_id_or_name(data_dir: &Path, query: &str) -> Option<RvcVoice
     if let Some(exact_name) = reg.voices.iter().find(|v| v.name.to_lowercase() == q_lower) {
         return Some(exact_name.clone());
     }
-    reg.voices
-        .into_iter()
-        .find(|v| v.name.to_lowercase().contains(&q_lower) || v.id.to_lowercase().contains(&q_lower))
+    reg.voices.into_iter().find(|v| {
+        v.name.to_lowercase().contains(&q_lower) || v.id.to_lowercase().contains(&q_lower)
+    })
 }
 
 /// 列出内置开源示例声线及其安装状态。
@@ -496,7 +498,9 @@ pub fn demo_voices_status(data_dir: &Path) -> Vec<DemoVoiceStatus> {
             description: spec.description.to_string(),
             sample_rate: spec.sample_rate,
             installed: reg.voices.iter().any(|v| v.id == spec.id)
-                || voices_dir(data_dir).join(format!("{}.onnx", spec.id)).is_file(),
+                || voices_dir(data_dir)
+                    .join(format!("{}.onnx", spec.id))
+                    .is_file(),
         })
         .collect()
 }
@@ -687,9 +691,7 @@ mod tests {
 
         // 4. find_voice_by_id_or_name 匹配顺序
         assert_eq!(
-            find_voice_by_id_or_name(&data, "kotone-48k-2")
-                .unwrap()
-                .id,
+            find_voice_by_id_or_name(&data, "kotone-48k-2").unwrap().id,
             "kotone-48k-2"
         );
         assert_eq!(
@@ -745,9 +747,9 @@ visible_to = ["page"]
 input_schema = { type = "object", properties = {} }
 "#;
 
-        let server = PluginServer::from_toml(manifest)
-            .unwrap()
-            .tool("demo-voice-test.run", move |ctx, _| {
+        let server = PluginServer::from_toml(manifest).unwrap().tool(
+            "demo-voice-test.run",
+            move |ctx, _| {
                 let out = entry_out_c.clone();
                 let d = data_dir_c.clone();
                 async move {
@@ -757,7 +759,8 @@ input_schema = { type = "object", properties = {} }
                     *out.lock().unwrap() = Some(entry);
                     Ok(ToolOutput::text("ok"))
                 }
-            });
+            },
+        );
 
         let host = FakeHost::start_with(
             server,

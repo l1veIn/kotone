@@ -2364,7 +2364,11 @@ fn different_tools_run_without_cross_tool_sleep_and_llm_has_32kb_arg_budget() {
     assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
     let calls = host.tool_calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1].0 - calls[0].1, 0, "different tools should not sleep 1s: {calls:?}");
+    assert_eq!(
+        calls[1].0 - calls[0].1,
+        0,
+        "different tools should not sleep 1s: {calls:?}"
+    );
 
     // Same tool still waits >= MIN_TOOL_INTERVAL_MS
     let host_same = Fake::with(|f| f.tool_ms = 100);
@@ -2381,19 +2385,19 @@ fn different_tools_run_without_cross_tool_sleep_and_llm_has_32kb_arg_budget() {
 
     // Arg budget: regular tool rejects >4KB, llm.complete allows >4KB up to 32KB and rejects >32KB
     let host_big = Fake::new();
-    let big_8k = format!("tool('llm.complete', {{ input = string.rep('a', 8000) }})");
-    let report_8k = go(&big_8k, &host_big);
+    let big_8k = "tool('llm.complete', { input = string.rep('a', 8000) })";
+    let report_8k = go(big_8k, &host_big);
     assert_eq!(report_8k.outcome, Outcome::Finished, "{report_8k:?}");
 
-    let too_big_llm = format!("tool('llm.complete', {{ input = string.rep('a', 33000) }})");
-    let report_33k = go(&too_big_llm, &Fake::new());
+    let too_big_llm = "tool('llm.complete', { input = string.rep('a', 33000) })";
+    let report_33k = go(too_big_llm, &Fake::new());
     assert!(
         matches!(&report_33k.outcome, Outcome::Error(m) if m.contains("32 KB")),
         "{report_33k:?}"
     );
 
-    let too_big_other = format!("tool('music.player', {{ q = string.rep('a', 5000) }})");
-    let report_other = go(&too_big_other, &Fake::new());
+    let too_big_other = "tool('music.player', { q = string.rep('a', 5000) })";
+    let report_other = go(too_big_other, &Fake::new());
     assert!(
         matches!(&report_other.outcome, Outcome::Error(m) if m.contains("4 KB")),
         "{report_other:?}"

@@ -37,8 +37,9 @@ use crate::bridge::{
     MicrophoneState, ModelChatParams, ModelReply, ModelStatus, PlayerStartedClearParams,
     ScreenOcrParams, ScreenTexts, SecretName, SecretSetParams, SecretValue, SendChatSequenceParams,
     SetHotwordsParams, SettingsInvalidParams, SettingsUpdateParams, SourceStatusParams,
-    StateGetParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus, WebWindowCookies,
-    WebWindowCookiesParams, WebWindowOpenParams, WebWindowState, WindowFocusParams,
+    StateGetParams, StatePatchParams, StatePutParams, SynthesizeParams, Synthesized, VoiceStatus,
+    WebWindowCookies, WebWindowCookiesParams, WebWindowOpenParams, WebWindowState,
+    WindowFocusParams,
 };
 use crate::manifest::ResourceKind;
 use crate::state_writes::{Due, Offer, Write};

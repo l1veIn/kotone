@@ -345,7 +345,10 @@ impl Listening {
         let session_id = text_arg(args, "session");
         let app = text_arg(args, "app");
         let language = text_arg(args, "language");
-        let at_ms = args.get("atMs").and_then(Value::as_u64).unwrap_or_else(now_ms);
+        let at_ms = args
+            .get("atMs")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(now_ms);
 
         {
             let mut recent = self.recent.lock().unwrap_or_else(|p| p.into_inner());
@@ -484,7 +487,11 @@ impl Listening {
         };
 
         if source == ListenSource::Speaker {
-            if let Some(lang) = heard.language.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            if let Some(lang) = heard
+                .language
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             {
                 let prefs = crate::prefs(bridge).await;
                 if !language_matches_target(lang, &prefs.target) {

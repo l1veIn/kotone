@@ -1276,8 +1276,12 @@ fn session_started_with_origin(
 }
 
 #[cfg(feature = "engine-sherpa")]
-type SharedChannelSink =
-    Arc<Mutex<(kotone_platform_windows::app_audio::Follower, SyncSender<Vec<f32>>)>>;
+type SharedChannelSink = Arc<
+    Mutex<(
+        kotone_platform_windows::app_audio::Follower,
+        SyncSender<Vec<f32>>,
+    )>,
+>;
 
 #[cfg(feature = "engine-sherpa")]
 fn refresh_channel_captures(

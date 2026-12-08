@@ -130,11 +130,14 @@ pub fn server() -> PluginServer {
             let l = home.clone();
             async move { Ok(ToolOutput::json(home_status(&l, ctx.bridge()).await)) }
         })
-        .tool(TOOL_PROCESSES, move |ctx: Context, _args: Value| async move {
-            Ok(ToolOutput::json(json!({
-                "processes": processes::scan(ctx.bridge()).await,
-            })))
-        })
+        .tool(
+            TOOL_PROCESSES,
+            move |ctx: Context, _args: Value| async move {
+                Ok(ToolOutput::json(json!({
+                    "processes": processes::scan(ctx.bridge()).await,
+                })))
+            },
+        )
         .tool(TOOL_HOME_SAVE, move |ctx: Context, args: Value| {
             let l = home_save.clone();
             async move { done(save(&l, ctx.bridge(), &args).await) }

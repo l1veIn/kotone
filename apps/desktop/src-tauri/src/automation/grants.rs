@@ -405,7 +405,10 @@ fn initiator_refusal(
     let (req_name, effects, effect) = if let Some(cap) = capability {
         (
             output,
-            cap.side_effects.iter().map(String::as_str).collect::<Vec<_>>(),
+            cap.side_effects
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
             Some(cap.effect),
         )
     } else if output == permissions::OUTPUT_GAME_VOICE {

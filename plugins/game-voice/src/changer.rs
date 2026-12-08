@@ -149,7 +149,8 @@ impl ChangerConfig {
     /// 清洗后的微调半音（屏蔽 NaN / -0.0，钳位到 `[-12.0, 12.0]`）。
     pub fn sanitized_pitch(&self) -> f32 {
         let p = if self.pitch_semitones.is_finite() {
-            self.pitch_semitones.clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES)
+            self.pitch_semitones
+                .clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES)
         } else {
             0.0
         };
@@ -553,7 +554,11 @@ impl CombFilter {
     fn process_sample(&mut self, input: f32) -> f32 {
         let out = self.buf[self.idx];
         let filtered = out * (1.0 - self.damp) + self.filter_store * self.damp;
-        self.filter_store = if filtered.abs() < 1e-18 { 0.0 } else { filtered };
+        self.filter_store = if filtered.abs() < 1e-18 {
+            0.0
+        } else {
+            filtered
+        };
         let write = input + self.filter_store * self.feedback;
         self.buf[self.idx] = if write.abs() < 1e-18 { 0.0 } else { write };
         self.idx += 1;
@@ -870,7 +875,7 @@ impl CompositeVoiceProcessor {
 }
 
 fn spawn_rvc_processor(
-    data_dir: &PathBuf,
+    data_dir: &std::path::Path,
     sample_rate: u32,
     rvc: &RvcActiveConfig,
     telemetry: Arc<RvcTelemetry>,
@@ -887,7 +892,10 @@ fn spawn_rvc_processor(
 
     let reg = voices::load_voices(data_dir);
     let (voice_path, model_sr) = if let Some(entry) = reg.voices.iter().find(|v| v.id == voice_id) {
-        (voices::resolve_voice_path(data_dir, entry), entry.sample_rate)
+        (
+            voices::resolve_voice_path(data_dir, entry),
+            entry.sample_rate,
+        )
     } else {
         let voices_dir = assets::voices_dir(data_dir);
         let candidate = PathBuf::from(voice_id);
@@ -1113,7 +1121,9 @@ mod tests {
         let input = sine_wave(440.0, 48_000, 4800, 0.35);
         let mut output = Vec::new();
         changer.process(&input, &mut output);
-        assert!(output.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(output
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
         let peak_hz = dominant_frequency(&output[2400..], 48_000, 400.0, 800.0);
         let expected = 440.0 * 2.0_f32.powf(5.0 / 12.0);
         assert!(
@@ -1252,9 +1262,7 @@ mod tests {
             },
         );
         let mut input = vec![0.0; 12_000];
-        for i in 0..64 {
-            input[i] = 0.7;
-        }
+        input[..64].fill(0.7);
         let mut output = Vec::new();
         changer.process(&input, &mut output);
         let tail_rms = rms(&output[2_000..6_000]);
@@ -1332,10 +1340,10 @@ mod tests {
 
     #[test]
     fn composite_processor_switches_modes_seamlessly_and_shuts_down_rvc_on_exit() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
         use crate::rvc::worker::{RvcInferenceBackend, WorkerChunkOutput};
         use crate::rvc::RvcVoiceParams;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
 
         struct TrackingBackend {
             shutdown_flag: Arc<AtomicBool>,
@@ -1388,11 +1396,8 @@ mod tests {
             )))
         });
 
-        let mut comp = CompositeVoiceProcessor::with_factory(
-            48_000,
-            ChangerConfig::default(),
-            Some(factory),
-        );
+        let mut comp =
+            CompositeVoiceProcessor::with_factory(48_000, ChangerConfig::default(), Some(factory));
         assert!(comp.is_bypass());
         assert!(!comp.has_active_rvc());
 

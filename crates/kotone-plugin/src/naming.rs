@@ -92,6 +92,7 @@ pub const RESERVED_IDS: &[&str] = &[
     "permissions",
     "postprocess",
     "profiles",
+    "radial",
     "reminder",
     "reply",
     "roles",

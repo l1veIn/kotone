@@ -719,8 +719,14 @@ pub const TAGS: &[(&str, &[&str])] = &[
     ("radialMenu.soundEnabled", &["轮盘", "音效", "提示音"]),
     ("radialMenu.soundVolume", &["轮盘", "音效", "音量"]),
     ("radialMenu.deadzonePx", &["轮盘", "死区", "半径"]),
-    ("radialMenu.defaultSet", &["轮盘", "全局轮盘", "槽位", "扇区"]),
-    ("radialMenu.gameSets.*", &["轮盘", "游戏轮盘", "槽位", "扇区"]),
+    (
+        "radialMenu.defaultSet",
+        &["轮盘", "全局轮盘", "槽位", "扇区"],
+    ),
+    (
+        "radialMenu.gameSets.*",
+        &["轮盘", "游戏轮盘", "槽位", "扇区"],
+    ),
 ];
 
 /// 说明表里数值项的范围（点分路径，最小，最大）：照说明里写的、也是设置自己校验的范围；配置目录里这几项带 `min` / `max`，

@@ -446,7 +446,11 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(rec_trans.chars().count() <= 200, "失控长度应被裁剪：{}", rec_trans.chars().count());
+    assert!(
+        rec_trans.chars().count() <= 200,
+        "失控长度应被裁剪：{}",
+        rec_trans.chars().count()
+    );
 
     tauri::async_runtime::block_on(host.shutdown());
 }
@@ -546,7 +550,10 @@ fn speak_automation_supports_chat_and_voice_modes_and_target_fallback() {
         &source,
         settings,
         table(),
-        base_states(json!({"speakOutput": "chat", "speakTarget": "英语"}), Some("ja")),
+        base_states(
+            json!({"speakOutput": "chat", "speakTarget": "英语"}),
+            Some("ja"),
+        ),
         json!({"json": {"t": "Taking Baron", "skip": false}}),
         false,
     );

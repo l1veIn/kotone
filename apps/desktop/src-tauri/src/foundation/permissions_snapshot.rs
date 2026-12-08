@@ -128,7 +128,8 @@ fn high_risk_tools_do_not_bypass_for_external_agent_or_companion() {
     }
 
     // 快捷轮盘（ADR 076）：radial.list 只读默认放行；radial.set_slot / radial.clear_slot 改设置，伙伴与外部 Agent 默认先问
-    for name in ["radial.list"] {
+    {
+        let name = "radial.list";
         let cap = catalog.get(name).expect(name);
         let effects: Vec<&str> = cap.side_effects.iter().map(String::as_str).collect();
         let req = Request::named(&cap.name, &effects).with_effect(cap.effect);
@@ -155,10 +156,7 @@ fn high_risk_tools_do_not_bypass_for_external_agent_or_companion() {
             "伙伴默认调用 {name} 必须先问"
         );
         assert!(
-            matches!(
-                default_table.decide(&external, &req),
-                Decision::Ask { .. }
-            ),
+            matches!(default_table.decide(&external, &req), Decision::Ask { .. }),
             "外部 Agent 默认调用 {name} 必须先问"
         );
     }
