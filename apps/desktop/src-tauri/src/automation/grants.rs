@@ -607,6 +607,7 @@ pub(crate) fn speaks_in_game_voice(entry: &kotone_agent::catalog::ToolEntry) -> 
 /// 插件带的自动化叫她之前（ADR 067“叫伙伴会花钱”）：第二档“叫她”打开没有 → 今天叫满了没有 → 每局 3 次（`per_match`，按游戏
 /// 事件触发的才数）→ 记一次。`Ok(true)` 叫；`Ok(false)` 这局叫过 3 次了（不交，照旧）；`Err(代号)` 被拒（`PERMISSION_DENIED` /
 /// `LIMIT_REACHED`）。内置插件默认不限时（`ask_limit()` 为 `None`）且今日未显式限制时同时跳过每局 / 每小时上限；第三方插件或手动设限保留。
+#[cfg(test)]
 pub(crate) fn ask_gate(
     table: &Table,
     caller: &Caller,

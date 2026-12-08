@@ -858,6 +858,7 @@ pub async fn until_output_stopped<T>(
 
 /// 交给语音引擎念：先领票据，再看最后一眼玩家开没开麦、这一轮有没有被掐掉（顺序不能反：停语音会让领过的票据失效）。
 /// 本地语音的工作线程队列满了稍等再试。
+#[cfg(test)]
 pub fn queue_speech(
     speaker: Arc<dyn SpeechOutput>,
     request: SpeechRequest,
