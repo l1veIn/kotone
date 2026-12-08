@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Playwright E2E 用例对齐近期 UI 与插件变更**：将 `companion-profile`、`right-sidebar` 与 `genshin` 中已折叠进 `ⓘ HelpTip` 气泡的说明改为悬浮校验，恢复 `navigation` 中 `:focus-visible` 键盘前置焦点触发，补充 `cs2` 与 `genshin` 悬浮窗插件卡片的默认 `full` 模式与切换 `summary` 模式断言，并清理 `plugin-risk` 与 `lol-control` 中已移除的 LoL `chat` 数据源遗留断言。
+
 ## 0.2.0-rc.27 — 2026-12-08
 
 Rust 依赖安全升级与 CI / 发版流水线修复：

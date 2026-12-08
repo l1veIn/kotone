@@ -147,7 +147,9 @@ test("genshin is off by default; turning it on shows the risks once, then where 
   const path = page.locator('[data-testid="plugin-setting-row"][data-field="path"]');
   await expect(path).toHaveAttribute("data-kind", "directory");
   await expect(path).toContainText("BetterGI 在哪");
-  await expect(path.getByTestId("plugin-setting-path-description")).toContainText("空着就自己在常见位置");
+  await path.getByTestId("plugin-setting-path-help").hover();
+  await expect(page.getByTestId("plugin-setting-path-help-content")).toContainText("空着就自己在常见位置");
+  await page.keyboard.press("Escape");
   await expect(path.getByTestId("plugin-setting-path")).toHaveValue("");
   await expect(page.getByTestId("plugin-risk-link")).toBeVisible();
   // 以前的推送“BetterGI 的运行”成了自带的自动化“BetterGI 任务进度”（ADR 068“推送怎么拆”），列在“这个插件带的自动化”里、默认开；
@@ -395,6 +397,10 @@ async function openWithCard(page: Page, window: "settings" | "floating", options
     await import("/src/main.ts");
     window.showProgress = () => emit("kotone://floating", { shown: true, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
       revision: 2, mini: { conversationId: "c1", focus: "genshin:" + ${JSON.stringify(KEY)}, key: ${JSON.stringify(KEY)} } });
+    window.setFloatingCardMode = async (mode) => {
+      const next = await browser.updateSettings({ output: { bubble: { cardMode: mode } } });
+      await emit("kotone://settings-changed", structuredClone(next));
+    };
   })()`);
 }
 
@@ -420,7 +426,7 @@ test("in the chat the BetterGI task progress card is the plugin's own app in ful
   await screenshot(page, { path: shot(testInfo, "genshin-run-card") });
 });
 
-test("in the floating window (and so in game) the BetterGI task progress card is only its summary: no iframe", async ({ page }) => {
+test("in the floating window (and so in game) the BetterGI task progress card supports full mode and summary-only mode", async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 640 });
   await openWithCard(page, "floating");
   await expect(page.getByTestId("floating")).toBeAttached();
@@ -429,8 +435,10 @@ test("in the floating window (and so in game) the BetterGI task progress card is
   await expect(turn).toBeVisible();
   const card = turn.locator(`[data-testid="plugin-card"][data-uri="${RUN_CARD}"]`);
   await expect(card).toHaveAttribute("data-bridge", "true");
-  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
   await expect(card.getByTestId("plugin-card-open")).toContainText("BetterGI 任务进度");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await page.evaluate('window.setFloatingCardMode("summary")');
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
   await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);
   expect(page.frames().some((f) => /\/app\/genshin\//.test(f.url()))).toBe(false);

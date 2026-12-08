@@ -248,16 +248,3 @@ test("unreadable preferences are not shown as defaults, and a missing client sou
   await expect(app.getByTestId("lol-control-needs-client")).toBeVisible();
   await expect(app.getByTestId("lol-control-auto-accept")).toBeEnabled();
 });
-
-// 在客户端里发聊天（ADR 041 第 2 期）：选英雄、房间里经客户端的聊天接口发，不按键。默认开（只在有人要发时发），
-// 风险提示写出处（屏蔽词 #480、WeGame 去掉的一键喊话 #524、Riot 说客户端接口不正式支持第三方），在“风险和许可”弹窗里
-// （ADR 043 D8，e2e/plugin-risk.spec.ts）；关掉写进设置。
-test("在客户端里发聊天 is on by default and can be turned off", async ({ page }) => {
-  const pluginPage = await settings(page);
-  const toggle = pluginPage.getByTestId("plugin-lol-source-chat");
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(pluginPage.getByTestId("plugin-lol-source-chat-risk")).toHaveCount(0);
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect.poll(async () => (await lolConfig(page)).sources?.chat).toBe(false);
-});

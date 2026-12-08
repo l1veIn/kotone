@@ -370,6 +370,10 @@ async function openWithCards(page: Page, window: "settings" | "floating", cards:
     await import("/src/main.ts");
     window.showProgress = (key) => emit("kotone://floating", { shown: true, her: false, lines: [], since: T, ring: null, corner: "bottom-right", maxHeight: 420,
       revision: 2, mini: { conversationId: "c1", focus: "cs2:" + key, key } });
+    window.setFloatingCardMode = async (mode) => {
+      const next = await browser.updateSettings({ output: { bubble: { cardMode: mode } } });
+      await emit("kotone://settings-changed", structuredClone(next));
+    };
   })()`);
 }
 
@@ -438,28 +442,39 @@ test("in the chat the match-over card is the plugin's own app in full: map, scor
   await screenshot(page, { path: shot(testInfo, "cs2-match-card") });
 });
 
-test("in the floating window (and so in game) the bomb and match-over cards are only their summaries: no iframe", async ({ page }) => {
+test("in the floating window (and so in game) the bomb and match-over cards support full mode and summary-only mode", async ({ page }) => {
   await page.setViewportSize({ width: 460, height: 640 });
   await openWithCards(page, "floating", { bomb: BOMB_CARD, end: MATCH_CARD });
   await expect(page.getByTestId("floating")).toBeAttached();
-  for (const [key, uri, title, summary] of [
-    [BOMB_KEY, BOMB_CARD, "下包倒数", BOMB_SUMMARY],
-    [END_KEY, MATCH_CARD, "比赛结束", END_SUMMARY],
+  for (const [key, uri, title] of [
+    [BOMB_KEY, BOMB_CARD, "下包倒数"],
+    [END_KEY, MATCH_CARD, "比赛结束"],
   ]) {
     await page.evaluate(`window.showProgress(${JSON.stringify(key)})`);
     const turn = page.locator(`[data-testid="floating-turn"][data-push="cs2:${key}"]`);
     await expect(turn).toBeVisible();
     const card = turn.locator(`[data-testid="plugin-card"][data-uri="${uri}"]`);
     await expect(card).toHaveAttribute("data-bridge", "true");
-    await expect(card.getByTestId("plugin-card-summary")).toHaveText(summary);
     await expect(card.getByTestId("plugin-card-open")).toContainText(title);
+    await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  }
+  await page.evaluate('window.setFloatingCardMode("summary")');
+  for (const [key, uri, summary] of [
+    [BOMB_KEY, BOMB_CARD, BOMB_SUMMARY],
+    [END_KEY, MATCH_CARD, END_SUMMARY],
+  ]) {
+    await page.evaluate(`window.showProgress(${JSON.stringify(key)})`);
+    const turn = page.locator(`[data-testid="floating-turn"][data-push="cs2:${key}"]`);
+    await expect(turn).toBeVisible();
+    const card = turn.locator(`[data-testid="plugin-card"][data-uri="${uri}"]`);
+    await expect(card.getByTestId("plugin-card-summary")).toHaveText(summary);
     await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   }
   await expect(page.locator("iframe")).toHaveCount(0);
   expect(page.frames().some((f) => /\/app\/cs2\//.test(f.url()))).toBe(false);
 });
 
-test("in the floating window her cs2.state card is the match card's one-line summary from the plugin: no iframe", async ({ page }) => {
+test("in the floating window her cs2.state card supports full mode and shows match summary in summary mode", async ({ page }) => {
   // 7b 审查：插件给的一句（结果的字的第一行）；以前给她的整段是 JSON，悬浮窗里只有卡片名
   await page.setViewportSize({ width: 460, height: 640 });
   await openWithCards(page, "floating", { bomb: BOMB_CARD, state: MATCH_CARD });
@@ -469,6 +484,8 @@ test("in the floating window her cs2.state card is the match card's one-line sum
   const card = tool.locator(`[data-testid="plugin-card"][data-uri="${MATCH_CARD}"]`);
   await expect(card).toHaveAttribute("data-bridge", "true");
   await expect(card.getByTestId("plugin-card-open")).toContainText("这一局");
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await page.evaluate('window.setFloatingCardMode("summary")');
   await expect(card.getByTestId("plugin-card-summary")).toHaveText(STATE_SUMMARY);
   await expect(card.getByTestId("mcp-app-frame")).toHaveCount(0);
   await expect(page.locator("iframe")).toHaveCount(0);

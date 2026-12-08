@@ -206,6 +206,7 @@ test("settings descriptions collapse into ⓘ HelpTip popovers (hover, click-pin
   // 键盘 Focus 展开，按 Esc 关闭（也验证 ToggleField 透传 SettingsRow 的 ⓘ 气泡）
   const duckHelp = page.locator("label", { hasText: "录音时降低扬声器音量" }).locator("..").locator('[data-slot="help-tip-trigger"]');
   await expect(duckHelp).toBeVisible();
+  await page.keyboard.press("Tab");
   await duckHelp.focus();
   const duckTip = page.locator('[data-slot="help-tip-content"]');
   await expect(duckTip).toBeVisible();

@@ -44,7 +44,7 @@ test("the League page shows its risks and licenses once the first time it opens 
 
   // 风险在前：每个有风险的数据开关，名字、开没开、风险提示（地址能点）
   const risks = dialog.getByTestId("plugin-risk-risks");
-  await expect(risks.locator("li")).toHaveCount(5);
+  await expect(risks.locator("li")).toHaveCount(4);
   const client = dialog.getByTestId("plugin-risk-lol-client");
   await expect(client).toContainText("读客户端数据");
   await expect(client).toContainText("可能违反腾讯的用户协议");
@@ -54,11 +54,6 @@ test("the League page shows its risks and licenses once the first time it opens 
   await expect(control).toHaveAttribute("data-on", "false");
   await expect(control).toContainText("关着");
   await expect(control.getByTestId("plugin-risk-lol-control-link")).toHaveText("github.com/LeagueAkari/LeagueAkari/issues/523");
-  await expect(dialog.getByTestId("plugin-risk-lol-chat-link")).toHaveText([
-    "github.com/LeagueAkari/LeagueAkari/issues/480",
-    "github.com/LeagueAkari/LeagueAkari/issues/524",
-    "developer.riotgames.com/docs/lol",
-  ]);
   // Riot 关于海克斯胜率的规定照原文
   const stats = dialog.getByTestId("plugin-risk-lol-stats");
   await expect(stats).toContainText(RIOT_RULE);
@@ -112,7 +107,7 @@ test("turning the plugin on (its risky switches with it) shows the dialog once; 
   await expect(page.getByTestId("plugin-risk-dialog-lol")).toHaveCount(0);
   expect((await lolConfig(page)).riskSeen).toBeUndefined();
 
-  // 打开插件：读客户端数据、在客户端里发聊天这些默认开着的有风险的开关跟着开了 → 再进插件页弹一次，开关照你选的
+  // 打开插件：读客户端数据这个默认开着的有风险的开关跟着开了 → 再进插件页弹一次，开关照你选的
   await page.getByTestId("plugin-page-back").click();
   await page.getByTestId("plugins-card-lol-enabled").click();
   await expect.poll(async () => (await lolConfig(page)).enabled).toBe(true);
@@ -153,7 +148,7 @@ test("after it was seen, 风险和许可 in the plugin's 设置 opens it; the se
   await page.getByTestId("plugin-settings-button").click();
   const settings = page.getByTestId("plugin-settings");
   // 设置里没有风险框（开关下面、操作客户端那一节）
-  for (const source of ["client", "stats", "opgg", "control", "chat"]) {
+  for (const source of ["client", "stats", "opgg", "control"]) {
     await expect(settings.getByTestId(`plugin-lol-source-${source}`)).toBeVisible();
     await expect(settings.getByTestId(`plugin-lol-source-${source}-risk`)).toHaveCount(0);
   }

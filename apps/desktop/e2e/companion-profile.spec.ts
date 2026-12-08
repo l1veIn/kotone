@@ -96,7 +96,9 @@ test("roles: switch, create, wake word check, placeholder avatar", async ({ page
   // 语音唤醒用她自己的唤醒词，不再给琴音的预置选项（「设置 → 怎么叫她」）
   await openSettingsTab(page, "call");
   await expect(page.getByTestId("wake-role-word")).toHaveText("你好大肥鱼");
-  await expect(page.getByTestId("settings-call")).toContainText("说“你好大肥鱼”叫醒大肥鱼");
+  await page.getByTestId("wake-settings-help").hover();
+  await expect(page.getByTestId("wake-settings-help-content")).toContainText("说“你好大肥鱼”叫醒大肥鱼");
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("combobox", { name: "唤醒词" })).toHaveCount(0);
   await page.getByTestId("settings-nav-assistant").click();
   await expect(page.getByTestId("assistant-nav-identity")).toHaveAttribute("aria-current", "page");

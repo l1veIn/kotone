@@ -561,7 +561,13 @@ test("settings: browser extensions — add an unpacked folder, turn it off, remo
   const section = page.getByTestId("browser-extensions-settings");
   // 浏览器里装的叫“扩展”，不叫插件（插件是她身上的本事，ADR 038；docs/glossary.md）
   await expect(section.getByRole("heading")).toHaveText("扩展");
-  await expect(section).toContainText("只支持已解压的扩展文件夹");
+  await section.getByTestId("browser-extensions-settings-help").hover();
+  const extHelpTip = page.getByTestId("browser-extensions-settings-help-content");
+  await expect(extHelpTip).toBeVisible();
+  await expect(extHelpTip).toContainText("只支持已解压的扩展文件夹");
+  await expect(extHelpTip).not.toContainText("插件");
+  await page.keyboard.press("Escape");
+  await expect(extHelpTip).toHaveCount(0);
   await expect(section).not.toContainText("插件");
   await expect(section.getByTestId("browser-extensions-empty")).toBeVisible();
   // 选文件夹（对话框）→ 加进去
@@ -614,7 +620,12 @@ test("settings: the browser has its own section; switching it off hides the web 
   const settings = page.getByTestId("settings-browser");
   const toggle = settings.getByTestId("browser-enabled");
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(settings.getByTestId("browser-data-settings")).toContainText("关掉后右侧栏不再有“网页”");
+  await settings.getByTestId("browser-enabled-help").hover();
+  const browserHelpTip = page.getByTestId("browser-enabled-help-content");
+  await expect(browserHelpTip).toBeVisible();
+  await expect(browserHelpTip).toContainText("关掉后右侧栏不再有“网页”");
+  await page.keyboard.press("Escape");
+  await expect(browserHelpTip).toHaveCount(0);
   const switchBox = (await toggle.boundingBox())!;
   const clearBox = (await settings.getByTestId("browser-clear-data").boundingBox())!;
   const extensionsBox = (await settings.getByTestId("browser-extensions-settings").boundingBox())!;
