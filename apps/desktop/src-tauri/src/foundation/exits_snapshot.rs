@@ -784,7 +784,7 @@ fn every_host_capability_has_a_handler_in_its_block() {
         checked += 1;
     }
     assert_eq!(
-        checked, 62,
-        "59 个宿主能力 + kotone.state / state.get / state.schema"
+        checked, 65,
+        "62 个宿主能力 + kotone.state / state.get / state.schema"
     );
 }

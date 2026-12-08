@@ -14,14 +14,16 @@ use kotone_core::hotkey_hold::{Press, ThisKey};
 use kotone_core::overlay::layout::Rect;
 use kotone_core::radial::{
     clamp_center, hit_test, resolve_release, RadialAction, RadialLeafAction, RadialMenuConfig,
-    RadialSet, RadialSlot, RadialSubSlot, EDGE_PADDING_PX, OUTER_RADIUS_PX,
-    SUBMENU_EXPAND_DIST_PX,
+    RadialSet, RadialSlot, RadialSubSlot, DEFAULT_SLOT_COUNT, EDGE_PADDING_PX, MAX_ASK_CHARS,
+    OUTER_RADIUS_PX, SUBMENU_EXPAND_DIST_PX,
 };
 use kotone_core::settings::Settings;
-use serde::Serialize;
+use kotone_tools::host::HostError;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager};
 
+use super::catalog::{parse, HostResult};
 use super::overlay::radial::{RadialFrame, RadialSlotView};
 
 const TRACK_INTERVAL_MS: u64 = 16;
@@ -1035,6 +1037,412 @@ pub fn list_radial_bindable_tools(app: AppHandle) -> Vec<RadialBindableTool> {
     bindable_tools_from(&settings, &catalog)
 }
 
+// ---------- 工具服务委托实现：radial.list / radial.set_slot / radial.clear_slot ----------
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RadialListArgs {
+    #[serde(default)]
+    game_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSlotArgs {
+    #[serde(default)]
+    game_id: Option<String>,
+    slot_index: usize,
+    #[serde(default)]
+    submenu_index: Option<usize>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    action: SetSlotActionArgs,
+}
+
+fn default_submenu_slot_count() -> u8 {
+    DEFAULT_SLOT_COUNT
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum SetSlotActionArgs {
+    Automation {
+        id: String,
+        #[serde(default)]
+        args: Option<Value>,
+    },
+    Tool {
+        name: String,
+        #[serde(default)]
+        args: Option<Value>,
+    },
+    Ask {
+        text: String,
+    },
+    Submenu {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_submenu_slot_count", rename = "slotCount")]
+        slot_count: u8,
+        #[serde(default)]
+        slots: Vec<SetSubSlotArgs>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetSubSlotArgs {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    icon: Option<String>,
+    action: SetSubSlotActionArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+enum SetSubSlotActionArgs {
+    Empty,
+    Automation {
+        id: String,
+        #[serde(default)]
+        args: Option<Value>,
+    },
+    Tool {
+        name: String,
+        #[serde(default)]
+        args: Option<Value>,
+    },
+    Ask {
+        text: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClearSlotArgs {
+    #[serde(default)]
+    game_id: Option<String>,
+    slot_index: usize,
+    #[serde(default)]
+    submenu_index: Option<usize>,
+}
+
+fn trim_non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn normalize_action_args(args: Option<Value>) -> Result<Value, HostError> {
+    match args {
+        None | Some(Value::Null) => Ok(Value::Null),
+        Some(v @ Value::Object(_)) => Ok(v),
+        Some(_) => Err(HostError::InvalidArguments("action.args 必须是对象".into())),
+    }
+}
+
+fn resolve_leaf_spec(
+    explicit_label: Option<String>,
+    explicit_icon: Option<String>,
+    action: SetSubSlotActionArgs,
+    settings: &Settings,
+    catalog: &Catalog,
+    lookup_automation: &dyn Fn(&str) -> Option<String>,
+) -> Result<(String, String, RadialLeafAction), HostError> {
+    match action {
+        SetSubSlotActionArgs::Empty => Ok((
+            explicit_label.unwrap_or_default(),
+            explicit_icon.unwrap_or_default(),
+            RadialLeafAction::Empty,
+        )),
+        SetSubSlotActionArgs::Automation { id, args } => {
+            let trimmed_id = id.trim().to_string();
+            if trimmed_id.is_empty() {
+                return Err(HostError::InvalidArguments("自动化 ID 不能为空".into()));
+            }
+            let auto_name = lookup_automation(&trimmed_id).ok_or_else(|| {
+                HostError::InvalidArguments(format!(
+                    "找不到自动化「{trimmed_id}」（可用 automation.list 查看）"
+                ))
+            })?;
+            let normalized_args = normalize_action_args(args)?;
+            let label = explicit_label.unwrap_or(auto_name);
+            let icon = explicit_icon.unwrap_or_else(|| "zap".to_string());
+            Ok((
+                label,
+                icon,
+                RadialLeafAction::Automation {
+                    id: trimmed_id,
+                    args: normalized_args,
+                },
+            ))
+        }
+        SetSubSlotActionArgs::Tool { name, args } => {
+            let trimmed_name = name.trim().to_string();
+            if trimmed_name.is_empty() {
+                return Err(HostError::InvalidArguments("工具名称不能为空".into()));
+            }
+            let Some(entry) = catalog.get(&trimmed_name) else {
+                if let Some(reason) = super::hotkey_bind::sources_off(settings, &trimmed_name) {
+                    return Err(HostError::InvalidArguments(reason));
+                }
+                if let Some((plugin_name, false)) =
+                    super::hotkey_bind::owner_of(settings, &trimmed_name)
+                {
+                    return Err(HostError::InvalidArguments(format!(
+                        "工具「{trimmed_name}」所属插件「{plugin_name}」已关闭"
+                    )));
+                }
+                return Err(HostError::InvalidArguments(format!(
+                    "找不到工具「{trimmed_name}」"
+                )));
+            };
+            if entry.not_for_programs || !entry.bindable() {
+                return Err(HostError::InvalidArguments(format!(
+                    "工具「{trimmed_name}」不能绑定到快捷轮盘"
+                )));
+            }
+            let normalized_args = normalize_action_args(args)?;
+            let title = super::hotkey_bind::title_of(&entry.description);
+            let fallback_label = if title.is_empty() {
+                trimmed_name.clone()
+            } else {
+                title
+            };
+            let label = explicit_label.unwrap_or(fallback_label);
+            let icon = explicit_icon.unwrap_or_else(|| "terminal".to_string());
+            Ok((
+                label,
+                icon,
+                RadialLeafAction::Tool {
+                    name: trimmed_name,
+                    args: normalized_args,
+                },
+            ))
+        }
+        SetSubSlotActionArgs::Ask { text } => {
+            let trimmed = text.trim().to_string();
+            let char_len = trimmed.chars().count();
+            if !(1..=MAX_ASK_CHARS).contains(&char_len) {
+                return Err(HostError::InvalidArguments(format!(
+                    "语音内容长度必须在 1 到 {MAX_ASK_CHARS} 字之间"
+                )));
+            }
+            let label = explicit_label.unwrap_or_else(|| short_label(&trimmed, 12));
+            let icon = explicit_icon.unwrap_or_else(|| "message-circle".to_string());
+            Ok((label, icon, RadialLeafAction::Ask { text: trimmed }))
+        }
+    }
+}
+
+fn leaf_to_root_action(action: RadialLeafAction) -> RadialAction {
+    match action {
+        RadialLeafAction::Empty => RadialAction::Empty,
+        RadialLeafAction::Automation { id, args } => RadialAction::Automation { id, args },
+        RadialLeafAction::Tool { name, args } => RadialAction::Tool { name, args },
+        RadialLeafAction::Ask { text } => RadialAction::Ask { text },
+    }
+}
+
+fn list_radial_config(cfg: &RadialMenuConfig, game_id: Option<&str>) -> HostResult {
+    let Some(gid) = trim_non_empty(game_id) else {
+        return serde_json::to_value(cfg)
+            .map_err(|e| HostError::Failed(format!("序列化轮盘配置失败：{e}")));
+    };
+    let mut filtered = std::collections::BTreeMap::new();
+    if let Some(set) = cfg.game_sets.get(&gid) {
+        filtered.insert(gid.clone(), set.clone());
+    }
+    Ok(json!({
+        "enabled": cfg.enabled,
+        "hotkey": cfg.hotkey,
+        "soundEnabled": cfg.sound_enabled,
+        "soundVolume": cfg.sound_volume,
+        "deadzonePx": cfg.deadzone_px,
+        "defaultSet": cfg.default_set,
+        "gameSets": filtered,
+        "gameId": gid,
+        "hasGameSet": cfg.game_sets.contains_key(&gid),
+    }))
+}
+
+fn apply_set_slot(
+    cfg: &mut RadialMenuConfig,
+    args: Value,
+    settings: &Settings,
+    catalog: &Catalog,
+    lookup_automation: &dyn Fn(&str) -> Option<String>,
+) -> HostResult {
+    let parsed: SetSlotArgs = parse(kotone_tools::catalog::TOOL_RADIAL_SET_SLOT, args)?;
+    let explicit_label = trim_non_empty(parsed.label.as_deref());
+    let explicit_icon = trim_non_empty(parsed.icon.as_deref());
+
+    let (resolved_label, resolved_icon, resolved_action) = match parsed.action {
+        SetSlotActionArgs::Automation { id, args } => {
+            let (label, icon, leaf) = resolve_leaf_spec(
+                explicit_label,
+                explicit_icon,
+                SetSubSlotActionArgs::Automation { id, args },
+                settings,
+                catalog,
+                lookup_automation,
+            )?;
+            (label, icon, leaf_to_root_action(leaf))
+        }
+        SetSlotActionArgs::Tool { name, args } => {
+            let (label, icon, leaf) = resolve_leaf_spec(
+                explicit_label,
+                explicit_icon,
+                SetSubSlotActionArgs::Tool { name, args },
+                settings,
+                catalog,
+                lookup_automation,
+            )?;
+            (label, icon, leaf_to_root_action(leaf))
+        }
+        SetSlotActionArgs::Ask { text } => {
+            let (label, icon, leaf) = resolve_leaf_spec(
+                explicit_label,
+                explicit_icon,
+                SetSubSlotActionArgs::Ask { text },
+                settings,
+                catalog,
+                lookup_automation,
+            )?;
+            (label, icon, leaf_to_root_action(leaf))
+        }
+        SetSlotActionArgs::Submenu {
+            title,
+            slot_count,
+            slots,
+        } => {
+            if parsed.submenu_index.is_some() {
+                return Err(HostError::InvalidArguments(
+                    "子轮盘最多只支持 1 层，不能嵌套子轮盘".into(),
+                ));
+            }
+            if !matches!(slot_count, 4 | 6 | 8) {
+                return Err(HostError::InvalidArguments(format!(
+                    "子轮盘的扇区数必须是 4、6 或 8（收到 {slot_count}）"
+                )));
+            }
+            if slots.len() > slot_count as usize {
+                return Err(HostError::InvalidArguments(format!(
+                    "子轮盘的槽位数量（{}）不能超过扇区数（{slot_count}）",
+                    slots.len()
+                )));
+            }
+            let trimmed_title = trim_non_empty(title.as_deref());
+            let label = explicit_label
+                .or_else(|| trimmed_title.clone())
+                .unwrap_or_else(|| format!("子轮盘 {}", parsed.slot_index + 1));
+            let resolved_title = trimmed_title.unwrap_or_else(|| label.clone());
+            let icon = explicit_icon.unwrap_or_else(|| "layers".to_string());
+
+            let mut resolved_slots = Vec::with_capacity(slots.len());
+            for (sub_idx, sub) in slots.into_iter().enumerate() {
+                let sub_id = trim_non_empty(sub.id.as_deref())
+                    .unwrap_or_else(|| format!("sub-{}-{sub_idx}", parsed.slot_index));
+                let (sub_label, sub_icon, sub_action) = resolve_leaf_spec(
+                    trim_non_empty(sub.label.as_deref()),
+                    trim_non_empty(sub.icon.as_deref()),
+                    sub.action,
+                    settings,
+                    catalog,
+                    lookup_automation,
+                )?;
+                resolved_slots.push(RadialSubSlot {
+                    id: sub_id,
+                    label: sub_label,
+                    icon: sub_icon,
+                    action: sub_action,
+                });
+            }
+
+            (
+                label,
+                icon,
+                RadialAction::Submenu {
+                    title: resolved_title,
+                    slot_count,
+                    slots: resolved_slots,
+                },
+            )
+        }
+    };
+
+    cfg.set_slot_incremental(
+        parsed.game_id.as_deref(),
+        parsed.slot_index,
+        parsed.submenu_index,
+        Some(resolved_label),
+        Some(resolved_icon),
+        resolved_action,
+    )
+    .map_err(HostError::InvalidArguments)
+}
+
+fn apply_clear_slot(cfg: &mut RadialMenuConfig, args: Value) -> HostResult {
+    let parsed: ClearSlotArgs = parse(kotone_tools::catalog::TOOL_RADIAL_CLEAR_SLOT, args)?;
+    cfg.clear_slot_incremental(
+        parsed.game_id.as_deref(),
+        parsed.slot_index,
+        parsed.submenu_index,
+    )
+    .map_err(HostError::InvalidArguments)
+}
+
+fn persist_radial_menu(app: &AppHandle, next: &RadialMenuConfig) -> Result<(), HostError> {
+    let next_value = serde_json::to_value(next)
+        .map_err(|e| HostError::Failed(format!("序列化轮盘配置失败：{e}")))?;
+    super::settings_cmd::update_settings_from_backend(app, json!({"radialMenu": next_value}))
+        .map_err(|e| {
+            if e.starts_with("配置项不合法") {
+                HostError::InvalidArguments(e)
+            } else {
+                HostError::Failed(e)
+            }
+        })?;
+    Ok(())
+}
+
+/// 工具服务 `radial.list`：查看快捷轮盘全局与按游戏配置（可选 `gameId` 过滤）。
+pub(crate) fn invoke_list(app: &AppHandle, args: Value) -> HostResult {
+    let parsed: RadialListArgs = if args.is_null() {
+        RadialListArgs::default()
+    } else {
+        parse(kotone_tools::catalog::TOOL_RADIAL_LIST, args)?
+    };
+    let cfg = settings_snapshot(app).radial_menu;
+    list_radial_config(&cfg, parsed.game_id.as_deref())
+}
+
+/// 工具服务 `radial.set_slot`：增量设置单个顶层或子轮盘槽位并原子落盘。
+pub(crate) fn invoke_set_slot(app: &AppHandle, args: Value) -> HostResult {
+    let settings = settings_snapshot(app);
+    let catalog = super::hotkey_bind::catalog(&settings);
+    let lib = crate::automation::library(app).map_err(HostError::Failed)?;
+    let lookup = |id: &str| lib.get(id).map(|a| a.name);
+    let mut next = settings.radial_menu.clone();
+    let summary = apply_set_slot(&mut next, args, &settings, &catalog, &lookup)?;
+    persist_radial_menu(app, &next)?;
+    Ok(summary)
+}
+
+/// 工具服务 `radial.clear_slot`：清空单个顶层或子轮盘槽位并原子落盘。
+pub(crate) fn invoke_clear_slot(app: &AppHandle, args: Value) -> HostResult {
+    let mut next = settings_snapshot(app).radial_menu;
+    let summary = apply_clear_slot(&mut next, args)?;
+    persist_radial_menu(app, &next)?;
+    Ok(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1257,5 +1665,209 @@ mod tests {
         let chat = tools.iter().find(|t| t.name == "game_chat.send").unwrap();
         assert_eq!(chat.state, "blocked");
         assert!(chat.reason.is_some());
+    }
+
+    #[test]
+    fn radial_tools_list_set_and_clear_slot_validate_and_update_incrementally() {
+        let settings = Settings::default();
+        let catalog = super::super::hotkey_bind::catalog(&settings);
+        let lookup = |id: &str| match id {
+            "auto-1" | "demo.auto-ping" => Some(format!("名称:{id}")),
+            _ => None,
+        };
+        let mut cfg = settings.radial_menu.clone();
+
+        // 1. radial.set_slot (automation) 自动补全 label 和默认 icon "zap"
+        let res = apply_set_slot(
+            &mut cfg,
+            json!({
+                "slotIndex": 0,
+                "action": { "type": "automation", "id": "demo.auto-ping" }
+            }),
+            &settings,
+            &catalog,
+            &lookup,
+        )
+        .unwrap();
+        assert_eq!(res["slotIndex"], 0);
+        assert_eq!(cfg.default_set.slots[0].label, "名称:demo.auto-ping");
+        assert_eq!(cfg.default_set.slots[0].icon, "zap");
+
+        // 2. radial.set_slot (tool) 自动补全 label 和默认 icon "terminal"，验证 bindable
+        apply_set_slot(
+            &mut cfg,
+            json!({
+                "gameId": "demo-game",
+                "slotIndex": 1,
+                "action": { "type": "tool", "name": "music.player", "args": { "action": "pause" } }
+            }),
+            &settings,
+            &catalog,
+            &lookup,
+        )
+        .unwrap();
+        assert_eq!(cfg.game_sets["demo-game"].slots[1].icon, "terminal");
+        assert!(!cfg.game_sets["demo-game"].slots[1].label.is_empty());
+
+        // 3. radial.set_slot (ask) 派生短 label 和默认 icon "message-circle"
+        apply_set_slot(
+            &mut cfg,
+            json!({
+                "gameId": "demo-game",
+                "slotIndex": 2,
+                "action": { "type": "ask", "text": "帮我看一下对面关键技能冷却好了没" }
+            }),
+            &settings,
+            &catalog,
+            &lookup,
+        )
+        .unwrap();
+        assert_eq!(cfg.game_sets["demo-game"].slots[2].icon, "message-circle");
+        assert!(cfg.game_sets["demo-game"].slots[2].label.ends_with('…'));
+
+        // 4. radial.set_slot (submenu) + 修改子槽位 + 保留已有子槽位
+        apply_set_slot(
+            &mut cfg,
+            json!({
+                "slotIndex": 3,
+                "action": {
+                    "type": "submenu",
+                    "title": "快捷操作",
+                    "slotCount": 4,
+                    "slots": [
+                        { "action": { "type": "automation", "id": "auto-1" } }
+                    ]
+                }
+            }),
+            &settings,
+            &catalog,
+            &lookup,
+        )
+        .unwrap();
+        assert_eq!(cfg.default_set.slots[3].icon, "layers");
+        assert_eq!(cfg.default_set.slots[3].label, "快捷操作");
+
+        apply_set_slot(
+            &mut cfg,
+            json!({
+                "slotIndex": 3,
+                "submenuIndex": 1,
+                "label": "报状态",
+                "action": { "type": "ask", "text": "现在局势怎么样" }
+            }),
+            &settings,
+            &catalog,
+            &lookup,
+        )
+        .unwrap();
+        let RadialAction::Submenu { slots, .. } = &cfg.default_set.slots[3].action else {
+            panic!();
+        };
+        assert_eq!(slots[0].label, "名称:auto-1");
+        assert_eq!(slots[1].label, "报状态");
+
+        // 5. radial.list 过滤与全量
+        let full_list = list_radial_config(&cfg, None).unwrap();
+        assert!(full_list["gameSets"]["demo-game"].is_object());
+        let filtered_list = list_radial_config(&cfg, Some("demo-game")).unwrap();
+        assert_eq!(filtered_list["hasGameSet"], true);
+        assert!(filtered_list["gameSets"]["demo-game"].is_object());
+        let missing_list = list_radial_config(&cfg, Some("unknown-game")).unwrap();
+        assert_eq!(missing_list["hasGameSet"], false);
+        assert!(missing_list["gameSets"].as_object().unwrap().is_empty());
+
+        // 6. radial.clear_slot 清空子槽位与顶层槽位
+        apply_clear_slot(&mut cfg, json!({ "slotIndex": 3, "submenuIndex": 0 })).unwrap();
+        let RadialAction::Submenu { slots, .. } = &cfg.default_set.slots[3].action else {
+            panic!();
+        };
+        assert!(matches!(slots[0].action, RadialLeafAction::Empty));
+        assert!(matches!(slots[1].action, RadialLeafAction::Ask { .. }));
+
+        apply_clear_slot(&mut cfg, json!({ "gameId": "demo-game", "slotIndex": 1 })).unwrap();
+        assert!(matches!(
+            cfg.game_sets["demo-game"].slots[1].action,
+            RadialAction::Empty
+        ));
+    }
+
+    #[test]
+    fn radial_tools_reject_unknown_fields_missing_targets_and_untrainable_tools() {
+        let settings = Settings::default();
+        let catalog = super::super::hotkey_bind::catalog(&settings);
+        let lookup = |_: &str| None;
+        let mut cfg = settings.radial_menu.clone();
+
+        // deny_unknown_fields
+        assert!(matches!(
+            apply_set_slot(
+                &mut cfg,
+                json!({
+                    "slotIndex": 0,
+                    "extraField": true,
+                    "action": { "type": "ask", "text": "hello" }
+                }),
+                &settings,
+                &catalog,
+                &lookup,
+            ),
+            Err(HostError::InvalidArguments(_))
+        ));
+
+        // 不存在的自动化
+        assert!(matches!(
+            apply_set_slot(
+                &mut cfg,
+                json!({
+                    "slotIndex": 0,
+                    "action": { "type": "automation", "id": "missing-auto" }
+                }),
+                &settings,
+                &catalog,
+                &lookup,
+            ),
+            Err(HostError::InvalidArguments(_))
+        ));
+
+        // 不可绑定工具 (say / state.schema)
+        for bad_tool in ["say", "state.schema", "no.such.tool"] {
+            assert!(
+                matches!(
+                    apply_set_slot(
+                        &mut cfg,
+                        json!({
+                            "slotIndex": 0,
+                            "action": { "type": "tool", "name": bad_tool }
+                        }),
+                        &settings,
+                        &catalog,
+                        &lookup,
+                    ),
+                    Err(HostError::InvalidArguments(_))
+                ),
+                "工具 {bad_tool} 应被拒绝"
+            );
+        }
+
+        // 空 Ask
+        assert!(matches!(
+            apply_set_slot(
+                &mut cfg,
+                json!({
+                    "slotIndex": 0,
+                    "action": { "type": "ask", "text": "   " }
+                }),
+                &settings,
+                &catalog,
+                &lookup,
+            ),
+            Err(HostError::InvalidArguments(_))
+        ));
+
+        // radial.clear_slot 未知字段
+        assert!(matches!(
+            apply_clear_slot(&mut cfg, json!({ "slotIndex": 0, "unknown": 1 })),
+            Err(HostError::InvalidArguments(_))
+        ));
     }
 }

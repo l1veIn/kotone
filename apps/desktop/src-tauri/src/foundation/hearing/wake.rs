@@ -830,6 +830,9 @@ fn listen(
                         mic_busy.store(true, Ordering::SeqCst);
                         let n = rt.detections.fetch_add(1, Ordering::SeqCst) + 1;
                         log::log(&format!("wake: detected {keyword} (#{n})"));
+                        crate::foundation::catalog::companion_record_user_message(
+                            kotone_core::clock::now_ms(),
+                        );
                         reservation.get_or_insert_with(|| orchestrator.reserve_call());
                         crate::bubble::woke(app);
                         // 喊唤醒词：选了通话就接通（ADR 033）；说一句就走、录音笔照说一句就走听这一句

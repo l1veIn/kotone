@@ -51,6 +51,7 @@ struct Fake {
     drawn: Mutex<Vec<serde_json::Value>>,
     draw_refusal: Option<String>,
     cleared: Mutex<Vec<Option<String>>>,
+    state_store: Option<kotone_core::state::StateStore>,
 }
 
 type ToolAnswer = Arc<dyn Fn(&str, &serde_json::Value) -> Result<ToolReply, String> + Send + Sync>;
@@ -143,6 +144,7 @@ impl Fake {
             drawn: Mutex::default(),
             draw_refusal: None,
             cleared: Mutex::default(),
+            state_store: None,
         })
     }
     fn with(f: impl FnOnce(&mut Fake)) -> Arc<Self> {
@@ -298,6 +300,12 @@ impl ScriptHost for Fake {
         match &self.tool_reply {
             Some(reply) => reply(name, args),
             None => Ok(ToolReply::Value(serde_json::json!({"status": "ok"}))),
+        }
+    }
+    fn state(&self, path: &str) -> Result<serde_json::Value, String> {
+        match &self.state_store {
+            Some(store) => crate::runs::state_for_program(store, path, |_| false),
+            None => Err("这里读不了共享状态".into()),
         }
     }
 }
@@ -2421,4 +2429,51 @@ fn program_view_preserves_untrusted_false_and_check_ask_with_blocks_tainted_text
     // 1-char tainted entry only blocks exact trimmed match, not substring
     assert!(action.check_ask_with("Ask her about A1", &tainted).is_ok());
     assert!(action.check_ask_with(" A ", &tainted).is_err());
+}
+
+#[test]
+fn state_reads_kotone_companion_with_zero_delay() {
+    use kotone_core::catalog::state::{install, write_companion, CompanionState};
+    use kotone_core::state::StateStore;
+
+    let store = StateStore::new();
+    install(&store);
+    let mut companion = CompanionState::default();
+    companion.set_role("dafeiyu", "大肥鱼", "蓝色鲸鱼娘女仆，贪吃软萌");
+    assert!(write_companion(&store, &companion));
+
+    let host = Fake::with(|f| f.state_store = Some(store.clone()));
+    let report = go(
+        r#"
+        local c = state("kotone.companion")
+        log(c.roleId .. "|" .. c.roleName .. "|" .. c.personaSummary .. "|" .. tostring(c.busy) .. "|" .. tostring(c.lastUserMessageAtMs) .. "|" .. tostring(c.lastProactiveAtMs) .. "|" .. tostring(c.unansweredProactiveCount))
+        "#,
+        &host,
+    );
+    assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+    assert_eq!(report.duration_ms, 0, "state() must be zero-delay");
+    assert_eq!(
+        report.log,
+        ["dafeiyu|大肥鱼|蓝色鲸鱼娘女仆，贪吃软萌|false|nil|nil|0"]
+    );
+
+    companion.set_busy(true);
+    companion.record_user_message(11_000);
+    companion.record_proactive_ask(22_000);
+    companion.record_proactive_ask(33_000);
+    assert!(write_companion(&store, &companion));
+
+    let report2 = go(
+        r#"
+        local c = state("kotone.companion")
+        log(c.roleId .. "|" .. c.roleName .. "|" .. c.personaSummary .. "|" .. tostring(c.busy) .. "|" .. tostring(c.lastUserMessageAtMs) .. "|" .. tostring(c.lastProactiveAtMs) .. "|" .. tostring(c.unansweredProactiveCount))
+        "#,
+        &host,
+    );
+    assert_eq!(report2.outcome, Outcome::Finished, "{report2:?}");
+    assert_eq!(report2.duration_ms, 0, "state() must be zero-delay");
+    assert_eq!(
+        report2.log,
+        ["dafeiyu|大肥鱼|蓝色鲸鱼娘女仆，贪吃软萌|true|11000|33000|2"]
+    );
 }

@@ -769,7 +769,7 @@ fn the_global_store_has_the_kotone_namespace() {
     let schema = store.schema(KOTONE).expect("登记了 kotone 的说明");
     assert_eq!(schema.owner, Owner::Kotone);
     let value = store.get(KOTONE, None).unwrap().expect("有初始的样子");
-    for field in ["playing", "hearing", "working", "plugins"] {
+    for field in ["playing", "hearing", "working", "plugins", "companion"] {
         assert!(value.get(field).is_some(), "{field}");
     }
     assert!(store.put(&farm(), KOTONE, json!({})).is_err());

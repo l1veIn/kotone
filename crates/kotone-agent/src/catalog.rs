@@ -92,6 +92,10 @@ pub const SERVICE_MAIN: &[&str] = &[
     "kotone.state",
     "state.get",
     "state.schema",
+    // 快捷轮盘（ADR 076）：查看与增量设置 / 清空单个槽位
+    "radial.list",
+    "radial.set_slot",
+    "radial.clear_slot",
 ];
 
 /// 子代理不能用的工具（其余全部能用）。照 Codex：`request_user_input` 只有主线程能用、子代理不能再派
@@ -229,7 +233,7 @@ pub const GROUPS: &[(&str, &str, &str)] = &[
     (
         "settings",
         "设置（热键、连接、声音、输入、提醒合并；最近说了什么、弹了什么）",
-        "设置 配置 游戏配置 热键 连接 Key 麦克风 输入法 开机 管理员 推送 提醒 太吵 太频繁 合并 撤销 改回去 最近 settings profile hotkey config undo recent",
+        "设置 配置 游戏配置 热键 轮盘 快捷轮盘 扇区 槽位 连接 Key 麦克风 输入法 开机 管理员 推送 提醒 太吵 太频繁 合并 撤销 改回去 最近 settings profile hotkey radial config undo recent",
     ),
     (
         "models",
@@ -268,7 +272,7 @@ pub fn group_of(name: &str) -> &'static str {
         "window" | "screen" | "image" | "artifact" | "ocr" => "screen",
         "automation" | "saved" => "automation",
         "settings" | "profiles" | "hotkeys" | "connections" | "audio" | "input" | "autostart"
-        | "elevation" => "settings",
+        | "elevation" | "radial" => "settings",
         // 配置目录和最近的输出（ADR 073 第 2 期）
         "config" | "output" => "settings",
         "models" | "speech" | "stt" | "wake" => "models",

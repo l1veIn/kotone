@@ -2710,6 +2710,10 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
     "kotone.state",
     "state.get",
     "state.schema",
+    // 快捷轮盘（ADR 076）：查看与增量设置 / 清空单个槽位
+    "radial.list",
+    "radial.set_slot",
+    "radial.clear_slot",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，

@@ -211,6 +211,9 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `config.revert` | local | false |
 | `output.recent` | read | true |
 | `llm.complete` | external | false |
+| `radial.list` | read | true |
+| `radial.set_slot` | local | false |
+| `radial.clear_slot` | local | false |
 | `kotone.state` | read | true |
 | `state.get` | read | true |
 | `state.schema` | read | true |

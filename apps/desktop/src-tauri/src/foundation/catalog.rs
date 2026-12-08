@@ -129,13 +129,100 @@ fn hearing_now(app: &AppHandle) -> Value {
 
 /// 把“听”和插件的现状写进 `kotone` 命名空间（和现在一样就不写，[`now::write_live`]）。每个插件的状态和数据源（ADR 065
 /// 第 2 期）：插件桥的新宿主管的那些；还走老路的内置插件第 4 步迁过来以后才有。在玩什么由地基照总线上的游戏事件一变就写
-/// （`now::board()`，启动时 [`start`] 挂上）。
+/// （`now::board()`，启动时 [`start`] 挂上）。同时对一遍 `companion`（平时事件一变就已经写了）。
 fn write_live(app: &AppHandle) -> bool {
-    now::write_live(
+    let live_written = now::write_live(
         kotone_core::state::global(),
         hearing_now(app),
         crate::plugins::host::kotone_state(),
-    )
+    );
+    let companion_written = sync_companion_to(kotone_core::state::global());
+    live_written || companion_written
+}
+
+/// 进程内维护的 `kotone.companion` 状态（ADR 075）：角色信息、对话/说话忙碌合并、玩家消息与主动问询计数。
+#[derive(Debug, Default)]
+struct CompanionTracker {
+    state: now::CompanionState,
+    turn_active: bool,
+    speaking: bool,
+}
+
+impl CompanionTracker {
+    fn sync_busy(&mut self) {
+        self.state.set_busy(self.turn_active || self.speaking);
+    }
+
+    fn set_role(&mut self, role_id: String, role_name: String, persona_summary: &str) {
+        self.state.set_role(role_id, role_name, persona_summary);
+    }
+
+    fn set_turn_busy(&mut self, busy: bool) {
+        self.turn_active = busy;
+        self.sync_busy();
+    }
+
+    fn set_speaking(&mut self, speaking: bool) {
+        self.speaking = speaking;
+        self.sync_busy();
+    }
+
+    fn record_user_message(&mut self, at_ms: u64) {
+        self.state.record_user_message(at_ms);
+    }
+
+    fn record_proactive_ask(&mut self, at_ms: u64) {
+        self.state.record_proactive_ask(at_ms);
+    }
+}
+
+fn companion_tracker() -> &'static Mutex<CompanionTracker> {
+    static TRACKER: OnceLock<Mutex<CompanionTracker>> = OnceLock::new();
+    TRACKER.get_or_init(|| Mutex::new(CompanionTracker::default()))
+}
+
+fn update_companion(f: impl FnOnce(&mut CompanionTracker)) {
+    let mut tracker = companion_tracker()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    f(&mut tracker);
+    now::write_companion(kotone_core::state::global(), &tracker.state);
+}
+
+fn sync_companion_to(store: &kotone_core::state::StateStore) -> bool {
+    let tracker = companion_tracker()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    now::write_companion(store, &tracker.state)
+}
+
+pub(crate) fn companion_set_role(role_id: String, role_name: String, persona_summary: &str) {
+    update_companion(|t| t.set_role(role_id, role_name, persona_summary));
+}
+
+pub(crate) fn companion_set_turn_busy(busy: bool) {
+    update_companion(|t| t.set_turn_busy(busy));
+}
+
+pub(crate) fn companion_set_speaking(speaking: bool) {
+    update_companion(|t| t.set_speaking(speaking));
+}
+
+pub(crate) fn companion_record_user_message(at_ms: u64) {
+    update_companion(|t| t.record_user_message(at_ms));
+}
+
+pub(crate) fn companion_record_proactive_ask(at_ms: u64) {
+    update_companion(|t| t.record_proactive_ask(at_ms));
+}
+
+#[allow(dead_code)]
+pub(crate) fn companion_snapshot() -> now::CompanionState {
+    companion_tracker()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .state
+        .clone()
 }
 
 /// 合并着写的那个线程：有变化（[`live_changed`]）就醒，稍等一下把紧挨着的几次变化合成一次再写；没人叫时每 [`LIVE_BACKSTOP`]
@@ -571,5 +658,43 @@ mod tests {
             program.who(),
             Caller::automation("a-1", kotone_core::catalog::Author::Player)
         );
+    }
+
+    #[test]
+    fn companion_tracker_merges_turn_and_speaking_busy_and_writes_store() {
+        let store = kotone_core::state::StateStore::new();
+        now::install(&store);
+        let mut tracker = CompanionTracker::default();
+        tracker.set_role("kotone".into(), "琴音".into(), "  温暖、轻快 \n 像朋友 ");
+        assert!(now::write_companion(&store, &tracker.state));
+        assert!(!now::write_companion(&store, &tracker.state));
+
+        tracker.set_turn_busy(true);
+        assert!(tracker.state.busy);
+        tracker.set_speaking(true);
+        assert!(tracker.state.busy);
+        // 说话结束但主对话还在跑：仍然忙
+        tracker.set_speaking(false);
+        assert!(tracker.state.busy);
+        tracker.set_turn_busy(false);
+        assert!(!tracker.state.busy);
+
+        tracker.record_proactive_ask(100);
+        tracker.record_proactive_ask(200);
+        assert_eq!(tracker.state.unanswered_proactive_count, 2);
+        tracker.record_user_message(300);
+        assert_eq!(tracker.state.unanswered_proactive_count, 0);
+        assert_eq!(tracker.state.last_user_message_at_ms, Some(300));
+        assert_eq!(tracker.state.last_proactive_at_ms, Some(200));
+
+        assert!(now::write_companion(&store, &tracker.state));
+        let got = now::current(&store);
+        assert_eq!(got["companion"]["roleId"], "kotone");
+        assert_eq!(got["companion"]["roleName"], "琴音");
+        assert_eq!(got["companion"]["personaSummary"], "温暖、轻快 像朋友");
+        assert_eq!(got["companion"]["busy"], false);
+        assert_eq!(got["companion"]["lastUserMessageAtMs"], 300);
+        assert_eq!(got["companion"]["lastProactiveAtMs"], 200);
+        assert_eq!(got["companion"]["unansweredProactiveCount"], 0);
     }
 }

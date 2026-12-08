@@ -133,6 +133,7 @@
   "shell_nav_changed_memory": "记忆",
   "shell_nav_changed_soul": "性格",
   "shell_nav_changed_automation": "自动化",
+  "shell_nav_changed_radial": "快捷轮盘",
   "role_wake_empty": "唤醒词是空的",
   "role_wake_hanzi_only": "唤醒词只能用汉字",
   "role_wake_too_short": "唤醒词至少 3 个字（两个字的名字可以重复两遍）",

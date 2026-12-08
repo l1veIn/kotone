@@ -70,6 +70,7 @@ pub(crate) fn send_with_channel_share(
     // 琴音刚用语音问了一句、正在等回答：这句语音就是回答，交回那次提问。
     if voice && !exit && crate::companion::voice_ask::deliver_answer(app, &text) {
         kotone_core::usage::release_asr(players_words_owner());
+        crate::foundation::catalog::companion_record_user_message(now_ms());
         return Ok(json!({"status": "answered"}));
     }
     // 问完那几秒已经过了、确认还在等：这句只是“可以 / 不要”就交给它（rc3 真人测试：说了
@@ -77,6 +78,7 @@ pub(crate) fn send_with_channel_share(
     if voice && super::answer_by_voice(app, &text) {
         kotone_core::usage::release_asr(players_words_owner());
         crate::foundation::voice_timing::discard();
+        crate::foundation::catalog::companion_record_user_message(now_ms());
         if !is_running(app) {
             // 回答的是后台那件事：主会话没在跑，识别成功后显示的“在想”稍后收起。
             let app = app.clone();
@@ -119,6 +121,7 @@ pub(crate) fn send_with_channel_share(
             });
         }
         log::log("agent: 玩家说了结束的话，安静结束");
+        crate::foundation::catalog::companion_record_user_message(now_ms());
         // 识别成功后气泡会先显示“在想”：稍后收起。
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -128,6 +131,7 @@ pub(crate) fn send_with_channel_share(
         return Ok(json!({"status": "dismissed"}));
     }
     let at_ms = now_ms();
+    let from_player = channel_share.is_none();
     if let Some(cs) = channel_share {
         if let Ok(rt) = runtime(app) {
             let mut inner = rt.inner.lock().unwrap();
@@ -147,6 +151,9 @@ pub(crate) fn send_with_channel_share(
             context: String::new(),
         },
     );
+    if result.is_ok() && from_player {
+        crate::foundation::catalog::companion_record_user_message(at_ms);
+    }
     if result.is_err() {
         if let Ok(rt) = runtime(app) {
             rt.inner.lock().unwrap().channel_shares.remove(&at_ms);
@@ -175,17 +182,37 @@ pub(super) fn send_text_to(app: &AppHandle, text: String, id: &str) -> Result<Va
     if text.is_empty() {
         return Err("消息为空".into());
     }
-    drive_main(
+    let at_ms = now_ms();
+    let result = drive_main(
         app,
         Message::User {
             text: text.into(),
             attachments: Vec::new(),
             source: "chat".into(),
-            at_ms: now_ms(),
+            at_ms,
             context: String::new(),
         },
         Some(id),
-    )
+    );
+    if result.is_ok() {
+        crate::foundation::catalog::companion_record_user_message(at_ms);
+    }
+    result
+}
+
+struct TurnBusyGuard;
+
+impl TurnBusyGuard {
+    fn enter() -> Self {
+        crate::foundation::catalog::companion_set_turn_busy(true);
+        Self
+    }
+}
+
+impl Drop for TurnBusyGuard {
+    fn drop(&mut self) {
+        crate::foundation::catalog::companion_set_turn_busy(false);
+    }
 }
 
 fn drive_main(app: &AppHandle, message: Message, target: Option<&str>) -> Result<Value, String> {
@@ -200,6 +227,7 @@ fn drive_main(app: &AppHandle, message: Message, target: Option<&str>) -> Result
         Claim::Steered(id) => return Ok(json!({"status": "steered", "conversationId": id})),
         Claim::Started(started) => *started,
     };
+    let turn_busy = TurnBusyGuard::enter();
     // 已经认领了：这里出错也要跑这一轮（否则 `running` 一直占着，之后的话全成了没人收的插话）
     if target.is_none() {
         if let Err(e) = store.set_current(Some(&conversation.id)) {
@@ -209,7 +237,7 @@ fn drive_main(app: &AppHandle, message: Message, target: Option<&str>) -> Result
     let id = conversation.id.clone();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        drive(app, conversation, message, cancel, inbox).await;
+        drive(app, conversation, message, cancel, inbox, turn_busy).await;
     });
     Ok(json!({"status": "started", "conversationId": id}))
 }
@@ -420,7 +448,9 @@ async fn drive(
     first: Message,
     cancel: CancellationToken,
     inbox: Arc<Inbox>,
+    turn_busy: TurnBusyGuard,
 ) {
+    let mut turn_busy = Some(turn_busy);
     let mut next = Some(first);
     loop {
         while let Some(user) = next.take() {
@@ -512,6 +542,7 @@ async fn drive(
         {
             inner.running = None;
         }
+        drop(turn_busy.take());
         drop(inner);
         break;
     }

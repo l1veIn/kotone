@@ -217,7 +217,15 @@ pub async fn ask_from_automation(
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     }
     let message = hand_over(caller, name, text, event, for_player);
+    let at_ms = match &message {
+        Message::User { at_ms, .. } => *at_ms,
+        _ => now_ms(),
+    };
+    let proactive = !(for_player && event.is_none());
     send_message(app, message)?;
+    if proactive {
+        crate::foundation::catalog::companion_record_proactive_ask(at_ms);
+    }
     log::log(&format!("automation {name}: 交给她了"));
     Ok(true)
 }

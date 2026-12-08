@@ -249,6 +249,8 @@ const TOOL_LOCATIONS: Record<string, [string, string]> = {
   "memory": [m.shell_nav_changed_memory(), "琴音 → 记忆"],
   "soul.write": [m.shell_nav_changed_soul(), "琴音 → 角色"],
   "automation.save": [m.shell_nav_changed_automation(), "自动化"],
+  "radial.set_slot": [m.shell_nav_changed_radial(), "设置 → 热键"],
+  "radial.clear_slot": [m.shell_nav_changed_radial(), "设置 → 热键"],
 };
 
 /** 一次完成的工具调用改了哪些设置、在界面上的哪里（聊天里显示成可点的链接）。 */

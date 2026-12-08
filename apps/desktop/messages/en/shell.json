@@ -133,6 +133,7 @@
   "shell_nav_changed_memory": "Memory",
   "shell_nav_changed_soul": "Personality",
   "shell_nav_changed_automation": "Automations",
+  "shell_nav_changed_radial": "Radial menu",
   "role_wake_empty": "The wake word is empty",
   "role_wake_hanzi_only": "Use Chinese characters only in the wake word",
   "role_wake_too_short": "The wake word needs at least 3 characters (repeat a 2-character name twice)",

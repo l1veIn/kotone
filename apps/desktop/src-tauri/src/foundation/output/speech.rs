@@ -739,6 +739,7 @@ impl Turn {
         claim_turn_speech(&self.by, &request.text);
         // 记下这一轮用哪个扬声器（先记再领票据：被掐掉时队列停的就是它，领过的票据一起作废）
         *self.speaker.lock().unwrap() = Some(speaker.clone());
+        let _speaking_guard = SpeakingGuard::enter();
         let result = until_output_stopped(&self.stop, async {
             let mut playing = StopOnDrop {
                 speaker: Some(speaker.clone()),
@@ -825,6 +826,21 @@ impl Drop for StopOnDrop {
                 let _ = speaker.cancel();
             }
         }
+    }
+}
+
+struct SpeakingGuard;
+
+impl SpeakingGuard {
+    fn enter() -> Self {
+        crate::foundation::catalog::companion_set_speaking(true);
+        Self
+    }
+}
+
+impl Drop for SpeakingGuard {
+    fn drop(&mut self) {
+        crate::foundation::catalog::companion_set_speaking(false);
     }
 }
 

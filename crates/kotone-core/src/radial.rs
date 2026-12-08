@@ -30,23 +30,28 @@ fn default_deadzone_px() -> u32 {
     38
 }
 
+pub const DEFAULT_SLOT_COUNT: u8 = 6;
+
 fn default_slot_count() -> u8 {
-    6
+    DEFAULT_SLOT_COUNT
 }
 
-fn default_global_set() -> RadialSet {
-    let slots = (0..6)
+fn empty_slots(count: u8) -> Vec<RadialSlot> {
+    (0..count as usize)
         .map(|i| RadialSlot {
             id: format!("slot-{}", i + 1),
             label: String::new(),
             icon: String::new(),
             action: RadialAction::Empty,
         })
-        .collect();
+        .collect()
+}
+
+fn default_global_set() -> RadialSet {
     RadialSet {
         name: "全局轮盘".into(),
-        slot_count: 6,
-        slots,
+        slot_count: DEFAULT_SLOT_COUNT,
+        slots: empty_slots(DEFAULT_SLOT_COUNT),
     }
 }
 
@@ -313,6 +318,304 @@ impl RadialMenuConfig {
             }
         }
         (&self.default_set, None)
+    }
+
+    /// 语义化增量设置单个顶层或 1 级子轮盘槽位；校验失败时不改变原配置。
+    pub fn set_slot_incremental(
+        &mut self,
+        game_id: Option<&str>,
+        slot_index: usize,
+        submenu_index: Option<usize>,
+        label: Option<String>,
+        icon: Option<String>,
+        action: RadialAction,
+    ) -> Result<Value, String> {
+        let mut next = self.clone();
+        let target_game_id = game_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let set = match &target_game_id {
+            Some(gid) => next
+                .game_sets
+                .entry(gid.clone())
+                .or_insert_with(|| RadialSet {
+                    name: gid.clone(),
+                    slot_count: DEFAULT_SLOT_COUNT,
+                    slots: empty_slots(DEFAULT_SLOT_COUNT),
+                }),
+            None => &mut next.default_set,
+        };
+        if slot_index >= set.slot_count as usize {
+            return Err(format!(
+                "槽位下标 {slot_index} 超出范围（当前轮盘共 {} 个槽位，有效范围 0..{}）",
+                set.slot_count,
+                set.slot_count.saturating_sub(1)
+            ));
+        }
+        pad_root_slots(set);
+
+        let (summary_slot_count, summary_slot) = match submenu_index {
+            None => {
+                let normalized_action = match action {
+                    RadialAction::Submenu {
+                        title,
+                        slot_count,
+                        slots,
+                    } => {
+                        if !is_valid_slot_count(slot_count) {
+                            return Err(format!(
+                                "子轮盘的扇区数必须是 4、6 或 8（收到 {slot_count}）"
+                            ));
+                        }
+                        let mut next_slots = if slots.is_empty() {
+                            if let RadialAction::Submenu {
+                                slots: existing_slots,
+                                ..
+                            } = &set.slots[slot_index].action
+                            {
+                                let mut kept = existing_slots.clone();
+                                if kept.len() > slot_count as usize {
+                                    if kept
+                                        .iter()
+                                        .skip(slot_count as usize)
+                                        .all(|s| matches!(s.action, RadialLeafAction::Empty))
+                                    {
+                                        kept.truncate(slot_count as usize);
+                                    } else {
+                                        return Err(format!(
+                                            "子轮盘当前有超过 {slot_count} 个已配置的槽位，请先清空多余槽位"
+                                        ));
+                                    }
+                                }
+                                kept
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            if slots.len() > slot_count as usize {
+                                return Err(format!(
+                                    "子轮盘的槽位数量（{}）不能超过扇区数（{slot_count}）",
+                                    slots.len()
+                                ));
+                            }
+                            slots
+                        };
+                        while next_slots.len() < slot_count as usize {
+                            let sub_idx = next_slots.len();
+                            next_slots.push(RadialSubSlot {
+                                id: format!("sub-{slot_index}-{sub_idx}"),
+                                label: String::new(),
+                                icon: String::new(),
+                                action: RadialLeafAction::Empty,
+                            });
+                        }
+                        for (sub_idx, sub) in next_slots.iter_mut().enumerate() {
+                            if sub.id.trim().is_empty() {
+                                sub.id = format!("sub-{slot_index}-{sub_idx}");
+                            }
+                        }
+                        RadialAction::Submenu {
+                            title,
+                            slot_count,
+                            slots: next_slots,
+                        }
+                    }
+                    other => other,
+                };
+                let existing_id = set.slots[slot_index].id.trim().to_string();
+                let id = if existing_id.is_empty() {
+                    format!("slot-{slot_index}")
+                } else {
+                    existing_id
+                };
+                set.slots[slot_index] = RadialSlot {
+                    id,
+                    label: label.unwrap_or_default(),
+                    icon: icon.unwrap_or_default(),
+                    action: normalized_action,
+                };
+                let slot_json = serde_json::to_value(&set.slots[slot_index])
+                    .map_err(|e| format!("序列化槽位失败：{e}"))?;
+                (set.slot_count, slot_json)
+            }
+            Some(sub_idx) => {
+                let leaf_action = match action {
+                    RadialAction::Empty => RadialLeafAction::Empty,
+                    RadialAction::Automation { id, args } => {
+                        RadialLeafAction::Automation { id, args }
+                    }
+                    RadialAction::Tool { name, args } => RadialLeafAction::Tool { name, args },
+                    RadialAction::Ask { text } => RadialLeafAction::Ask { text },
+                    RadialAction::Submenu { .. } => {
+                        return Err("子轮盘最多只支持 1 层，不能嵌套子轮盘".into());
+                    }
+                };
+                let RadialAction::Submenu {
+                    slot_count, slots, ..
+                } = &mut set.slots[slot_index].action
+                else {
+                    return Err(format!(
+                        "第 {} 个槽位不是子轮盘，不能设置子槽位",
+                        slot_index + 1
+                    ));
+                };
+                if sub_idx >= *slot_count as usize {
+                    return Err(format!(
+                        "子轮盘槽位下标 {sub_idx} 超出范围（当前子轮盘共 {slot_count} 个槽位，有效范围 0..{}）",
+                        slot_count.saturating_sub(1)
+                    ));
+                }
+                while slots.len() < *slot_count as usize {
+                    let idx = slots.len();
+                    slots.push(RadialSubSlot {
+                        id: format!("sub-{slot_index}-{idx}"),
+                        label: String::new(),
+                        icon: String::new(),
+                        action: RadialLeafAction::Empty,
+                    });
+                }
+                let existing_id = slots[sub_idx].id.trim().to_string();
+                let id = if existing_id.is_empty() {
+                    format!("sub-{slot_index}-{sub_idx}")
+                } else {
+                    existing_id
+                };
+                slots[sub_idx] = RadialSubSlot {
+                    id,
+                    label: label.unwrap_or_default(),
+                    icon: icon.unwrap_or_default(),
+                    action: leaf_action,
+                };
+                let slot_json = serde_json::to_value(&slots[sub_idx])
+                    .map_err(|e| format!("序列化子槽位失败：{e}"))?;
+                (*slot_count, slot_json)
+            }
+        };
+
+        next.validate()?;
+        *self = next;
+
+        Ok(serde_json::json!({
+            "gameId": target_game_id,
+            "slotIndex": slot_index,
+            "submenuIndex": submenu_index,
+            "slotCount": summary_slot_count,
+            "slot": summary_slot,
+        }))
+    }
+
+    /// 清空单个顶层或 1 级子轮盘槽位（重置为空动作与空标签/图标）；校验失败时不改变原配置。
+    pub fn clear_slot_incremental(
+        &mut self,
+        game_id: Option<&str>,
+        slot_index: usize,
+        submenu_index: Option<usize>,
+    ) -> Result<Value, String> {
+        let mut next = self.clone();
+        let target_game_id = game_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let set = match &target_game_id {
+            Some(gid) => next
+                .game_sets
+                .get_mut(gid)
+                .ok_or_else(|| format!("游戏 {gid} 还没有单独的轮盘配置"))?,
+            None => &mut next.default_set,
+        };
+        if slot_index >= set.slot_count as usize {
+            return Err(format!(
+                "槽位下标 {slot_index} 超出范围（当前轮盘共 {} 个槽位，有效范围 0..{}）",
+                set.slot_count,
+                set.slot_count.saturating_sub(1)
+            ));
+        }
+        pad_root_slots(set);
+
+        let (summary_slot_count, summary_slot) = match submenu_index {
+            None => {
+                let existing_id = set.slots[slot_index].id.trim().to_string();
+                let id = if existing_id.is_empty() {
+                    format!("slot-{slot_index}")
+                } else {
+                    existing_id
+                };
+                set.slots[slot_index] = RadialSlot {
+                    id,
+                    label: String::new(),
+                    icon: String::new(),
+                    action: RadialAction::Empty,
+                };
+                let slot_json = serde_json::to_value(&set.slots[slot_index])
+                    .map_err(|e| format!("序列化槽位失败：{e}"))?;
+                (set.slot_count, slot_json)
+            }
+            Some(sub_idx) => {
+                let RadialAction::Submenu {
+                    slot_count, slots, ..
+                } = &mut set.slots[slot_index].action
+                else {
+                    return Err(format!(
+                        "第 {} 个槽位不是子轮盘，不能清空子槽位",
+                        slot_index + 1
+                    ));
+                };
+                if sub_idx >= *slot_count as usize {
+                    return Err(format!(
+                        "子轮盘槽位下标 {sub_idx} 超出范围（当前子轮盘共 {slot_count} 个槽位，有效范围 0..{}）",
+                        slot_count.saturating_sub(1)
+                    ));
+                }
+                while slots.len() < *slot_count as usize {
+                    let idx = slots.len();
+                    slots.push(RadialSubSlot {
+                        id: format!("sub-{slot_index}-{idx}"),
+                        label: String::new(),
+                        icon: String::new(),
+                        action: RadialLeafAction::Empty,
+                    });
+                }
+                let existing_id = slots[sub_idx].id.trim().to_string();
+                let id = if existing_id.is_empty() {
+                    format!("sub-{slot_index}-{sub_idx}")
+                } else {
+                    existing_id
+                };
+                slots[sub_idx] = RadialSubSlot {
+                    id,
+                    label: String::new(),
+                    icon: String::new(),
+                    action: RadialLeafAction::Empty,
+                };
+                let slot_json = serde_json::to_value(&slots[sub_idx])
+                    .map_err(|e| format!("序列化子槽位失败：{e}"))?;
+                (*slot_count, slot_json)
+            }
+        };
+
+        next.validate()?;
+        *self = next;
+
+        Ok(serde_json::json!({
+            "gameId": target_game_id,
+            "slotIndex": slot_index,
+            "submenuIndex": submenu_index,
+            "slotCount": summary_slot_count,
+            "slot": summary_slot,
+        }))
+    }
+}
+
+fn pad_root_slots(set: &mut RadialSet) {
+    while set.slots.len() < set.slot_count as usize {
+        let idx = set.slots.len();
+        set.slots.push(RadialSlot {
+            id: format!("slot-{idx}"),
+            label: String::new(),
+            icon: String::new(),
+            action: RadialAction::Empty,
+        });
     }
 }
 
@@ -651,5 +954,218 @@ mod tests {
         // 非法游戏 ID
         cfg.game_sets.insert(" ".into(), RadialSet::default());
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn incremental_set_and_clear_slot_works_for_default_and_game_sets() {
+        let mut cfg = RadialMenuConfig::default();
+
+        // 1. 设置全局轮盘第 0 格为 Ask，保留原 id ("slot-1")
+        let summary = cfg
+            .set_slot_incremental(
+                None,
+                0,
+                None,
+                Some("报状态".into()),
+                Some("message-circle".into()),
+                RadialAction::Ask {
+                    text: "帮我看一眼状态".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(summary["gameId"], Value::Null);
+        assert_eq!(summary["slotIndex"], 0);
+        assert_eq!(summary["submenuIndex"], Value::Null);
+        assert_eq!(summary["slotCount"], 6);
+        assert_eq!(cfg.default_set.slots[0].id, "slot-1");
+        assert_eq!(cfg.default_set.slots[0].label, "报状态");
+        assert_eq!(cfg.default_set.slots[0].icon, "message-circle");
+
+        // 2. 为新游戏创建专属轮盘并设置子轮盘
+        let sub_summary = cfg
+            .set_slot_incremental(
+                Some("  demo-game  "),
+                1,
+                None,
+                Some("常用命令".into()),
+                Some("layers".into()),
+                RadialAction::Submenu {
+                    title: "常用命令".into(),
+                    slot_count: 4,
+                    slots: vec![RadialSubSlot {
+                        id: String::new(),
+                        label: "放歌".into(),
+                        icon: "terminal".into(),
+                        action: RadialLeafAction::Tool {
+                            name: "music.player".into(),
+                            args: serde_json::json!({"action": "play"}),
+                        },
+                    }],
+                },
+            )
+            .unwrap();
+        assert_eq!(sub_summary["gameId"], "demo-game");
+        assert_eq!(sub_summary["slotCount"], 6);
+        let game_set = cfg.game_sets.get("demo-game").unwrap();
+        assert_eq!(game_set.name, "demo-game");
+        assert_eq!(game_set.slot_count, 6);
+        assert_eq!(game_set.slots.len(), 6);
+        let RadialAction::Submenu { slots, .. } = &game_set.slots[1].action else {
+            panic!("应为子轮盘");
+        };
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots[0].id, "sub-1-0");
+
+        // 3. 更新同一子轮盘标题并留空 slots → 保留已有子槽位
+        cfg.set_slot_incremental(
+            Some("demo-game"),
+            1,
+            None,
+            Some("快捷组".into()),
+            Some("layers".into()),
+            RadialAction::Submenu {
+                title: "快捷组".into(),
+                slot_count: 4,
+                slots: vec![],
+            },
+        )
+        .unwrap();
+        let RadialAction::Submenu { title, slots, .. } =
+            &cfg.game_sets["demo-game"].slots[1].action
+        else {
+            panic!("应保留为子轮盘");
+        };
+        assert_eq!(title, "快捷组");
+        assert_eq!(slots[0].label, "放歌");
+
+        // 4. 增量修改子轮盘第 2 格
+        let child_summary = cfg
+            .set_slot_incremental(
+                Some("demo-game"),
+                1,
+                Some(2),
+                Some("连招".into()),
+                Some("zap".into()),
+                RadialAction::Automation {
+                    id: "combo-1".into(),
+                    args: Value::Null,
+                },
+            )
+            .unwrap();
+        assert_eq!(child_summary["submenuIndex"], 2);
+        assert_eq!(child_summary["slotCount"], 4);
+        let RadialAction::Submenu { slots, .. } = &cfg.game_sets["demo-game"].slots[1].action
+        else {
+            panic!();
+        };
+        assert_eq!(slots[2].id, "sub-1-2");
+        assert_eq!(slots[2].label, "连招");
+
+        // 5. 清空子槽位与顶层槽位
+        cfg.clear_slot_incremental(Some("demo-game"), 1, Some(0))
+            .unwrap();
+        let RadialAction::Submenu { slots, .. } = &cfg.game_sets["demo-game"].slots[1].action
+        else {
+            panic!();
+        };
+        assert!(matches!(slots[0].action, RadialLeafAction::Empty));
+        assert!(slots[0].label.is_empty());
+        assert!(matches!(
+            slots[2].action,
+            RadialLeafAction::Automation { .. }
+        ));
+
+        cfg.clear_slot_incremental(None, 0, None).unwrap();
+        assert!(matches!(cfg.default_set.slots[0].action, RadialAction::Empty));
+        assert!(cfg.default_set.slots[0].label.is_empty());
+        assert_eq!(cfg.default_set.slots[0].id, "slot-1");
+    }
+
+    #[test]
+    fn incremental_helpers_reject_invalid_targets_without_mutating_state() {
+        let mut cfg = RadialMenuConfig::default();
+        cfg.default_set.slots[0].action = RadialAction::Ask {
+            text: "保留我".into(),
+        };
+        let before = cfg.clone();
+
+        // 顶层下标越界
+        assert!(cfg
+            .set_slot_incremental(
+                None,
+                6,
+                None,
+                Some("越界".into()),
+                None,
+                RadialAction::Ask { text: "hi".into() },
+            )
+            .is_err());
+
+        // 非子轮盘槽位写入子槽位
+        assert!(cfg
+            .set_slot_incremental(
+                None,
+                0,
+                Some(0),
+                Some("子槽".into()),
+                None,
+                RadialAction::Ask { text: "hi".into() },
+            )
+            .is_err());
+
+        // 嵌套子轮盘被拒绝
+        cfg.default_set.slots[1].action = RadialAction::Submenu {
+            title: "一级".into(),
+            slot_count: 4,
+            slots: vec![],
+        };
+        let snapshot_with_sub = cfg.clone();
+        let err = cfg
+            .set_slot_incremental(
+                None,
+                1,
+                Some(0),
+                Some("嵌套".into()),
+                None,
+                RadialAction::Submenu {
+                    title: "二级".into(),
+                    slot_count: 4,
+                    slots: vec![],
+                },
+            )
+            .unwrap_err();
+        assert!(err.contains("最多只支持 1 层"));
+        assert_eq!(cfg, snapshot_with_sub);
+
+        // 子槽位越界
+        assert!(cfg
+            .set_slot_incremental(
+                None,
+                1,
+                Some(4),
+                None,
+                None,
+                RadialAction::Ask { text: "hi".into() },
+            )
+            .is_err());
+        assert_eq!(cfg, snapshot_with_sub);
+
+        // 清空不存在的游戏配置
+        assert!(cfg.clear_slot_incremental(Some("no-such-game"), 0, None).is_err());
+        assert_eq!(cfg, snapshot_with_sub);
+
+        // 还原后校验失败（空 Ask 文本）不会污染配置
+        let mut clean = before;
+        assert!(clean
+            .set_slot_incremental(
+                None,
+                0,
+                None,
+                None,
+                None,
+                RadialAction::Ask { text: "   ".into() },
+            )
+            .is_err());
+        assert_eq!(clean.default_set.slots[0].action, RadialAction::Ask { text: "保留我".into() });
     }
 }

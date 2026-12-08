@@ -535,6 +535,34 @@ fn program_state_follows_the_state_get_permission() {
     )
     .unwrap_err();
     assert!(why.contains("禁止"), "{why}");
+    // kotone.companion 属于 kotone 命名空间（可信）：字符与数字原样给程序
+    let mut companion = kotone_core::catalog::state::CompanionState::default();
+    companion.set_role("kotone", "琴音", "温暖、轻快，像一起开黑的朋友");
+    companion.set_busy(true);
+    companion.record_user_message(1000);
+    companion.record_proactive_ask(2000);
+    assert!(kotone_core::catalog::state::write_companion(
+        &store,
+        &companion
+    ));
+    let companion_called =
+        kotone_script::library::tools_called("return state(\"kotone.companion\")").unwrap();
+    let val = program_state(
+        &companion_called,
+        &rules,
+        Some(&none),
+        &store,
+        "kotone.companion",
+        third_party,
+    )
+    .unwrap();
+    assert_eq!(val["roleId"], "kotone");
+    assert_eq!(val["roleName"], "琴音");
+    assert_eq!(val["personaSummary"], "温暖、轻快，像一起开黑的朋友");
+    assert_eq!(val["busy"], true);
+    assert_eq!(val["lastUserMessageAtMs"], 1000);
+    assert_eq!(val["lastProactiveAtMs"], 2000);
+    assert_eq!(val["unansweredProactiveCount"], 1);
 }
 
 /// 第 2 条（端到端，ADR 075 “怎么验收”照 hello）：hello 进程内装上（插件桥的进程内传输），每秒调一次 `hello.greet`——它照自己

@@ -54,6 +54,10 @@ pub const TOOL_CONFIG_REVERT: &str = "config.revert";
 pub const TOOL_OUTPUT_RECENT: &str = "output.recent";
 /// 通用单次大模型补全（不带对话工具，也可转给符合同一接口的自定义插件工具）。
 pub const TOOL_LLM_COMPLETE: &str = "llm.complete";
+/// 快捷轮盘：查看配置、增量设置单个槽位、清空单个槽位（ADR 076）。
+pub const TOOL_RADIAL_LIST: &str = "radial.list";
+pub const TOOL_RADIAL_SET_SLOT: &str = "radial.set_slot";
+pub const TOOL_RADIAL_CLEAR_SLOT: &str = "radial.clear_slot";
 /// `config.set` / `config.revert` 的副作用标记：改配置目录里的一项（影响“动本机”）。和 `writes-settings` 分开：ADR 073“玩家定的”
 /// 第一条——非敏感配置伙伴默认直接改（不问，必出带「撤销」的回执），凭据、权限、提权开关经它一律改不了（`config::ops::refusal`）。
 pub const WRITES_CONFIG: &str = "writes-config";
@@ -637,6 +641,94 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 order: 72,
                 ..Def::default()
             },
+            Def {
+                name: TOOL_RADIAL_LIST,
+                description: "Inspect the radial menu configuration (enabled, hotkey, sound, deadzone, defaultSet and per-game gameSets). Optional gameId filters gameSets to a specific game while still returning defaultSet. Read-only.",
+                side_effects: &[],
+                egress: "none",
+                effect: Some(Effect::Read),
+                input: json!({
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "gameId": {"type": "string", "maxLength": 64, "description": "可选游戏 ID；只看该游戏对应的轮盘配置"}
+                    }
+                }),
+                output: open("{enabled, hotkey, soundEnabled, soundVolume, deadzonePx, defaultSet, gameSets}"),
+                order: 73,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_RADIAL_SET_SLOT,
+                description: "Incrementally set one slot of the radial menu (defaultSet when gameId is omitted/blank, or gameSets[gameId] created if missing) without rewriting unrelated slots. slotIndex is 0-based (0..slotCount-1). Give submenuIndex (0-based) to edit a slot inside an existing 1-level submenu (nesting submenus is rejected). action.type is automation (validated against saved/plugin automations), tool (validated as a bindable tool), ask (1-200 chars spoken to the companion) or submenu (title?, slotCount 4|6|8, slots?; leaving slots empty on an existing submenu preserves its child slots). label and icon fall back to sensible defaults when omitted.",
+                side_effects: &["writes-settings"],
+                egress: "none",
+                effect: Some(Effect::Local),
+                input: object(&["slotIndex", "action"], json!({
+                    "gameId": {"type": "string", "maxLength": 64, "description": "可选游戏 ID；省略或为空时修改全局轮盘"},
+                    "slotIndex": {"type": "integer", "minimum": 0, "maximum": 7, "description": "顶层扇区下标（0 起）"},
+                    "submenuIndex": {"type": "integer", "minimum": 0, "maximum": 7, "description": "可选子轮盘扇区下标（0 起）；填写时该顶层槽位必须是 submenu"},
+                    "label": {"type": "string", "maxLength": 40, "description": "可选显示标签；省略时按动作自动补全"},
+                    "icon": {"type": "string", "maxLength": 32, "description": "可选图标名；省略时按动作类型给默认图标"},
+                    "action": radial_set_slot_action_schema()
+                })),
+                output: open("{gameId, slotIndex, submenuIndex, slotCount, slot}"),
+                order: 74,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_RADIAL_CLEAR_SLOT,
+                description: "Clear one slot of the radial menu back to empty (defaultSet when gameId is omitted/blank, or gameSets[gameId]). Give submenuIndex to clear only a child slot inside a 1-level submenu.",
+                side_effects: &["writes-settings"],
+                egress: "none",
+                effect: Some(Effect::Local),
+                input: object(&["slotIndex"], json!({
+                    "gameId": {"type": "string", "maxLength": 64, "description": "可选游戏 ID；省略或为空时清空全局轮盘对应槽位"},
+                    "slotIndex": {"type": "integer", "minimum": 0, "maximum": 7, "description": "顶层扇区下标（0 起）"},
+                    "submenuIndex": {"type": "integer", "minimum": 0, "maximum": 7, "description": "可选子轮盘扇区下标（0 起）"}
+                })),
+                output: open("{gameId, slotIndex, submenuIndex, slotCount, slot}"),
+                order: 75,
+                ..Def::default()
+            },
         ],
     )
+}
+
+fn radial_submenu_child_action_schema() -> serde_json::Value {
+    object(&["type"], json!({
+        "type": {"enum": ["empty", "automation", "tool", "ask"]},
+        "id": {"type": "string", "maxLength": 128},
+        "name": {"type": "string", "maxLength": 128},
+        "args": {"type": "object"},
+        "text": {"type": "string", "maxLength": 200}
+    }))
+}
+
+fn radial_set_slot_action_schema() -> serde_json::Value {
+    let child_slot = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "id": {"type": "string", "maxLength": 64},
+            "label": {"type": "string", "maxLength": 40},
+            "icon": {"type": "string", "maxLength": 32},
+            "action": radial_submenu_child_action_schema()
+        }
+    });
+    object(&["type"], json!({
+        "type": {"enum": ["automation", "tool", "ask", "submenu"]},
+        "id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=automation 时的自动化 ID"},
+        "name": {"type": "string", "minLength": 1, "maxLength": 128, "description": "type=tool 时的工具名"},
+        "args": {"type": "object", "description": "type=automation / tool 时的参数对象"},
+        "text": {"type": "string", "minLength": 1, "maxLength": 200, "description": "type=ask 时对她说的话"},
+        "title": {"type": "string", "maxLength": 40, "description": "type=submenu 时的子轮盘标题"},
+        "slotCount": {"type": "integer", "enum": [4, 6, 8], "description": "type=submenu 时的扇区数（4 / 6 / 8，缺省 6）"},
+        "slots": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "type=submenu 时的子槽位列表；修改已有子轮盘标题/扇区数时留空可保留原槽位",
+            "items": child_slot
+        }
+    }))
 }

@@ -127,6 +127,42 @@ fn high_risk_tools_do_not_bypass_for_external_agent_or_companion() {
         ));
     }
 
+    // 快捷轮盘（ADR 076）：radial.list 只读默认放行；radial.set_slot / radial.clear_slot 改设置，伙伴与外部 Agent 默认先问
+    for name in ["radial.list"] {
+        let cap = catalog.get(name).expect(name);
+        let effects: Vec<&str> = cap.side_effects.iter().map(String::as_str).collect();
+        let req = Request::named(&cap.name, &effects).with_effect(cap.effect);
+        assert_eq!(
+            default_table.decide(&Caller::companion(), &req),
+            Decision::Allow,
+            "伙伴默认应放行 {name}"
+        );
+        assert_eq!(
+            default_table.decide(&external, &req),
+            Decision::Allow,
+            "外部 Agent 默认应放行 {name}"
+        );
+    }
+    for name in ["radial.set_slot", "radial.clear_slot"] {
+        let cap = catalog.get(name).expect(name);
+        let effects: Vec<&str> = cap.side_effects.iter().map(String::as_str).collect();
+        let req = Request::named(&cap.name, &effects).with_effect(cap.effect);
+        assert!(
+            matches!(
+                default_table.decide(&Caller::companion(), &req),
+                Decision::Ask { .. }
+            ),
+            "伙伴默认调用 {name} 必须先问"
+        );
+        assert!(
+            matches!(
+                default_table.decide(&external, &req),
+                Decision::Ask { .. }
+            ),
+            "外部 Agent 默认调用 {name} 必须先问"
+        );
+    }
+
     // 4. 伙伴显式禁止压过 AllowAll，只读模式拦截非只读工具
     let mut allow_all = Settings::default();
     allow_all.agent.permissions.mode = Mode::AllowAll;

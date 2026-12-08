@@ -27,21 +27,62 @@ pub fn cached_id() -> String {
     }
 }
 
-/// 设置保存后、启动时调用：记下当前角色和它的声音。
+/// 从角色或它的 SOUL.md 提取一句话简介（优先 `role.summary`，否则取去掉 `#` 标题行后的第一段正文）。
+fn persona_summary_text(role: &Role, ws: &kotone_agent::workspace::Workspace) -> String {
+    let summary = role.summary.trim();
+    if !summary.is_empty() {
+        return summary.to_string();
+    }
+    first_prose_paragraph(&ws.role_soul(&role.id))
+}
+
+fn first_prose_paragraph(soul: &str) -> String {
+    let mut lines = Vec::new();
+    for raw in soul.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            if !lines.is_empty() {
+                break;
+            }
+            continue;
+        }
+        lines.push(trimmed);
+    }
+    lines.join(" ")
+}
+
+/// 设置保存后、启动时调用：记下当前角色和它的声音，并同步到状态表 `kotone.companion`。
 pub fn remember(role_id: &str) {
     let ws = kotone_agent::workspace::Workspace::new(
         kotone_core::settings::kotone_dir()
             .join("agent")
             .join("workspace"),
     );
-    let (id, voice) = match ws.role(role_id) {
-        Some(role) => (role.id, role.voice),
-        None => (
-            DEFAULT_ROLE.to_string(),
-            ws.role(DEFAULT_ROLE).map(|r| r.voice).unwrap_or_default(),
-        ),
+    let (id, name, voice, summary) = match ws.role(role_id) {
+        Some(role) => {
+            let summary = persona_summary_text(&role, &ws);
+            (role.id, role.name, role.voice, summary)
+        }
+        None => {
+            let fallback = ws.role(DEFAULT_ROLE);
+            let id = DEFAULT_ROLE.to_string();
+            let name = fallback
+                .as_ref()
+                .map(|r| r.name.clone())
+                .unwrap_or_else(|| kotone_agent::workspace::DEFAULT_NAME.to_string());
+            let voice = fallback
+                .as_ref()
+                .map(|r| r.voice.clone())
+                .unwrap_or_default();
+            let summary = fallback
+                .as_ref()
+                .map(|r| persona_summary_text(r, &ws))
+                .unwrap_or_else(|| first_prose_paragraph(&ws.role_soul(DEFAULT_ROLE)));
+            (id, name, voice, summary)
+        }
     };
-    *CURRENT.write().unwrap() = (id, voice);
+    *CURRENT.write().unwrap() = (id.clone(), voice);
+    crate::foundation::catalog::companion_set_role(id, name, &summary);
 }
 
 /// 当前会话和它的角色（登记进地基的当前会话，`foundation::session`）：会话是对话存储里的当前那段；现在一段会话只属于一个
@@ -386,5 +427,12 @@ mod tests {
             let check = kotone_stt::wake_word::check(&text, &[]);
             assert!(check.ok, "{}「{text}」：{:?}", role.name, check.problems);
         }
+    }
+
+    #[test]
+    fn first_prose_paragraph_strips_headings_and_stops_at_blank_line() {
+        let soul = "# SOUL\n\n## 简介\n第一行\n第二行\n\n第二段不应进入";
+        assert_eq!(super::first_prose_paragraph(soul), "第一行 第二行");
+        assert_eq!(super::first_prose_paragraph("# 只有标题\n\n"), "");
     }
 }

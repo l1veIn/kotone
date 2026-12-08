@@ -197,6 +197,9 @@ pub(crate) async fn invoke(
         c::TOOL_CONFIG_REVERT => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_OUTPUT_RECENT => super::config_cmd::invoke(app, tool, args, caller).await,
         c::TOOL_LLM_COMPLETE => super::llm::complete(app, args, caller).await,
+        c::TOOL_RADIAL_LIST => super::radial_menu::invoke_list(app, args),
+        c::TOOL_RADIAL_SET_SLOT => super::radial_menu::invoke_set_slot(app, args),
+        c::TOOL_RADIAL_CLEAR_SLOT => super::radial_menu::invoke_clear_slot(app, args),
         c::TOOL_SETTINGS_DESCRIBE => {
             let DescribeArgs { query } = if args.is_null() {
                 DescribeArgs::default()
