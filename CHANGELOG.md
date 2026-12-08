@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.0-rc.25 — 2026-12-08
+
+快捷轮盘增量配槽工具、`kotone.companion` 世界状态与配置技能刷新：
+
+- **快捷轮盘语义化增量配槽工具**：新增 `radial.list`（只读）、`radial.set_slot` / `radial.clear_slot`（动本机，对齐 `settings.update` 权限门禁），支持按全局或游戏专属轮盘增量设置/清空单个扇区及二级子轮盘槽位，自动校验引用的自动化与工具并广播 `kotone://settings-changed`。
+- **共享世界状态表新增 `kotone.companion`（ADR 075）**：向自动化与插件开放只读伙伴状态（`roleId`、`roleName`、`personaSummary`、`busy`、`lastUserMessageAtMs`、`lastProactiveAtMs`、`unansweredProactiveCount`），支持 `state("kotone.companion")` 零延迟读取。
+- **内置配置技能与编译收尾**：刷新 `kotone-config` 技能文档对齐 `0.2.0-rc.24` 现状并新增「自治插件通用配置法」；清理 `kotone-tauri` 中 2 条无害 `dead_code` 警告。
+
 ## 0.2.0-rc.24 — 2026-12-08
 
 地基快捷轮盘（ADR 076）与悬浮窗拖动原生栏修复：
