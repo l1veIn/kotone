@@ -238,6 +238,14 @@ function bindings({ settings }: HotkeySources): KeyUse[] {
   for (const c of COMMANDS.filter((c) => c.command.startsWith("kotone."))) {
     out.push(commandRow(settings, c), ...extraRows(settings, c));
   }
+  if (settings.radialMenu?.hotkey?.trim()) {
+    out.push(entry("kotone.radial", settings.radialMenu.hotkey, "core", "快捷轮盘", PAGE, "radialMenu.hotkey", {
+      detail: "按住呼出快捷轮盘，松开触发选中操作",
+      statusId: "radial-menu",
+      enabled: settings.radialMenu.enabled !== false,
+      when: "always",
+    }));
+  }
   out.push(entry("escape", "Escape", "fixed", "Esc", "", "", { detail: "取消这次录音；她操作游戏时让她停下", fixed: true }));
   // 自己加的（第 3 期，后端 `hotkey_custom`）：在热键表里，每条一行，行 id 是 `custom.<id>`
   for (const b of customEntries(settings)) out.push(customRow(settings, b));
@@ -491,6 +499,14 @@ export function setHotkey(src: HotkeySources, id: string, key: string): void {
     }
     const first = commandBindings(src.settings, command.command)[0];
     setMirror(src.settings, command.field, String(first?.key ?? ""));
+    return;
+  }
+  if (id === "kotone.radial" || id === "radial-menu") {
+    if (trimmed) {
+      const conflict = checkHotkey(src, trimmed, id).conflicts[0];
+      if (conflict) throw new Error(conflictError(trimmed, conflict));
+    }
+    if (src.settings.radialMenu) src.settings.radialMenu.hotkey = trimmed;
     return;
   }
   if (!isQuick && !command) throw new Error(id === "escape" ? "Esc 是固定的，不能改" : `「${id}」在这里改不了`);

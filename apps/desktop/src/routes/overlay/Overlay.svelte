@@ -3,7 +3,9 @@
   // 屏幕标注（框、圆圈、箭头、短文字、高亮）。media 层只留槽位（0.2.0 不做）。两层都空时后端把窗口藏起来。
   import Danmaku from "./Danmaku.svelte";
   import Annotations from "./Annotations.svelte";
+  import RadialMenu from "./RadialMenu.svelte";
 </script>
 
 <Danmaku />
 <Annotations />
+<RadialMenu />

@@ -21,6 +21,7 @@
   import KeyCaptureButton from "../../../../lib/components/KeyCaptureButton.svelte";
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import CustomHotkeyForm from "./CustomHotkeyForm.svelte";
+  import RadialMenuEditor from "./RadialMenuEditor.svelte";
   import {
     addHotkey, checkHotkey, getHotkeyTable, removeCustomHotkey, setHotkey, setHotkeyOptions,
     VOICE_KEY_MODES,
@@ -366,6 +367,7 @@
   </div>
 {/snippet}
 
+<div class="space-y-6">
 <SettingsSection title={m.hotkeys_title()} description={m.hotkeys_description()} flush testid="hotkeys-page">
   <div class="px-4 py-3">
     <div class="relative max-w-sm">
@@ -411,3 +413,6 @@
     <p class="m-0 px-4 py-6 text-center text-xs text-muted-foreground" data-testid="hotkeys-empty">{m.hotkeys_search_empty({ query: query.trim() })}</p>
   {/if}
 </SettingsSection>
+
+<RadialMenuEditor {automations} />
+</div>

@@ -35,6 +35,8 @@ import type {
   OcrUnloadResult,
   DiagnosticExportResult,
   DiagnosticWindow,
+  RadialFrame,
+  RadialBindableTool,
 } from "./ipc/contracts";
 import { modelsDirPathError } from "./ipc/contracts";
 
@@ -443,6 +445,18 @@ export async function connectionModels(id: string): Promise<ConnectionModels> {
 export async function companionStatus(): Promise<CompanionStatus> {
   if (!isTauri) return browserMock.companionStatus();
   return invoke<CompanionStatus>("companion_status");
+}
+
+// ---------- 快捷轮盘（ADR 076） ----------
+
+export async function getRadialMenuState(): Promise<RadialFrame> {
+  if (!isTauri) return browserMock.getRadialMenuState();
+  return invoke<RadialFrame>("get_radial_menu_state");
+}
+
+export async function listRadialBindableTools(): Promise<RadialBindableTool[]> {
+  if (!isTauri) return browserMock.listRadialBindableTools();
+  return invoke<RadialBindableTool[]>("list_radial_bindable_tools");
 }
 
 export {

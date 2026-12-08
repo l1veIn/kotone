@@ -106,6 +106,91 @@ export interface Settings {
    * 呼叫键……）是它的镜像，后端每次保存照表写回；改旧字段也会改进表里。
    */
   hotkeys?: HotkeysConfig;
+  /** 快捷轮盘配置（ADR 076，config.json `radialMenu`）。 */
+  radialMenu?: RadialMenuConfig;
+}
+
+// ---------- 快捷轮盘（ADR 076） ----------
+
+export type RadialSlotCount = 4 | 6 | 8;
+
+export type RadialLeafAction =
+  | { type: "empty" }
+  | { type: "automation"; id: string; args?: Record<string, unknown> | null }
+  | { type: "tool"; name: string; args?: Record<string, unknown> | null }
+  | { type: "ask"; text: string };
+
+export interface RadialSubSlot {
+  id: string;
+  label: string;
+  icon: string;
+  action: RadialLeafAction;
+}
+
+export type RadialAction =
+  | RadialLeafAction
+  | { type: "submenu"; title: string; slotCount: RadialSlotCount; slots: RadialSubSlot[] };
+
+export interface RadialSlot {
+  id: string;
+  label: string;
+  icon: string;
+  action: RadialAction;
+}
+
+export interface RadialSet {
+  name: string;
+  slotCount: RadialSlotCount;
+  slots: RadialSlot[];
+}
+
+export interface RadialMenuConfig {
+  enabled: boolean;
+  hotkey: string;
+  soundEnabled: boolean;
+  soundVolume: number;
+  deadzonePx: number;
+  defaultSet: RadialSet;
+  gameSets: Record<string, RadialSet>;
+}
+
+export type RadialSlotKind = "empty" | "automation" | "tool" | "ask" | "submenu";
+
+export interface RadialSlotView {
+  index: number;
+  id: string;
+  label: string;
+  icon: string;
+  kind: RadialSlotKind;
+  subtitle: string;
+  available: boolean;
+  blockedReason: string | null;
+}
+
+export interface RadialFrame {
+  open: boolean;
+  revision: number;
+  centerX: number;
+  centerY: number;
+  deadzonePx: number;
+  slotCount: number;
+  setName: string;
+  gameId: string | null;
+  submenuTitle: string | null;
+  cursorAngleDeg: number;
+  cursorDistancePx: number;
+  hoveredSlot: number | null;
+  confirmedSlot: number | null;
+  soundEnabled: boolean;
+  soundVolume: number;
+  slots: RadialSlotView[];
+}
+
+export interface RadialBindableTool {
+  name: string;
+  title: string;
+  state: "ready" | "off" | "needsConfirm" | "needsAllow" | "blocked" | string;
+  reason: string | null;
 }
 
 /** `hotkeys.bindings` 的一条：键 + 命令（`<来源>.<命令 id>`），或者自己加的（带 id、可选的名字）——ADR 063 只剩两种：叫她带

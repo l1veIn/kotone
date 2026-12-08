@@ -34,6 +34,8 @@ import type {
   OcrUnloadResult,
   DiagnosticExportResult,
   DiagnosticWindow,
+  RadialFrame,
+  RadialBindableTool,
 } from "./contracts";
 import { modelsDirPathError } from "./contracts";
 import type { BrowserAction, BrowserBounds, BrowserExtension, BrowserState, BrowserTab } from "../browser";
@@ -101,6 +103,24 @@ const mock: MockStore = {
         { key: "Ctrl+Backquote", command: "kotone.call" },
         { key: "Ctrl+Shift+F12", command: "kotone.stop" },
       ],
+    },
+    radialMenu: {
+      enabled: true,
+      hotkey: "",
+      soundEnabled: true,
+      soundVolume: 55,
+      deadzonePx: 38,
+      defaultSet: {
+        name: "全局轮盘",
+        slotCount: 6,
+        slots: Array.from({ length: 6 }, (_, i) => ({
+          id: `slot-${i + 1}`,
+          label: "",
+          icon: "",
+          action: { type: "empty" },
+        })),
+      },
+      gameSets: {},
     },
   },
   devices: [
@@ -502,6 +522,14 @@ export async function updateSettings(patch: SettingsPatch): Promise<Settings> {
   const wasBrowserOn = mock.settings.browser?.enabled !== false;
   const merged = clone(mock.settings) as unknown as Record<string, unknown>;
   mergeJson(merged, patch);
+  if (
+    patch.radialMenu
+    && typeof patch.radialMenu === "object"
+    && "gameSets" in patch.radialMenu
+    && patch.radialMenu.gameSets !== undefined
+  ) {
+    (merged.radialMenu as Record<string, unknown>).gameSets = clone(patch.radialMenu.gameSets);
+  }
   mock.settings = merged as unknown as Settings;
   if (patch.ui?.sidebar) saveMockSidebar(mock.settings.ui.sidebar);
   // 关了内置浏览器（ADR 038）：和桌面端一样，开着的网页都关掉
@@ -655,6 +683,13 @@ export async function getHotkeyStatus(): Promise<HotkeyStatus> {
         {
           id: "automation-stop",
           key: mock.settings.automationStopHotkey || null,
+          error: null,
+        },
+        {
+          id: "radial-menu",
+          key: mock.settings.radialMenu?.enabled !== false && mock.settings.radialMenu?.hotkey?.trim()
+            ? mock.settings.radialMenu.hotkey.trim()
+            : null,
           error: null,
         },
         // 自己加的每条用自己的 id 登记，接在后面（同后端：`custom.<id>`；要确认、按不了的不登记，写原因）
@@ -1720,4 +1755,57 @@ export async function configCatalogSearch(query = "", onlyModified = false) {
     .sort((a, b) => b.score - a.score)
     .map((hit) => hit.field);
   return clone({ fields: fields.slice(0, 20), total: fields.length, truncated: fields.length > 20 });
+}
+
+// ---------- 快捷轮盘（ADR 076） ----------
+
+export async function getRadialMenuState(): Promise<RadialFrame> {
+  const cfg = mock.settings.radialMenu;
+  return clone({
+    open: false,
+    revision: 0,
+    centerX: 0,
+    centerY: 0,
+    deadzonePx: cfg?.deadzonePx ?? 38,
+    slotCount: cfg?.defaultSet.slotCount ?? 6,
+    setName: cfg?.defaultSet.name ?? "全局轮盘",
+    gameId: null,
+    submenuTitle: null,
+    cursorAngleDeg: 0,
+    cursorDistancePx: 0,
+    hoveredSlot: null,
+    confirmedSlot: null,
+    soundEnabled: cfg?.soundEnabled ?? true,
+    soundVolume: cfg?.soundVolume ?? 55,
+    slots: [],
+  });
+}
+
+const MOCK_RADIAL_TOOLS: { name: string; title: string; plugin?: string; defaultAsk?: boolean }[] = [
+  { name: "music.player", title: "网易云音乐播放控制", plugin: "music" },
+  { name: "game_chat.send", title: "发到游戏聊天", defaultAsk: true },
+  { name: "game_chat.read", title: "读取游戏聊天" },
+  { name: "screenshot", title: "截取当前游戏画面" },
+  { name: "output.say", title: "开口说一句" },
+  { name: "output.danmaku", title: "发送一条弹幕" },
+];
+
+export async function listRadialBindableTools(): Promise<RadialBindableTool[]> {
+  const rules = mock.settings.agent?.permissions?.rules ?? {};
+  const plugins = mock.settings.plugins ?? {};
+  return clone(
+    MOCK_RADIAL_TOOLS.map((item) => {
+      if (item.plugin && plugins[item.plugin]?.enabled === false) {
+        return { name: item.name, title: item.title, state: "off", reason: "相关插件已关闭" };
+      }
+      const rule = rules[item.name];
+      if (rule === "deny") {
+        return { name: item.name, title: item.title, state: "blocked", reason: "权限里已设为禁止" };
+      }
+      if (rule === "ask" || (rule !== "allow" && item.defaultAsk)) {
+        return { name: item.name, title: item.title, state: "needsConfirm", reason: "需要每次询问" };
+      }
+      return { name: item.name, title: item.title, state: "ready", reason: null };
+    }),
+  );
 }
