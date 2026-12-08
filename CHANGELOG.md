@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.0-rc.27 — 2026-12-08
+
+Rust 依赖安全升级与 CI / 发版流水线修复：
+
+- **依赖安全升级**：将 `Cargo.lock` 中 `serde_json`（`1.0.151` → `1.0.157`）、`rustix`（`1.1.4` → `1.1.6`）与 `tokio`（`1.53.1` → `1.54.1`）升级至安全修复版本，清零 `cargo audit` 漏洞与 unsound 告警。
+- **修复 Windows CRLF 与命名一致性测试**：将 `radial` 补入 `kotone_plugin::naming::RESERVED_IDS`；修复 `cs2`、`game-library`、`genshin`、`lol` 测试在 Windows CRLF 检出下的换行断言，补齐 `kotone-tts` / `game-voice` / `radial_menu` / `kotone-script` 等 `rustfmt` 与 `clippy` 严格检查项。
+
 ## 0.2.0-rc.26 — 2026-12-08
 
 插件市场图标全局统一：
