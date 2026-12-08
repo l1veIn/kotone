@@ -4,7 +4,7 @@
 //! - npm 源默认 `https://registry.npmmirror.com`，失败或缺少版本/标签时自动回退 `https://registry.npmjs.org`；
 //!   严格校验 `dist.integrity` 的 SHA-512 SRI（缺失或不匹配直接拒绝）。
 //! - 插件目录包 `@kotone-plugins/registry`：下载并校验后读取 `registry.json`，对比本地已装版本（`install.json` /
-//!   `package/plugin.toml`）。
+//!   `package/plugin.toml`）；对已安装或目录未填版本号的插件，并发直查 npm `dist-tags.latest`，无需每次发新版都手动改写 `registry`。
 //! - Git 仓库直装：调 GitHub Releases API 取最新（或指定 tag）的 `.zip` 与 `.zip.sha256` 资产（支持镜像前缀），
 //!   校验 SHA-256 后安装。
 //! - 升级回滚：先备份 `package/` 到 `.backup-<ts>`，任何校验、解包或写入失败时自动恢复，并保留 `data/`、
@@ -37,6 +37,8 @@ pub const DEFAULT_CATALOG_FALLBACK_URL: &str =
 pub const INSTALL_META_FILE: &str = "install.json";
 const MAX_TARBALL_BYTES: usize = 256 * 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
+const VERSION_CHECK_CONCURRENCY: usize = 6;
 
 /// 安装/更新进度阶段。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +119,7 @@ pub struct MarketPluginEntry {
     pub npm: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,
+    #[serde(default)]
     pub version: String,
     #[serde(default)]
     pub kotone: Option<String>,
@@ -810,10 +813,94 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
     }
 }
 
-/// 列出插件市场条目，并对比本地已安装版本计算 `installed` / `installedVersion` / `updateAvailable`。
+fn version_check_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("kotone-plugin-market/0.2")
+        .timeout(VERSION_CHECK_TIMEOUT)
+        .build()
+        .map_err(|e| format!("建不了 HTTP 客户端：{e}"))
+}
+
+async fn fetch_npm_latest_version_from(
+    client: &reqwest::Client,
+    registry: &str,
+    package: &str,
+) -> Option<String> {
+    let encoded = encode_npm_name(package);
+    let url = format!("{registry}/{encoded}");
+    let resp = client
+        .get(&url)
+        .header(
+            reqwest::header::ACCEPT,
+            "application/vnd.npm.install-v1+json, application/json",
+        )
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let packument: Value = resp.json().await.ok()?;
+    packument
+        .get("dist-tags")
+        .and_then(|t| t.get("latest"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn fetch_npm_latest_version(
+    client: &reqwest::Client,
+    package: &str,
+    registries: &[String],
+) -> Option<String> {
+    for reg in registries {
+        if let Some(ver) = fetch_npm_latest_version_from(client, reg, package).await {
+            return Some(ver);
+        }
+    }
+    None
+}
+
+fn version_check_registries(
+    options: &MarketOptions,
+    record: Option<&InstallRecord>,
+) -> Vec<String> {
+    let mut regs = registry_candidates(options);
+    if options.registry.is_none() {
+        if let Some(rec) = record {
+            if let Some(rec_reg) = rec
+                .registry
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(clean_url_base)
+            {
+                if rec.source == InstallSourceKind::Npm {
+                    regs.retain(|r| r != &rec_reg);
+                    regs.insert(0, rec_reg);
+                } else if !regs.contains(&rec_reg) {
+                    regs.push(rec_reg);
+                }
+            }
+        }
+    }
+    regs
+}
+
+/// 列出插件市场条目；对已安装或目录未填版本号的插件直查 npm `dist-tags.latest`，再对比本地版本计算 `installed` / `installedVersion` / `updateAvailable`。
 pub async fn list_market(home: &Path, options: &MarketOptions) -> Result<MarketListResult, String> {
     let (index, registry) = fetch_catalog(options).await?;
-    let plugins = index
+
+    struct LocalEntryMeta {
+        entry: MarketPluginEntry,
+        record: Option<InstallRecord>,
+        installed_version: Option<String>,
+        installed: bool,
+    }
+
+    let entries: Vec<LocalEntryMeta> = index
         .plugins
         .into_iter()
         .map(|entry| {
@@ -823,28 +910,99 @@ pub async fn list_market(home: &Path, options: &MarketOptions) -> Result<MarketL
                 .map(|r| r.version.clone())
                 .or_else(|| installed_version_of(home, &entry.id));
             let installed = installed_version.is_some();
-            let update_available = installed_version
-                .as_deref()
-                .is_some_and(|cur| is_newer_version(&entry.version, cur));
-            let source = record
-                .map(|r| r.source)
-                .or_else(|| installed.then_some(InstallSourceKind::Local));
-            MarketPluginStatus {
-                id: entry.id,
-                name: entry.name,
-                description: entry.description,
-                author: entry.author,
-                npm: entry.npm,
-                repo: entry.repo,
-                version: entry.version,
-                kotone: entry.kotone,
-                icon: entry.icon,
-                tags: entry.tags,
-                homepage: entry.homepage,
-                latest_zip_url: entry.latest_zip_url,
-                sha256: entry.sha256,
-                installed,
+            LocalEntryMeta {
+                entry,
+                record,
                 installed_version,
+                installed,
+            }
+        })
+        .collect();
+
+    let live_targets: Vec<(usize, String, Vec<String>)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, meta)| {
+            if !meta.installed && !meta.entry.version.trim().is_empty() {
+                return None;
+            }
+            let npm_pkg = meta
+                .entry
+                .npm
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    meta.record
+                        .as_ref()
+                        .and_then(|r| r.npm_package.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })?;
+            let regs = version_check_registries(options, meta.record.as_ref());
+            Some((idx, npm_pkg.to_string(), regs))
+        })
+        .collect();
+
+    let mut live_versions: BTreeMap<usize, String> = BTreeMap::new();
+    if !live_targets.is_empty() {
+        if let Ok(client) = version_check_http_client() {
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(VERSION_CHECK_CONCURRENCY));
+            let mut join_set = tokio::task::JoinSet::new();
+            for (idx, pkg, regs) in live_targets {
+                let client = client.clone();
+                let sem = sem.clone();
+                join_set.spawn(async move {
+                    let _permit = sem.acquire_owned().await.ok()?;
+                    let ver = fetch_npm_latest_version(&client, &pkg, &regs).await?;
+                    Some((idx, ver))
+                });
+            }
+            while let Some(joined) = join_set.join_next().await {
+                if let Ok(Some((idx, ver))) = joined {
+                    live_versions.insert(idx, ver);
+                }
+            }
+        }
+    }
+
+    let plugins = entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, meta)| {
+            let version = match live_versions.get(&idx) {
+                Some(live)
+                    if meta.entry.version.trim().is_empty()
+                        || is_newer_version(live, &meta.entry.version) =>
+                {
+                    live.clone()
+                }
+                _ => meta.entry.version,
+            };
+            let update_available = meta
+                .installed_version
+                .as_deref()
+                .is_some_and(|cur| is_newer_version(&version, cur));
+            let source = meta
+                .record
+                .map(|r| r.source)
+                .or_else(|| meta.installed.then_some(InstallSourceKind::Local));
+            MarketPluginStatus {
+                id: meta.entry.id,
+                name: meta.entry.name,
+                description: meta.entry.description,
+                author: meta.entry.author,
+                npm: meta.entry.npm,
+                repo: meta.entry.repo,
+                version,
+                kotone: meta.entry.kotone,
+                icon: meta.entry.icon,
+                tags: meta.entry.tags,
+                homepage: meta.entry.homepage,
+                latest_zip_url: meta.entry.latest_zip_url,
+                sha256: meta.entry.sha256,
+                installed: meta.installed,
+                installed_version: meta.installed_version,
                 update_available,
                 source,
             }
@@ -1935,6 +2093,13 @@ description = "测试用 v2"
     async fn spawn_mock_server(
         routes: Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, &'static str)>>>,
     ) -> String {
+        spawn_mock_server_with_hits(routes, None).await
+    }
+
+    async fn spawn_mock_server_with_hits(
+        routes: Arc<Mutex<BTreeMap<String, (u16, Vec<u8>, &'static str)>>>,
+        hits: Option<Arc<Mutex<BTreeMap<String, usize>>>>,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1943,12 +2108,17 @@ description = "测试用 v2"
                     break;
                 };
                 let routes = routes.clone();
+                let hits = hits.clone();
                 tokio::spawn(async move {
                     let io = hyper_util::rt::TokioIo::new(stream);
                     let svc = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                         let routes = routes.clone();
+                        let hits = hits.clone();
                         async move {
                             let path = req.uri().path().to_string();
+                            if let Some(counter) = hits.as_ref() {
+                                *counter.lock().unwrap().entry(path.clone()).or_insert(0) += 1;
+                            }
                             let hit = routes.lock().unwrap().get(&path).cloned();
                             let (status, body, ct) = hit.unwrap_or((404, b"not found".to_vec(), "text/plain"));
                             let resp = hyper::Response::builder()
@@ -2444,5 +2614,288 @@ description = "测试用 v2"
         assert_eq!(used_source, fallback_url);
         assert_eq!(index.plugins.len(), 1);
         assert_eq!(index.plugins[0].id, "steam");
+    }
+
+    #[tokio::test]
+    async fn list_market_checks_live_npm_latest_for_installed_without_registry_bump() {
+        let pkg_v1 = json!({
+            "name": "@kotone-plugins/demo-market",
+            "version": "0.2.0",
+            "kotone": { "id": "demo-market", "command": "bin/demo.exe" }
+        });
+        let tgz_v1 = make_tgz(&[
+            ("package/plugin.toml", SAMPLE_MANIFEST_V1.as_bytes()),
+            ("package/package.json", pkg_v1.to_string().as_bytes()),
+            ("package/bin/demo.exe", b"exe-v1"),
+        ]);
+        let sri_v1 = sri_sha512(&tgz_v1);
+
+        let pkg_v2 = json!({
+            "name": "@kotone-plugins/demo-market",
+            "version": "0.3.0",
+            "kotone": { "id": "demo-market", "command": "bin/demo.exe" }
+        });
+        let tgz_v2 = make_tgz(&[
+            ("package/plugin.toml", SAMPLE_MANIFEST_V2.as_bytes()),
+            ("package/package.json", pkg_v2.to_string().as_bytes()),
+            ("package/bin/demo.exe", b"exe-v2"),
+        ]);
+        let sri_v2 = sri_sha512(&tgz_v2);
+
+        let registry_json = json!({
+            "version": 1,
+            "updated": "2026-12-08T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "demo-market",
+                    "name": "示例市场插件",
+                    "description": "测试用",
+                    "author": "Kotone",
+                    "npm": "@kotone-plugins/demo-market",
+                    "version": "0.2.0"
+                },
+                {
+                    "id": "other-plugin",
+                    "name": "未装插件",
+                    "description": "无需额外查询",
+                    "author": "Kotone",
+                    "npm": "@kotone-plugins/other-plugin",
+                    "version": "0.1.0"
+                }
+            ]
+        });
+        let cat_tgz = make_tgz(&[("package/registry.json", registry_json.to_string().as_bytes())]);
+        let cat_sri = sri_sha512(&cat_tgz);
+
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        let hits = Arc::new(Mutex::new(BTreeMap::new()));
+        let base = spawn_mock_server_with_hits(routes.clone(), Some(hits.clone())).await;
+
+        let cat_packument = json!({
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/registry.tgz"),
+                        "integrity": cat_sri,
+                    }
+                }
+            }
+        });
+        let packument_v1 = json!({
+            "dist-tags": { "latest": "0.2.0" },
+            "versions": {
+                "0.2.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/demo-0.2.0.tgz"),
+                        "integrity": sri_v1,
+                    }
+                }
+            }
+        });
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/@kotone-plugins%2Fregistry".into(),
+                (200, cat_packument.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/tarballs/registry.tgz".into(),
+                (200, cat_tgz, "application/octet-stream"),
+            );
+            map.insert(
+                "/@kotone-plugins%2Fdemo-market".into(),
+                (200, packument_v1.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/tarballs/demo-0.2.0.tgz".into(),
+                (200, tgz_v1, "application/octet-stream"),
+            );
+            map.insert(
+                "/tarballs/demo-0.3.0.tgz".into(),
+                (200, tgz_v2, "application/octet-stream"),
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let opts = MarketOptions {
+            registry: Some(base.clone()),
+            fallback_registry: Some(base.clone()),
+            ..Default::default()
+        };
+
+        let installed = install_from_market(&home, "demo-market", &opts, None)
+            .await
+            .unwrap();
+        assert_eq!(installed.version, "0.2.0");
+
+        // npm 端已发布 0.3.0，但 registry.json 仍停留在 0.2.0
+        let packument_v2 = json!({
+            "dist-tags": { "latest": "0.3.0" },
+            "versions": {
+                "0.3.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/demo-0.3.0.tgz"),
+                        "integrity": sri_v2,
+                    }
+                }
+            }
+        });
+        routes.lock().unwrap().insert(
+            "/@kotone-plugins%2Fdemo-market".into(),
+            (200, packument_v2.to_string().into_bytes(), "application/json"),
+        );
+        hits.lock().unwrap().clear();
+
+        let list = list_market(&home, &opts).await.unwrap();
+        let demo = list.plugins.iter().find(|p| p.id == "demo-market").unwrap();
+        assert!(demo.installed);
+        assert_eq!(demo.installed_version.as_deref(), Some("0.2.0"));
+        assert_eq!(demo.version, "0.3.0");
+        assert!(demo.update_available);
+
+        let other = list.plugins.iter().find(|p| p.id == "other-plugin").unwrap();
+        assert!(!other.installed);
+        assert_eq!(other.version, "0.1.0");
+        assert!(!other.update_available);
+        assert_eq!(
+            hits.lock().unwrap().get("/@kotone-plugins%2Fother-plugin").copied(),
+            None
+        );
+
+        let upgraded = upgrade_plugin(&home, "demo-market", &opts, None)
+            .await
+            .unwrap();
+        assert_eq!(upgraded.version, "0.3.0");
+
+        let after = list_market(&home, &opts).await.unwrap();
+        let demo_after = after.plugins.iter().find(|p| p.id == "demo-market").unwrap();
+        assert_eq!(demo_after.installed_version.as_deref(), Some("0.3.0"));
+        assert_eq!(demo_after.version, "0.3.0");
+        assert!(!demo_after.update_available);
+    }
+
+    #[tokio::test]
+    async fn list_market_degrades_gracefully_on_npm_error_and_populates_missing_catalog_version() {
+        let pkg_v1 = json!({
+            "name": "@kotone-plugins/demo-market",
+            "version": "0.2.0",
+            "kotone": { "id": "demo-market", "command": "bin/demo.exe" }
+        });
+        let tgz_v1 = make_tgz(&[
+            ("package/plugin.toml", SAMPLE_MANIFEST_V1.as_bytes()),
+            ("package/package.json", pkg_v1.to_string().as_bytes()),
+            ("package/bin/demo.exe", b"exe-v1"),
+        ]);
+        let sri_v1 = sri_sha512(&tgz_v1);
+
+        let registry_json = json!({
+            "version": 1,
+            "updated": "2026-12-08T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "demo-market",
+                    "name": "示例市场插件",
+                    "description": "测试用",
+                    "author": "Kotone",
+                    "npm": "@kotone-plugins/demo-market",
+                    "version": "0.2.0"
+                },
+                {
+                    "id": "versionless-plugin",
+                    "name": "省略版本插件",
+                    "description": "directory 未填 version",
+                    "author": "Kotone",
+                    "npm": "@kotone-plugins/versionless"
+                }
+            ]
+        });
+        let cat_tgz = make_tgz(&[("package/registry.json", registry_json.to_string().as_bytes())]);
+        let cat_sri = sri_sha512(&cat_tgz);
+
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        let base = spawn_mock_server(routes.clone()).await;
+
+        let cat_packument = json!({
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/registry.tgz"),
+                        "integrity": cat_sri,
+                    }
+                }
+            }
+        });
+        let packument_v1 = json!({
+            "dist-tags": { "latest": "0.2.0" },
+            "versions": {
+                "0.2.0": {
+                    "dist": {
+                        "tarball": format!("{base}/tarballs/demo-0.2.0.tgz"),
+                        "integrity": sri_v1,
+                    }
+                }
+            }
+        });
+        let versionless_packument = json!({
+            "dist-tags": { "latest": "1.4.0" },
+            "versions": {}
+        });
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/@kotone-plugins%2Fregistry".into(),
+                (200, cat_packument.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/tarballs/registry.tgz".into(),
+                (200, cat_tgz, "application/octet-stream"),
+            );
+            map.insert(
+                "/@kotone-plugins%2Fdemo-market".into(),
+                (200, packument_v1.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/tarballs/demo-0.2.0.tgz".into(),
+                (200, tgz_v1, "application/octet-stream"),
+            );
+            map.insert(
+                "/@kotone-plugins%2Fversionless".into(),
+                (200, versionless_packument.to_string().into_bytes(), "application/json"),
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let opts = MarketOptions {
+            registry: Some(base.clone()),
+            fallback_registry: Some(base.clone()),
+            ..Default::default()
+        };
+
+        install_from_market(&home, "demo-market", &opts, None)
+            .await
+            .unwrap();
+
+        // npm 查询失败（HTTP 500）时平稳降级回 registry.json 的 0.2.0
+        routes.lock().unwrap().insert(
+            "/@kotone-plugins%2Fdemo-market".into(),
+            (500, b"upstream error".to_vec(), "text/plain"),
+        );
+
+        let list = list_market(&home, &opts).await.unwrap();
+        let demo = list.plugins.iter().find(|p| p.id == "demo-market").unwrap();
+        assert_eq!(demo.version, "0.2.0");
+        assert!(!demo.update_available);
+
+        let versionless = list
+            .plugins
+            .iter()
+            .find(|p| p.id == "versionless-plugin")
+            .unwrap();
+        assert_eq!(versionless.version, "1.4.0");
+        assert!(!versionless.installed);
     }
 }

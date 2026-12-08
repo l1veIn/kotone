@@ -1,7 +1,7 @@
 //! 插件市场与生命周期的桌面端命令（`plugin_market_*`）：
 //!
-//! - `plugin_market_list`：拉取 `@kotone-plugins/registry`（支持国内镜像切换与自动回退），对比本地安装状态；
-//! - `plugin_market_check_updates`：返回有新版本的已安装插件；
+//! - `plugin_market_list`：拉取 `@kotone-plugins/registry`（支持国内镜像切换与自动回退），并对已安装插件并发直查 npm `dist-tags.latest` 后对比本地状态；
+//! - `plugin_market_check_updates`：返回有新版本的已安装插件（已安装插件无需等待 `registry` 更新即可检出 npm 新版）；
 //! - `plugin_market_install`：支持 `market` / `npm` / `git` / `local` / `update` 多源安装与升级（含备份回滚），
 //!   自动更新 `mcp.json`、写入 `install.json`、配置信任指纹并重载第三方宿主，同时推送 `kotone://plugin-market-progress`；
 //! - `plugin_market_uninstall`：停掉并拆掉插件、清理包目录与 `install.json` / `cache/` / `mcp.json` / 凭据 / 权限 / 自动化。
