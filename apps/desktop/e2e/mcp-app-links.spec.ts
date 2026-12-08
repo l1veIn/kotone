@@ -87,3 +87,29 @@ test("an App's external link asks the player in Kotone first: cancel opens nothi
   expect((await first).result?.isError).toBe(true);
   expect(await opened(page)).toEqual([LINK]);
 });
+
+test("a third-party MCP App's ui/open-link to ui://kotone/<id>/settings opens that plugin's settings view", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __kotoneMcpSeed: unknown }).__kotoneMcpSeed = [{
+      id: "hello",
+      entry: { command: "hello.exe" },
+      trusted: true,
+      status: "connected",
+      pages: [{ uri: "ui://hello/main", title: "你好" }],
+      tools: [{ name: "greet", readOnly: true, visibility: ["model", "app"] }],
+    }];
+  });
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/#/settings?onboarding=never");
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-hello-open").click();
+  const pluginPage = page.getByTestId("plugin-page");
+  await expect(pluginPage).toHaveAttribute("data-plugin-id", "hello");
+  await expect(pluginPage).toHaveAttribute("data-view", "app");
+  await expect(pluginPage.locator('[data-testid="mcp-app-frame"][data-uri="ui://hello/main"]')).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await expect.poll(() => page.frames().filter((f) => /\/app\/hello\/r\d+$/.test(f.url())).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  const frame = page.frames().find((f) => /\/app\/hello\/r\d+$/.test(f.url()))!;
+  const res = await rpc(frame, 91_005, "ui/open-link", { url: "ui://kotone/hello/settings" });
+  expect(res.result?.isError).toBeFalsy();
+  await expect(pluginPage).toHaveAttribute("data-view", "settings");
+});

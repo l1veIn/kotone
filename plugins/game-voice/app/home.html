@@ -398,10 +398,20 @@
         }
       }
     }
+    var lastSizeW = 0, lastSizeH = 0, sizeScheduled = false, isRendering = false;
     function reportSize() {
-      notify("ui/notifications/size-changed", {
-        width: Math.ceil(root.scrollWidth),
-        height: Math.ceil(document.body.getBoundingClientRect().height),
+      if (isRendering || sizeScheduled) return;
+      sizeScheduled = true;
+      requestAnimationFrame(function () {
+        sizeScheduled = false;
+        if (isRendering) return;
+        var w = Math.ceil(root.scrollWidth);
+        var h = Math.ceil(document.body.getBoundingClientRect().height);
+        if (w !== lastSizeW || h !== lastSizeH) {
+          lastSizeW = w;
+          lastSizeH = h;
+          notify("ui/notifications/size-changed", { width: w, height: h });
+        }
       });
     }
 
@@ -473,6 +483,88 @@
     var stopped = false;
     var timer = 0;
     var requestId = 0;
+    var lastStructuralKey = "";
+    var renderedOnce = false;
+
+    function isEditingField() {
+      var ae = document.activeElement;
+      if (!ae || !ae.tagName) return false;
+      var tag = ae.tagName.toUpperCase();
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    }
+
+    function structuralSnapshot(s) {
+      if (!s) return "null";
+      var clone = {};
+      for (var k in s) {
+        if (k === "micLevel" || k === "companionDucking") continue;
+        clone[k] = s[k];
+      }
+      if (s.changer) {
+        var ch = {};
+        for (var ck in s.changer) {
+          if (ck === "micLevel" || ck === "companionDucking") continue;
+          ch[ck] = s.changer[ck];
+        }
+        if (s.changer.rvc) {
+          var rvc = {};
+          for (var rk in s.changer.rvc) {
+            if (rk === "inferMs" || rk === "fallbackCount" || rk === "silenceSkipped") continue;
+            rvc[rk] = s.changer.rvc[rk];
+          }
+          ch.rvc = rvc;
+        }
+        clone.changer = ch;
+      }
+      return JSON.stringify({
+        s: clone,
+        err: state.loadError,
+        busy: state.busy,
+        cBusy: state.changerBusy,
+        rBusy: state.rvcBusy,
+        ren: state.renamingId,
+        res: state.result,
+        sayBlk: state.sayBlocked,
+        micsLen: state.mics ? state.mics.length : -1,
+        locale: context.locale || "",
+        comp: context.kotoneCompanion || "",
+      });
+    }
+
+    function updateLiveTelemetry(s) {
+      if (!s) return;
+      var levelBar = document.querySelector('[data-testid="voice-chat-mic-level"] i');
+      if (levelBar) {
+        var levelPct = Math.round(Math.min(1, Math.max(0, Number(s.micLevel) || 0)) * 100);
+        levelBar.style.width = levelPct + "%";
+      }
+      var duckChip = document.querySelector('[data-testid="voice-chat-ducking"]');
+      if (duckChip) {
+        var ducking = !!s.companionDucking;
+        duckChip.className = "chip " + (ducking ? "warn" : "ok");
+        duckChip.textContent = ducking ? t("{name}说话中 · 自动闪避", { name: companion() }) : t("自动闪避就绪");
+      }
+      var rvc = s.changer && s.changer.rvc;
+      if (rvc) {
+        var devEl = document.querySelector('[data-testid="rvc-telemetry-device"]');
+        if (devEl) {
+          var rvcDev = (rvc.activeParams && rvc.activeParams.device) || "auto";
+          devEl.className = "chip " + (rvc.activeDevice ? "ok" : "");
+          devEl.textContent = rvc.activeDevice || (rvcDev === "cpu" ? "CPU" : t("待推理"));
+        }
+        var latEl = document.querySelector('[data-testid="rvc-telemetry-latency"]');
+        if (latEl) {
+          latEl.textContent = t("推理 {ms} ms", { ms: String(rvc.inferMs || 0) });
+        }
+        var gateEl = document.querySelector('[data-testid="rvc-telemetry-gate"]');
+        if (gateEl) {
+          gateEl.textContent = t("回退 {fallbacks} · 静音跳过 {skipped}", {
+            fallbacks: String(rvc.fallbackCount || 0),
+            skipped: String(rvc.silenceSkipped || 0),
+          });
+        }
+      }
+    }
 
     function errText(error) { return (error && error.message) || String(error); }
     function toast(ok, text) {
@@ -910,10 +1002,6 @@
               state.importPath = f.path || f.name || "";
               if (!state.importName && f.name) state.importName = f.name.replace(/\.onnx$/i, "");
               render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
             }
           },
         });
@@ -1256,34 +1344,41 @@
     }
 
     function render() {
-      var s = state.status;
-      var busy = state.busy !== "";
-      document.title = t("开黑语音");
-      document.getElementById("title").textContent = t("开黑语音");
-      document.getElementById("state").textContent = stateText();
-      document.getElementById("state-box").className = "state-badge" + (running() ? " routing" : "");
-      var desc = document.getElementById("desc");
-      desc.textContent = description();
-      desc.className = "desc " + (state.loadError || (s && s.driverInstalled && s.error) ? "err" : "muted");
-      document.getElementById("refresh").textContent = t("刷新");
-      document.getElementById("settings").textContent = t("设备与混音设置");
-      document.getElementById("switch-desc").textContent = t("开着时把你的麦克风实时转进虚拟麦克风；Kotone 没运行时队友听不到你，记得在游戏里改回原来的麦克风。");
+      isRendering = true;
+      try {
+        var s = state.status;
+        var busy = state.busy !== "";
+        document.title = t("开黑语音");
+        document.getElementById("title").textContent = t("开黑语音");
+        document.getElementById("state").textContent = stateText();
+        document.getElementById("state-box").className = "state-badge" + (running() ? " routing" : "");
+        var desc = document.getElementById("desc");
+        desc.textContent = description();
+        desc.className = "desc " + (state.loadError || (s && s.driverInstalled && s.error) ? "err" : "muted");
+        document.getElementById("refresh").textContent = t("刷新");
+        document.getElementById("settings").textContent = t("设备与混音设置");
+        document.getElementById("switch-desc").textContent = t("开着时把你的麦克风实时转进虚拟麦克风；Kotone 没运行时队友听不到你，记得在游戏里改回原来的麦克风。");
 
-      var retry = document.getElementById("retry-box");
-      retry.textContent = "";
-      if (state.loadError) {
-        retry.appendChild(el("button", { type: "button", class: "btn", "data-testid": "voice-chat-retry", text: t("重新读取"), onclick: function () { load(); } }));
+        var retry = document.getElementById("retry-box");
+        retry.textContent = "";
+        if (state.loadError) {
+          retry.appendChild(el("button", { type: "button", class: "btn", "data-testid": "voice-chat-retry", text: t("重新读取"), onclick: function () { load(); } }));
+        }
+
+        renderMetrics(s, busy);
+        renderChanger(s);
+        renderSelfCheck(s, busy);
+        renderGuide();
+        renderWakeCard(s);
+        lastStructuralKey = structuralSnapshot(s);
+        renderedOnce = true;
+      } finally {
+        isRendering = false;
       }
-
-      renderMetrics(s, busy);
-      renderChanger(s);
-      renderSelfCheck(s, busy);
-      renderGuide();
-      renderWakeCard(s);
       reportSize();
     }
 
-    function load() {
+    function load(fromPoll) {
       var id = ++requestId;
       return call("game-voice.status", {}).then(function (next) {
         if (id !== requestId || stopped) return;
@@ -1292,10 +1387,18 @@
         state.status = next;
         state.loadError = "";
         if (next.includeMic && (state.mics === null || Date.now() - state.micsAt > 15000)) loadMics();
-        render();
+        var nextKey = structuralSnapshot(next);
+        if (fromPoll && renderedOnce) {
+          updateLiveTelemetry(next);
+          if (nextKey !== lastStructuralKey && !isEditingField()) {
+            render();
+          }
+        } else {
+          render();
+        }
         var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
         if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
+          setTimeout(function () { if (!stopped && !document.hidden) load(true); }, 400);
         }
       }).catch(function (error) {
         if (id !== requestId || stopped) return;
@@ -1303,10 +1406,6 @@
         state.result = null;
         state.loadError = t("读取开黑语音状态失败：{error}", { error: errText(error) });
         render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
       });
     }
 
@@ -1316,10 +1415,6 @@
       call("game-voice.mics", {}).then(function (out) {
         state.mics = (out && out.mics) || [];
         render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
       }).catch(function () { state.mics = null; });
     }
 
@@ -1333,10 +1428,6 @@
         state.busy = "";
         state.micsAt = 0;
         render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
         load();
       });
     }
@@ -1363,10 +1454,6 @@
       }).then(function () {
         state.changerBusy = false;
         render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
         load();
       });
     }
@@ -1380,10 +1467,6 @@
       }).then(function () {
         state.rvcBusy = "";
         render();
-        var dlStatus = next && next.changer && next.changer.rvc && next.changer.rvc.downloadState && next.changer.rvc.downloadState.status;
-        if (dlStatus === "downloading" || state.rvcBusy.indexOf("download") === 0) {
-          setTimeout(function () { if (!stopped && !document.hidden) load(); }, 350);
-        }
         load();
       });
     }
@@ -1530,7 +1613,7 @@
       notify("ui/notifications/initialized");
       render();
       load();
-      timer = setInterval(function () { if (!stopped && !document.hidden) load(); }, 1500);
+      timer = setInterval(function () { if (!stopped && !document.hidden) load(true); }, 2500);
     });
   })();
 </script>

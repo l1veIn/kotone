@@ -10,7 +10,7 @@
   import PluginLogo from "./PluginLogo.svelte";
   import { reconnectServer, remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
   import { pluginEnabled } from "$lib/plugins";
-  import type { PluginPageProps } from "$lib/pluginUi";
+  import { settingsUri, type PluginPageProps } from "$lib/pluginUi";
   import { companionName } from "$lib/stores/companion";
   import { errText, settingsStore, toast } from "$lib/stores/ui";
   import { m } from "$lib/paraglide/messages.js";
@@ -25,6 +25,11 @@
   const pages = $derived((remote?.pages ?? []).filter((p) => p.uri !== remote?.sidebar?.uri));
   const shown = $derived(pages.find((p) => p.uri === pageUri)?.uri ?? pages[0]?.uri ?? null);
   let reconnecting = $state(false);
+
+  function openPage(uri: string) {
+    if (uri === settingsUri(id)) openSettings?.();
+    else if (pages.some((p) => p.uri === uri)) pageUri = uri;
+  }
 
   async function reconnect() {
     reconnecting = true;
@@ -81,7 +86,7 @@
     {/if}
     {#key shown}
       <div class="min-h-0 flex-1" data-testid="remote-plugin-app" data-uri={shown}>
-        <McpAppFrame uri={shown} pluginId={id} displayMode="fullscreen" />
+        <McpAppFrame uri={shown} pluginId={id} displayMode="fullscreen" onOpenPage={openPage} />
       </div>
     {/key}
   {:else}
