@@ -137,3 +137,42 @@ test("shows update badge, upgrades from card menu and market, and uninstalls wit
   await page.getByTestId("plugins-tab-market").click();
   await expect(page.getByTestId("plugin-market-card-steam-deals-install")).toBeVisible();
 });
+
+test("uses market registry data:image icon across market card, installed card, and plugin info dialog", async ({ page }) => {
+  const marketIcon =
+    "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3Qgd2lkdGg9IjQ4IiBoZWlnaHQ9IjQ4IiByeD0iMTIiIGZpbGw9IiMyNTYzZWIiLz48L3N2Zz4=";
+
+  await openPlugins(page, [
+    {
+      id: "brand-demo",
+      name: "品牌图标示例",
+      description: "验证市场图标会同步显示在已安装卡片与详情弹窗中。",
+      author: "l1veIn",
+      npm: "@kotone-plugins/brand-demo",
+      version: "0.2.0",
+      icon: marketIcon,
+      tags: ["demo"],
+    },
+  ]);
+
+  await page.getByTestId("plugins-tab-market").click();
+  const marketLogo = page.getByTestId("plugin-market-card-brand-demo-logo");
+  await expect(marketLogo).toHaveAttribute("data-logo", "file");
+  await expect(marketLogo).toHaveAttribute("src", marketIcon);
+
+  await page.getByTestId("plugin-market-card-brand-demo-install").click();
+  await expect(page.getByTestId("plugin-market-card-brand-demo-installed")).toBeVisible();
+
+  await page.getByTestId("plugins-tab-installed").click();
+  const installedLogo = page.getByTestId("plugins-card-brand-demo-logo");
+  await expect(installedLogo).toHaveAttribute("data-logo", "file");
+  await expect(installedLogo).toHaveAttribute("src", marketIcon);
+
+  await page.getByTestId("plugins-card-brand-demo-menu").click();
+  await page.getByTestId("plugins-card-brand-demo-info").click();
+  const dialog = page.getByTestId("plugin-info-dialog-brand-demo");
+  await expect(dialog).toBeVisible();
+  const infoLogo = dialog.getByTestId("plugin-info-logo");
+  await expect(infoLogo).toHaveAttribute("data-logo", "file");
+  await expect(infoLogo).toHaveAttribute("src", marketIcon);
+});

@@ -4,11 +4,13 @@
   //   宿主按 iframe 绑定这个插件），有好几页时上面一排切换；
   // - 没有：一页工具列表（名字、说明、标没标只读、给谁）。
   // 上面一条是它的状态（连上没有、没连上的原因、缺的 Key、还没信任），连接、Key、信任、删除在顶栏的“设置”里。
+  import { onMount } from "svelte";
   import { RefreshCw } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import McpAppFrame from "./McpAppFrame.svelte";
   import PluginLogo from "./PluginLogo.svelte";
   import { reconnectServer, remoteIcon, remoteOf, remoteTitle } from "$lib/mcpServers";
+  import { listPluginMarket, marketListStore } from "$lib/pluginMarket";
   import { pluginEnabled } from "$lib/plugins";
   import { settingsUri, type PluginPageProps } from "$lib/pluginUi";
   import { companionName } from "$lib/stores/companion";
@@ -25,6 +27,10 @@
   const pages = $derived((remote?.pages ?? []).filter((p) => p.uri !== remote?.sidebar?.uri));
   const shown = $derived(pages.find((p) => p.uri === pageUri)?.uri ?? pages[0]?.uri ?? null);
   let reconnecting = $state(false);
+
+  onMount(() => {
+    if (!$marketListStore) void listPluginMarket().catch(() => {});
+  });
 
   function openPage(uri: string) {
     if (uri === settingsUri(id)) openSettings?.();
