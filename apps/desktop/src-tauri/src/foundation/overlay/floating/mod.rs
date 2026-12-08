@@ -329,6 +329,7 @@ fn prepare(window: &tauri::WebviewWindow) {
         }
         s.prepared = true;
     }
+    crate::strip_window_frame(window);
     crate::harden_webview(window);
     // 真机脚本截它用的开关只在调试版认（发行版一律不进截图）
     if !(cfg!(debug_assertions) && std::env::var_os("KOTONE_FLOATING_CAPTURABLE").is_some()) {

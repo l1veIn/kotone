@@ -192,6 +192,7 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
             // 发行版不认）。建好就连同 WebView2 控制器一起藏起来（wry 建的控制器默认是“可见”的，窗口没显示也照样当可见的页面
             // 跑）：第一次有内容之前空着的穿透层零开销（ADR 074 第 3 期审查后）。
             Ok(window) if label == crate::foundation::overlay::PASSTHROUGH => {
+                crate::strip_window_frame(&window);
                 let _ = window.set_ignore_cursor_events(true);
                 if !(cfg!(debug_assertions)
                     && std::env::var_os("KOTONE_OVERLAY_CAPTURABLE").is_some())
@@ -199,6 +200,9 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
                     crate::exclude_from_capture(&window);
                 }
                 crate::hide_window(&window);
+            }
+            Ok(window) if label == crate::foundation::overlay::floating::LABEL => {
+                crate::strip_window_frame(&window);
             }
             Ok(_) => {}
             Err(e) => log::log(&format!("startup: create window {label} failed: {e}")),

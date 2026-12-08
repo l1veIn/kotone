@@ -177,3 +177,97 @@ pub(crate) fn harden_webview<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
 
 #[cfg(not(windows))]
 fn harden_webview<R: tauri::Runtime>(_win: &tauri::WebviewWindow<R>) {}
+
+/// 计算剥离原生 Win32 标题栏与可调边框后、置位 `WS_POPUP` 的窗口样式掩码。
+///
+/// 即便配置了 `decorations: false`，部分窗口在创建或首次合成帧时仍可能带着
+/// `WS_CAPTION` / `WS_THICKFRAME` / `WS_SYSMENU` 闪出原生白色标题栏；
+/// 剥掉这些非客户区样式位并设 `WS_POPUP` 可从 Win32 层面根除闪框。
+pub(crate) fn borderless_popup_style(style: u32) -> u32 {
+    const STRIP_MASK: u32 = 0x00C0_0000 // WS_CAPTION (WS_BORDER | WS_DLGFRAME)
+        | 0x0004_0000 // WS_THICKFRAME
+        | 0x0002_0000 // WS_MINIMIZEBOX
+        | 0x0001_0000 // WS_MAXIMIZEBOX
+        | 0x0008_0000; // WS_SYSMENU
+    const WS_POPUP_BIT: u32 = 0x8000_0000;
+    (style & !STRIP_MASK) | WS_POPUP_BIT
+}
+
+/// 剥掉原生 Win32 窗口标题栏与边框样式（无边框覆盖层 / 悬浮窗专用）。
+pub(crate) fn strip_window_frame<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        // SAFETY: hwnd 来自活着的 Tauri 窗口；只改当前窗口样式并用 SWP_FRAMECHANGED 刷新非客户区，
+        // 不激活窗口、不改变位置与尺寸。
+        unsafe {
+            let current = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let next = borderless_popup_style(current);
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, next as i32 as isize);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::borderless_popup_style;
+
+    #[test]
+    fn strips_overlapped_window_to_pure_popup() {
+        // WS_OVERLAPPEDWINDOW = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+        const WS_OVERLAPPEDWINDOW_BITS: u32 = 0x00CF_0000;
+        const WS_POPUP_BIT: u32 = 0x8000_0000;
+        assert_eq!(borderless_popup_style(WS_OVERLAPPEDWINDOW_BITS), WS_POPUP_BIT);
+    }
+
+    #[test]
+    fn preserves_visibility_and_clip_flags() {
+        const PRESERVED: u32 = 0x1000_0000 | 0x0400_0000 | 0x0200_0000; // WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+        const STRIPPED: u32 = 0x00CF_0000;
+        const WS_POPUP_BIT: u32 = 0x8000_0000;
+        assert_eq!(
+            borderless_popup_style(PRESERVED | STRIPPED),
+            PRESERVED | WS_POPUP_BIT
+        );
+    }
+
+    #[test]
+    fn borderless_popup_style_is_idempotent() {
+        let sample = 0x16CF_0000;
+        let once = borderless_popup_style(sample);
+        assert_eq!(borderless_popup_style(once), once);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bitmasks_match_win32_constants() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+            WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        };
+        assert_eq!(WS_CAPTION.0, 0x00C0_0000);
+        assert_eq!(WS_THICKFRAME.0, 0x0004_0000);
+        assert_eq!(WS_MINIMIZEBOX.0, 0x0002_0000);
+        assert_eq!(WS_MAXIMIZEBOX.0, 0x0001_0000);
+        assert_eq!(WS_SYSMENU.0, 0x0008_0000);
+        assert_eq!(WS_POPUP.0, 0x8000_0000);
+        assert_eq!(WS_OVERLAPPEDWINDOW.0, 0x00CF_0000);
+        assert_eq!(WS_VISIBLE.0, 0x1000_0000);
+        assert_eq!(WS_CLIPSIBLINGS.0, 0x0400_0000);
+        assert_eq!(WS_CLIPCHILDREN.0, 0x0200_0000);
+    }
+}
