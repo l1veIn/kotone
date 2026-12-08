@@ -52,6 +52,7 @@ pub mod output;
 pub mod overlay;
 pub mod permissions;
 pub mod process_log;
+pub mod radial;
 pub mod settings;
 pub mod speech;
 pub mod state;

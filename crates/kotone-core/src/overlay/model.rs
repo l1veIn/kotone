@@ -31,17 +31,25 @@ pub enum Layer {
     Annotations,
     /// 预留槽位（无焦点贴图 / 极轻画中画）：0.2.0 不实现（玩家 2026-11-30 定），没有人往这一层放东西。
     Media,
+    /// 快捷轮盘（ADR 076）：按住呼出键在屏幕指针处展开的扇区轮盘。
+    RadialMenu,
 }
 
 impl Layer {
     /// 从下往上。
-    pub const ALL: [Layer; 3] = [Layer::Danmaku, Layer::Annotations, Layer::Media];
+    pub const ALL: [Layer; 4] = [
+        Layer::Danmaku,
+        Layer::Annotations,
+        Layer::Media,
+        Layer::RadialMenu,
+    ];
 
     fn index(self) -> usize {
         match self {
             Layer::Danmaku => 0,
             Layer::Annotations => 1,
             Layer::Media => 2,
+            Layer::RadialMenu => 3,
         }
     }
 }
@@ -49,7 +57,7 @@ impl Layer {
 /// 穿透层上哪几层有内容。全空时穿透层隐藏（不留一个空的透明窗口在游戏上面）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Layers {
-    occupied: [bool; 3],
+    occupied: [bool; 4],
 }
 
 impl Layers {
@@ -335,7 +343,12 @@ mod tests {
         assert!(layers.is_empty());
         assert_eq!(
             Layer::ALL,
-            [Layer::Danmaku, Layer::Annotations, Layer::Media]
+            [
+                Layer::Danmaku,
+                Layer::Annotations,
+                Layer::Media,
+                Layer::RadialMenu
+            ]
         );
     }
 

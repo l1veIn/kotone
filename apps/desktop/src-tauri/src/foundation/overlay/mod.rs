@@ -21,6 +21,7 @@ pub mod annotations;
 pub mod danmaku;
 pub mod floating;
 pub mod monitor;
+pub mod radial;
 
 use std::sync::Mutex;
 
@@ -164,6 +165,7 @@ pub fn has_content(app: &AppHandle) -> bool {
 pub fn on_exclusive_fullscreen(app: &AppHandle) {
     let cleared = state(app).map_or(0, |o| o.annotations.clear_all());
     danmaku::clear(app);
+    radial::clear_transient(app);
     if cleared > 0 {
         annotations::publish(app);
     }
@@ -237,7 +239,8 @@ pub fn clear_transient(app: &AppHandle) -> usize {
         annotations::publish(app);
     }
     let bubble = floating::clear_transient(app);
-    cleared + usize::from(danmaku) + usize::from(bubble)
+    let radial = radial::clear_transient(app);
+    cleared + usize::from(danmaku) + usize::from(bubble) + usize::from(radial)
 }
 
 #[cfg(test)]

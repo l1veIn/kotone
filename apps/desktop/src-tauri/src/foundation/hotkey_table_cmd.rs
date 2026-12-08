@@ -289,6 +289,9 @@ fn hotkey_patch(current: &Settings, id: &str, key: &str) -> Result<Value, String
     if id == hotkey_table::KEY_ESCAPE {
         return Err("Esc 是固定的，不能改".to_string());
     }
+    if id == "kotone.radial" || id == kotone_core::hotkey::HK_RADIAL_MENU {
+        return Ok(json!({"radialMenu": {"hotkey": key}}));
+    }
     // 第 2 个键起（`<命令>~<n>`，ADR 054）：改那一条的键，清空 = 删掉那一条
     let (command, nth) = command_of_row(id)?;
     let mut next = current.clone();

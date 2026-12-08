@@ -23,6 +23,7 @@ fn touches_hotkeys(patch: &serde_json::Value) -> bool {
         "plugins",
         "ui",
         "automationStopHotkey",
+        "radialMenu",
     ];
     patch
         .as_object()
@@ -38,6 +39,8 @@ fn hotkey_registration_changed(old: &Settings, next: &Settings) -> bool {
         // 自己加的（快捷指令……，第 3 期）键变了、加了 / 删了一条、换了种类都要重新登记（共享资源评估第二节第 13 条），
         // 说的话、自动化的入参按下时才读，不用
         || hotkey_table_changed(old, next)
+        || old.radial_menu.enabled != next.radial_menu.enabled
+        || old.radial_menu.hotkey != next.radial_menu.hotkey
 }
 
 /// 热键表里登记要看的那部分变了没有（[`kotone_core::hotkey_custom::registration_view`]）。
@@ -49,6 +52,8 @@ fn hotkey_table_changed(old: &Settings, next: &Settings) -> bool {
 /// 应用级热键（停下、不用听的自己加的）变化：与“听”就绪没有无关，必须重注册。
 fn app_hotkey_changed(old: &Settings, next: &Settings) -> bool {
     old.automation_stop_hotkey != next.automation_stop_hotkey
+        || old.radial_menu.enabled != next.radial_menu.enabled
+        || old.radial_menu.hotkey != next.radial_menu.hotkey
         // 谁先拿到键按表的顺序算（ADR 040 D6）：呼叫键变了，停下热键可能从“被占了”变成能登记；
         // 自己加的不用听的（运行自动化、以前加的调工具）也随应用登记
         || hotkey_table_changed(old, next)
@@ -138,6 +143,7 @@ fn apply_update(
             }
             next.assistant.validate()?;
             next.output.validate()?;
+            next.radial_menu.validate()?;
             // 新造成的热键冲突不让存（和别的热键、Esc、往游戏里按的键；已经冲突着、这次没动的不拦，ADR 040 D6）
             if let Some(error) = super::hotkey_table_cmd::new_conflict(
                 &previous,

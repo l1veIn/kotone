@@ -13,7 +13,7 @@
 
 use serde::Serialize;
 
-use crate::hotkey::{combos_conflict, parse_hotkey, VK_ESCAPE};
+use crate::hotkey::{combos_conflict, parse_hotkey, HK_RADIAL_MENU, VK_ESCAPE};
 use crate::hotkey_bindings::{legacy_by_id, legacy_for, normalized, Binding, DEFAULT_BINDINGS};
 use crate::hotkey_commands::{core_commands, CommandKind, CommandSpec, CORE_SOURCE};
 use crate::hotkey_custom::{custom_entries, resolve_row, row_id, Action, CustomState};
@@ -317,6 +317,24 @@ pub fn bindings(src: &Sources<'_>) -> Vec<KeyUse> {
     for spec in core_commands() {
         let name = format!("{CORE_SOURCE}.{}", spec.id);
         out.extend(command_rows(s, &name, &spec));
+    }
+    if !s.radial_menu.hotkey.trim().is_empty() {
+        out.push(KeyUse {
+            page: HOTKEYS_PAGE.into(),
+            field: "radialMenu.hotkey".into(),
+            detail: "按住呼出快捷轮盘，松开触发选中操作".into(),
+            hold: true,
+            listens: false,
+            enabled: s.radial_menu.enabled,
+            status_id: HK_RADIAL_MENU.into(),
+            when: KeyWhen::Always,
+            ..row(
+                "kotone.radial",
+                &s.radial_menu.hotkey,
+                "快捷轮盘",
+                KeySource::Core,
+            )
+        });
     }
     out.push(KeyUse {
         detail: "取消这次录音；她操作游戏时让她停下".into(),
@@ -705,22 +723,27 @@ pub fn registration_plan(src: &Sources<'_>) -> Vec<Planned> {
         if error.is_none() {
             taken.push(row);
         }
-        // 不用听的命令和自己加的（停下、运行自动化）“听”没就绪也吞、也照常按
+        // 不用听的命令和自己加的（停下、运行自动化、快捷轮盘）“听”没就绪也吞、也照常按
+        let is_radial = row.status_id == HK_RADIAL_MENU;
         let always = !row.listens
             && match row.source {
-                KeySource::Core => row.command.is_some(),
+                KeySource::Core => row.command.is_some() || is_radial,
                 KeySource::Custom => true,
                 _ => false,
             };
         let hint = row.listens.then_some(HintAt::Bubble);
+        let planned_id = if is_radial {
+            HK_RADIAL_MENU.to_string()
+        } else {
+            row.command
+                .as_deref()
+                .and_then(legacy_for)
+                .map_or_else(|| row.id.clone(), |l| nth_id(l.id, row.nth))
+        };
         plan.push(Planned {
             // 登记 id 照旧用第 1 期的（钩子、`hotkeys.status` 的 `named[]` 都按它）；没有旧 id 的命令用完整名；
             // 同一个命令的第 2 个键起加 `~<n>`（ADR 054）
-            id: row
-                .command
-                .as_deref()
-                .and_then(legacy_for)
-                .map_or_else(|| row.id.clone(), |l| nth_id(l.id, row.nth)),
+            id: planned_id,
             command: row.command.clone(),
             combo: row.key.clone(),
             hold: row.hold,

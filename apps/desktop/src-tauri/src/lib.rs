@@ -505,6 +505,8 @@ pub fn run() {
             foundation::overlay::danmaku::get_danmaku,
             foundation::overlay::danmaku::finish_danmaku,
             foundation::overlay::annotations::get_overlay_annotations,
+            foundation::overlay::radial::get_radial_menu_state,
+            foundation::radial_menu::list_radial_bindable_tools,
             foundation::stop::debug_stop_everything,
             foundation::speech_models::get_speech_model_status,
             foundation::speech_models::download_speech_model,

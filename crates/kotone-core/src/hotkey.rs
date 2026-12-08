@@ -30,6 +30,8 @@ pub enum HotkeyMode {
 pub const HK_ASSISTANT: &str = "assistant";
 /// 应用级热键：立即停止全部自动化（自动化按住的键随之松开）。
 pub const HK_AUTOMATION_STOP: &str = "automation-stop";
+/// 快捷轮盘呼出热键（应用级，按住展开、松开触发）。
+pub const HK_RADIAL_MENU: &str = "radial-menu";
 /// 被动提示（只观察、不吞键）：语音识别没准备好时按了呼叫键，气泡提示怎么启动。
 pub const HK_HINT_CALL: &str = "hint-call";
 /// 第 1、2 期快捷指令的固定槽位 id：第 n 条快捷指令（`assistant.companion.quickMessages[n-1]`）。第 3 期起快捷指令搬进

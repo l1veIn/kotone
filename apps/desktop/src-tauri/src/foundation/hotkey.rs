@@ -309,6 +309,10 @@ fn route_named_hotkey(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str) {
 /// 按下开始跑、松开给它发“松开”信号（[`super::hotkey_run::release`]，它已经停了就丢掉）。别的（呼叫键选了自动 / 按住说话）
 /// 照旧交给“听”。
 fn route_named_hold(app: &AppHandle, orch: &Arc<Orchestrator>, id: &str, pressed: bool) {
+    if id == kotone_core::hotkey::HK_RADIAL_MENU {
+        super::radial_menu::on_hotkey_edge(app, pressed);
+        return;
+    }
     if super::hotkey_run::is_custom(id) && !super::hotkey_run::needs_listening(app, id) {
         if pressed {
             kotone_core::log::log(&format!("named hotkey fired: {id} (hold)"));

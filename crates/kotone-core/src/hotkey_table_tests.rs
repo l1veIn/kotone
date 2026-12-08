@@ -850,6 +850,54 @@ fn the_stop_hotkey_and_esc_are_fixed() {
         .is_none());
 }
 
+#[test]
+fn radial_menu_hotkey_plans_as_always_hold_when_configured() {
+    let mut settings = Settings::default();
+    let default_plan = registration_plan(&Sources {
+        settings: &settings,
+        games: &[],
+        custom: None,
+    });
+    assert!(
+        default_plan
+            .iter()
+            .all(|p| p.id != crate::hotkey::HK_RADIAL_MENU),
+        "未配置轮盘热键时不进入登记计划"
+    );
+
+    settings.radial_menu.hotkey = "Alt+R".into();
+    let table = table_of(&settings);
+    let radial = row(&table, "kotone.radial");
+    assert_eq!(radial.status_id, crate::hotkey::HK_RADIAL_MENU);
+    assert_eq!(radial.field, "radialMenu.hotkey");
+    assert_eq!(radial.source, KeySource::Core);
+    assert!(radial.hold);
+    assert!(!radial.listens);
+
+    let plan = registration_plan(&Sources {
+        settings: &settings,
+        games: &[],
+        custom: None,
+    });
+    let planned = plan
+        .iter()
+        .find(|p| p.id == crate::hotkey::HK_RADIAL_MENU)
+        .expect("配置轮盘热键后应进入登记计划");
+    assert_eq!(planned.combo, "Alt+R");
+    assert!(planned.always);
+    assert!(planned.hold);
+    assert!(planned.error.is_none());
+    assert!(planned.hint.is_none());
+
+    // 与轮盘热键冲突
+    assert_eq!(
+        check_ids(&settings, "Alt+R", Some(HK_ASSISTANT)),
+        vec!["kotone.radial"]
+    );
+    assert!(check_ids(&settings, "Alt+R", Some("kotone.radial")).is_empty());
+    assert!(check_ids(&settings, "Alt+R", Some(crate::hotkey::HK_RADIAL_MENU)).is_empty());
+}
+
 /// 测试样例：以前内置游戏配置里的聊天键（ADR 069 第 4 期删了内置的游戏配置，数据在游戏库插件；这里只当测试数据）。
 fn sample_cs2() -> crate::output::game_chat::ChatTarget {
     {

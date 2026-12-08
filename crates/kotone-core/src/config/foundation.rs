@@ -547,6 +547,14 @@ pub const FIELDS: &[Field] = &[
     f("agent.subagents.model", "后台的事用的模型", "聊天页 → 她用的模型", "交给后台的事（例如同传）用的模型 id；空 = 和琴音同一个模型。建议填同一家服务商更快更便宜的模型。", NONE, NOW),
     f("toolService.enabled", "对外工具服务", "设置 → 系统", "开启后外部 Agent（命令行 / MCP / 插件）可以连接本机 Kotone；只监听本机。", NONE, APP),
     f("browser.enabled", "内置浏览器", "设置 → 浏览器", "true（默认）：聊天页右侧栏有“网页”，玩家自己能上网，她在后台的事里能打开网页、替玩家操作（browser.*）。false：右侧栏不再显示“网页”，开着的网页都关掉；她不能在右侧栏打开网页，后台的事里没有 browser.*，她的工具清单从下一段对话起变。再打开就都回来（登录过的账号和扩展都还在）。扩展、清除浏览器登录也在“设置 → 浏览器”，只能由玩家自己动。", NONE, NOW),
+    // ---- 快捷轮盘（ADR 076）----
+    f("radialMenu.enabled", "启用快捷轮盘", "设置 → 热键", "是否启用快捷轮盘：开启后按住呼出键在鼠标位置展开扇区轮盘，松开触发选中的操作。", NONE, NOW),
+    f("radialMenu.hotkey", "轮盘呼出热键", "设置 → 热键", "按住展开快捷轮盘、松开触发选中扇区的按键组合；空 = 不绑定。", NONE, NOW),
+    f("radialMenu.soundEnabled", "轮盘音效", "设置 → 热键", "true（默认）：呼出、悬停切换与确认操作时播放反馈提示音；false = 静音。", NONE, NOW),
+    f("radialMenu.soundVolume", "轮盘音效音量", "设置 → 热键", "0–100，默认 55。", NONE, NOW),
+    f("radialMenu.deadzonePx", "轮盘死区半径", "设置 → 热键", "逻辑像素，20–80，默认 38；指针留在中心死区内松开可取消触发。", NONE, NOW),
+    f("radialMenu.defaultSet", "全局轮盘配置", "设置 → 热键", "默认轮盘布局（名称、4/6/8 扇区数与各槽位动作：运行自动化、调工具、向琴音提问或一层子轮盘）。", NONE, NOW),
+    f("radialMenu.gameSets.*", "按游戏轮盘配置", "设置 → 热键", "按游戏 ID 覆盖的轮盘布局，前台匹配对应游戏时优先使用，否则回退全局轮盘。", NONE, NOW),
 ];
 
 /// 不给 Agent 改，或要用专用工具改的设置（前缀匹配）。
@@ -669,6 +677,11 @@ pub const AGENT_SETTABLE: &[&str] = &[
     // 主聊天页轻流水收纳与悬浮窗小窗卡片显示模式
     "kotone.output.chat_stream_fold",
     "kotone.output.bubble.card_mode",
+    // 快捷轮盘（开关、音效与死区半径；热键与槽位布局仅玩家或 settings.update 修改）
+    "kotone.radial_menu.enabled",
+    "kotone.radial_menu.sound_enabled",
+    "kotone.radial_menu.sound_volume",
+    "kotone.radial_menu.deadzone_px",
 ];
 
 /// 说明表里部分项的附加搜索标签（点分路径，标签列表）：让 `config.search` 对玩家口语说法也能直接命中。
@@ -701,6 +714,13 @@ pub const TAGS: &[(&str, &[&str])] = &[
             "紧凑",
         ],
     ),
+    ("radialMenu.enabled", &["轮盘", "快捷轮盘", "开关"]),
+    ("radialMenu.hotkey", &["轮盘", "快捷轮盘", "热键", "呼出"]),
+    ("radialMenu.soundEnabled", &["轮盘", "音效", "提示音"]),
+    ("radialMenu.soundVolume", &["轮盘", "音效", "音量"]),
+    ("radialMenu.deadzonePx", &["轮盘", "死区", "半径"]),
+    ("radialMenu.defaultSet", &["轮盘", "全局轮盘", "槽位", "扇区"]),
+    ("radialMenu.gameSets.*", &["轮盘", "游戏轮盘", "槽位", "扇区"]),
 ];
 
 /// 说明表里数值项的范围（点分路径，最小，最大）：照说明里写的、也是设置自己校验的范围；配置目录里这几项带 `min` / `max`，
@@ -717,6 +737,8 @@ pub const RANGES: &[(&str, f64, f64)] = &[
     ("output.danmaku.speedPxPerSec", 40.0, 600.0),
     ("output.danmaku.fontSize", 16.0, 72.0),
     ("output.danmaku.topOffsetPx", 0.0, 2160.0),
+    ("radialMenu.soundVolume", 0.0, 100.0),
+    ("radialMenu.deadzonePx", 20.0, 80.0),
 ];
 
 pub(crate) fn path_matches(pattern: &str, path: &str) -> bool {

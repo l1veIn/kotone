@@ -167,6 +167,9 @@ pub struct Settings {
     /// `lol/client` 升级时换掉）。缺省空 = 照先后（专门插件 > 游戏库 > 内置默认）。这一期只有数据和判断，界面位置 ADR 069 定。
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub game_methods: crate::output::method::MethodChoices,
+    /// 快捷轮盘（ADR 076）：全局与按游戏覆盖的扇区轮盘配置。
+    #[serde(default)]
+    pub radial_menu: crate::radial::RadialMenuConfig,
 }
 
 /// 一个插件的设置（config.json `plugins.<id>`，ADR 038 D6）。没写的项按插件清单（`plugin.toml`）的默认。
@@ -251,6 +254,7 @@ impl Default for Settings {
             plugins: Default::default(),
             hotkeys: Default::default(),
             game_methods: Default::default(),
+            radial_menu: Default::default(),
         }
     }
 }

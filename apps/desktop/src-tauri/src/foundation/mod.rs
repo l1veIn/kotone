@@ -29,6 +29,7 @@ pub mod overlay;
 pub mod permissions_cmd;
 #[cfg(test)]
 mod permissions_snapshot;
+pub mod radial_menu;
 pub mod screen;
 pub mod session;
 pub mod settings_cmd;
