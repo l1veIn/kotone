@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.0-rc.23 — 2026-12-08
+
+插件升级生命周期修复：
+
+- **第三方插件升级后重新挂载与清缓存**：在 [third_party.rs](file:///c:/Users/A/Desktop/kotone/apps/desktop/src-tauri/src/plugins/host/third_party.rs) `reload()` 中禁止复用已 `detach` 的旧 `Server` 实例，确保市场更新插件后必定重新拉起并加载新版本界面与工具；同时在 [market.rs](file:///c:/Users/A/Desktop/kotone/crates/kotone-plugin/src/host/market.rs) 升级提交时清理过期 `remote-cache.json`。
+
 ## 0.2.0-rc.22 — 2026-12-08
 
 试用反馈修复与插件市场实时查新：

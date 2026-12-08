@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "kotone-tauri"
-version = "0.2.0-rc.22"
+version = "0.2.0-rc.23"
 dependencies = [
  "bzip2",
  "dirs",
