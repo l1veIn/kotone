@@ -200,6 +200,80 @@ pub(crate) async fn invoke(
         c::TOOL_RADIAL_LIST => super::radial_menu::invoke_list(app, args),
         c::TOOL_RADIAL_SET_SLOT => super::radial_menu::invoke_set_slot(app, args),
         c::TOOL_RADIAL_CLEAR_SLOT => super::radial_menu::invoke_clear_slot(app, args),
+        c::TOOL_SYSTEM_RIG => {
+            let _: NoArgs = parse(tool, args)?;
+            let app_clone = app.clone();
+            blocking(move || Ok(collect_system_rig(&app_clone))).await
+        }
+        c::TOOL_PLUGINS_LIST => {
+            let _: NoArgs = parse(tool, args)?;
+            Ok(crate::plugins::plugins::list(app))
+        }
+        c::TOOL_PLUGINS_MARKET => {
+            let MarketQueryArgs { query } = if args.is_null() {
+                MarketQueryArgs::default()
+            } else {
+                parse(tool, args)?
+            };
+            let mut value = crate::plugins::host::market_cmd::plugin_market_list(None, None)
+                .await
+                .map_err(HostError::Failed)?;
+            if let Some(q) = query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let needle = q.to_ascii_lowercase();
+                if let Some(list) = value.get_mut("plugins").and_then(Value::as_array_mut) {
+                    list.retain(|item| {
+                        let hit = |k: &str| {
+                            item.get(k)
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| s.to_ascii_lowercase().contains(&needle))
+                        };
+                        let tag_hit =
+                            item.get("tags")
+                                .and_then(Value::as_array)
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|t| {
+                                        t.as_str().is_some_and(|s| {
+                                            s.to_ascii_lowercase().contains(&needle)
+                                        })
+                                    })
+                                });
+                        hit("id") || hit("name") || hit("description") || tag_hit
+                    });
+                }
+            }
+            Ok(value)
+        }
+        c::TOOL_PLUGINS_INSTALL => {
+            let IdOnlyArgs { id } = parse(tool, args)?;
+            let id = id.trim().to_string();
+            if id.is_empty() {
+                return Err(HostError::InvalidArguments("id 不能为空".into()));
+            }
+            crate::plugins::host::market_cmd::plugin_market_install(
+                app.clone(),
+                "market".into(),
+                id,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .map_err(HostError::Failed)
+        }
+        c::TOOL_PLUGINS_SET_ENABLED => {
+            let PluginEnabledArgs { id, enabled } = parse(tool, args)?;
+            let id = id.trim().to_string();
+            if id.is_empty() {
+                return Err(HostError::InvalidArguments("id 不能为空".into()));
+            }
+            crate::foundation::settings_cmd::update_settings_from_backend(
+                app,
+                json!({ "plugins": { &id: { "enabled": enabled } } }),
+            )
+            .map_err(HostError::Failed)?;
+            Ok(json!({ "id": id, "enabled": enabled }))
+        }
         c::TOOL_SETTINGS_DESCRIBE => {
             let DescribeArgs { query } = if args.is_null() {
                 DescribeArgs::default()
@@ -760,6 +834,87 @@ fn start_speech_download(app: &AppHandle) {
             ),
         }
     });
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MarketQueryArgs {
+    query: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct IdOnlyArgs {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginEnabledArgs {
+    id: String,
+    enabled: bool,
+}
+
+fn collect_system_rig(app: &AppHandle) -> Value {
+    use sysinfo::System;
+
+    let mut sys = System::new();
+    sys.refresh_cpu();
+    sys.refresh_memory();
+
+    let cpu_brand = sys
+        .cpus()
+        .first()
+        .map(|c| c.brand().trim().to_string())
+        .unwrap_or_default();
+    let physical_cores = sys.physical_core_count().unwrap_or(0);
+    let logical_cores = sys.cpus().len();
+    let total_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0) * 10.0).round() / 10.0;
+    let used_gb = (sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0) * 10.0).round() / 10.0;
+    let os = System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_string());
+
+    let plat = kotone_platform_windows::rig::probe();
+    let input_names: Vec<String> = crate::list_audio_devices()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    let output_names: Vec<String> = kotone_platform_windows::audio::list_output_devices()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    let elevated = kotone_platform_windows::elevation::is_elevated();
+    let selected_audio = app
+        .try_state::<crate::SharedState>()
+        .map(|s| s.settings.read().unwrap().audio_device_id.clone())
+        .unwrap_or_default();
+
+    json!({
+        "os": os,
+        "cpu": {
+            "brand": cpu_brand,
+            "physicalCores": physical_cores,
+            "logicalCores": logical_cores,
+        },
+        "memory": {
+            "totalGb": total_gb,
+            "usedGb": used_gb,
+        },
+        "gpus": plat.gpus,
+        "displays": plat.displays,
+        "input": {
+            "mouseEnhancePointerPrecision": plat.mouse_enhance_pointer_precision,
+        },
+        "audio": {
+            "selectedInputId": selected_audio,
+            "inputDevices": input_names,
+            "outputDevices": output_names,
+        },
+        "network": {
+            "proxyEnabled": plat.proxy_enabled,
+            "proxyServer": plat.proxy_server,
+        },
+        "elevated": elevated,
+    })
 }
 
 /// 普通重启（`app.restart`）：先让响应送出，再走正常的退出流程（RunEvent::Exit 里收尾）后重启。

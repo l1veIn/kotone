@@ -9,11 +9,13 @@ const nav = t.nav;
 
 const links = [
   { key: "features", href: "#features" },
+  { key: "showcase", href: "#showcase" },
+  { key: "plugins", href: "#plugins" },
   { key: "how", href: "#workflow" },
-  { key: "gallery", href: "#proof" },
   { key: "privacy", href: "#privacy" },
 ] as const;
 const releaseUrl = "https://github.com/l1veIn/kotone/releases";
+const homeHref = isEn ? "/en/" : "/";
 ---
 
 <script>
@@ -27,8 +29,14 @@ const releaseUrl = "https://github.com/l1veIn/kotone/releases";
   window.addEventListener("scroll", setScrolled, { passive: true });
   setScrolled();
 
-  const openMenu = () => mobile?.classList.add("is-open");
-  const closeMenu = () => mobile?.classList.remove("is-open");
+  const openMenu = () => {
+    mobile?.classList.add("is-open");
+    toggle?.setAttribute("aria-expanded", "true");
+  };
+  const closeMenu = () => {
+    mobile?.classList.remove("is-open");
+    toggle?.setAttribute("aria-expanded", "false");
+  };
   toggle?.addEventListener("click", openMenu);
   closeBtn?.addEventListener("click", closeMenu);
   mobile?.querySelectorAll("a").forEach((a) => a.addEventListener("click", closeMenu));
@@ -39,7 +47,7 @@ const releaseUrl = "https://github.com/l1veIn/kotone/releases";
 
 <header class="nav" id="site-nav">
   <div class="container nav__inner">
-    <a class="nav__logo" href="/" aria-label="Kotone">
+    <a class="nav__logo" href={homeHref} aria-label="Kotone">
       <img class="nav__avatar" src={avatar.src} alt="" width="30" height="30" />
       <span class="k-tag">KOTONE</span><span class="k-ja">琴音</span>
     </a>

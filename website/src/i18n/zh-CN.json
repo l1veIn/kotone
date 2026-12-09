@@ -1,144 +1,297 @@
 {
   "meta": {
-    "title": "Kotone 琴音 · 游戏玩家的语音输入中继站",
-    "description": "专为游戏玩家打造的 Windows 桌面语音输入工具：默认本地实时识别，支持在线识别、AI 文字处理，以及能替你看聊天、打字、提醒和运行自动化的琴音。按住热键说话，松手发送到游戏聊天框。"
+    "title": "Kotone 琴音 · 开源游戏 Agent（Open Gaming Agent）",
+    "description": "Kotone（琴音）是面向 Windows 玩家的开源游戏 Agent（Open Gaming Agent）——真正能帮到游戏玩家的 Agent！直连英雄联盟与 CS2 实时战局，手不离键语音输入、外语同传与本地 RVC 变声；内置 8 个开箱插件与 9 个官方市场插件，支持 B站直播联动网易云与 OBS 切片、Luau 零 Token 自动化与 MCP / 外部 Agent 接入。"
   },
   "nav": {
-    "features": "功能",
-    "how": "上手",
-    "gallery": "界面",
-    "privacy": "隐私",
-    "download": "下载",
+    "features": "核心能力",
+    "showcase": "实战预览",
+    "plugins": "插件生态",
+    "how": "快速上手",
+    "privacy": "隐私安全",
+    "download": "下载 v0.2",
     "lang": "EN"
   },
   "hero": {
-    "eyebrow": "KOTONE · 语音输入中继站",
-    "line1": "说出口，",
-    "line2": "就发送。",
-    "loop": "🎤 说话 → ⚡ 成字 → 🎮 发送",
-    "sub": "手指不离开键盘。想说的话，一秒都别等。",
+    "eyebrow": "KOTONE v0.2 · 伙伴 + 自动化 + 插件",
+    "line1": "开源游戏 Agent",
+    "line2": "Open Gaming Agent",
+    "loop": "🎮 直连真实战局 → 🎙️ 语音输入与变声 → 🧩 装插件真干活",
+    "sub": "真正能帮到游戏玩家的 Agent！不是只会看屏瞎指挥的云玩家桌宠：直连英雄联盟与 CS2 真实局内数据，手不离键替你报点打字，不挡视野不抢焦点；用开放插件把游戏、语音、音乐、B站直播间、OBS 与外设打通成一套随叫随到的游戏桌搭。",
     "ctaDownload": "下载 Kotone",
-    "ctaFeatures": "查看功能",
-    "platform": "Windows 10 / 11 · x64",
+    "ctaExplore": "探索插件生态",
+    "platform": "Windows 10 / 11 · x64 · Tauri 2 + Rust · 零广告 · 零订阅抽成",
     "stats": [
-      { "value": "默认本地", "label": "在线功能由你选择" },
-      { "value": "实时流式", "label": "边说边出字" },
-      { "value": "持续更新", "label": "已发布 · 自动更新" }
+      { "value": "8 + 9", "label": "内置插件 + 官方市场一键装" },
+      { "value": "1 Key", "label": "DeepSeek 打通 · 实时透明花费" },
+      { "value": "0 Token", "label": "沙盒 Luau 毫秒级自动化" }
     ]
   },
   "why": {
     "kicker": "为什么需要 Kotone",
-    "title": "打团打到一半，队友 ping 你报点。",
+    "title": "打团、开黑、开播同时发生，桌面不该全是割裂工具。",
     "beforeTitle": "以前的你",
-    "before": "停下操作 → 打开聊天框 → 打字 → 回车。抬起头，你的角色已经站在原地三秒了。",
+    "before": "切屏查对线战绩、漏看对面掏出重伤、停手打字报点被当场集火；开播还得在弹幕软件、点歌机、OBS 切场景和变声器之间反复切窗，手忙脚乱。",
     "afterTitle": "现在的你",
-    "after": "按住热键，说一句「打野在下路」。松开热键，文字已经发送。你的手指，从头到尾没离开过键盘。",
-    "beforeState": "+3s · 站在原地挨打",
-    "afterState": "✅ 收到，已发送 ✨",
-    "tagline": "Kotone 是「不打断」的沟通方式——在游戏流体验之内完成输入，而不是跳出游戏之外。"
+    "after": "琴音静静坐在游戏旁：局内高优提醒对面成装与炸弹倒数，按住热键说话直发聊天框；B站 SC 点歌直连网易云，高光瞬间联动 OBS 自动存切片，全程手不离键。",
+    "beforeState": "切屏失焦 · 漏报点 · 满屏窗口割裂",
+    "afterState": "✅ 不挡视野 · 零抢焦 · 插件全联动 ✨",
+    "tagline": "拒绝看屏云玩家与充电池套路——Kotone 是把真人感陪伴、零 Token 自动化与开放插件揉进游戏流的开源游戏 Agent。"
   },
   "features": {
-    "kicker": "功能速览",
-    "title": "直播间里的每一件趁手工具",
-    "sub": "六件套，全部围绕「手不离开键盘」打磨。",
+    "kicker": "LOADOUT · 核心能力",
+    "title": "真正能干活的一整套游戏 Agent 装备",
+    "sub": "围绕「接真数据、不抢焦、可扩展」打造：既能看懂实时战局，也能把整张游戏桌面串成自动化工作流。",
     "items": [
-      { "title": "流式语音识别", "text": "默认 X-ASR 中英标点模型在本机边说边出字；VAD 判停组件随应用分发。" },
-      { "title": "全局热键", "text": "按住说话 / 点按切换两种模式，任意键自定义；提示驻留期内再按热键，直接开始下一句。" },
-      { "title": "游戏术语热词", "text": "内置 100 个英雄联盟术语热词；版本新词条自动并入，你的自定义与删除永不丢失。" },
-      { "title": "电竞悬浮窗", "text": "卡片 / 胶囊两种样式，整面可拖动并记忆位置，鼠标点击穿透；流式引擎实时出字。" },
-      { "title": "历史与回放", "text": "历史可关闭或清理；开启保存录音后，新记录可回放音频。识别为空时不发送，并给出提示。" },
-      { "title": "本地优先 · 隐私", "text": "默认本地识别；在线语音识别会发送音频，AI 处理会发送相应文本到所选服务。录音保存默认关闭。" }
+      {
+        "icon": "radar",
+        "tag": "LIVE INTEL",
+        "title": "局内真数据与实时情报",
+        "text": "英雄联盟直连局内数据：10 人战绩、对面成装 / 关键装备与第一件重伤高优提醒、6 / 16 级与大小龙计时、召唤师技能记录、英雄克制与海斗海克斯、一键喊话；CS2 接入 Valve 官方 GSI 实时比分与炸弹倒数。",
+        "pills": ["英雄联盟 10 人战绩", "重伤 / 技能计时", "CS2 官方 GSI"]
+      },
+      {
+        "icon": "broadcast",
+        "tag": "STREAMER DESK",
+        "title": "B站直播副驾与 OBS 控台",
+        "text": "专为小主播与连麦开黑打造：实时接收 B站直播间弹幕、SC 醒目留言与上舰事件，SC 点歌自动联动网易云播放并带 AI 嘴替防冷场；直连 OBS Studio（obs-websocket v5）切场景、高光自动保存回放切片。",
+        "pills": ["B站弹幕 / SC 点歌", "AI 嘴替防冷场", "OBS 自动切片"]
+      },
+      {
+        "icon": "wave",
+        "tag": "VOICE & RVC",
+        "title": "语音输入、同传与开黑变声",
+        "text": "按住热键说话直发游戏聊天框，按当前游戏自动切换方案与术语热词，支持挡键保护、屏蔽词过滤、AI 润色与外服直译；外服队友语音逐句实时同传；内置本地 RVC v2 AI 变声与 VB-CABLE 虚拟麦替你开口。",
+        "pills": ["游戏热词 / 屏蔽词", "外语实时同传", "本地 RVC v2 变声"]
+      },
+      {
+        "icon": "wheel",
+        "tag": "COMPANION HUD",
+        "title": "不抢焦覆盖层与 60fps 轮盘",
+        "text": "全屏透明点击穿透覆盖层，自动避让小地图；全局单一说话队列，高危提醒抢断低优消息、你开麦时她自动闭嘴。60fps 4/6/8 扇区快捷轮盘鼠标盲甩直选；内置多角色人格并支持 Character Card V2 角色卡。",
+        "pills": ["透明点击穿透", "60fps 快捷轮盘", "Character Card V2"]
+      },
+      {
+        "icon": "zap",
+        "tag": "VOICE CONFIG & LUAU",
+        "title": "一句话调手感，零 Token 跑自动化",
+        "text": "不用翻菜单：打着游戏直接说「出装提醒只报对面的、改成弹幕」，她立刻改好并弹出带「撤销」的回执卡。底层由沙盒 Luau 事件引擎驱动毫秒级跨插件联动，零 Token 消耗，自动化源码公开可读可改。",
+        "pills": ["口头改配置 + 撤销", "沙盒 Luau 引擎", "零 Token 消耗"]
+      },
+      {
+        "icon": "plug",
+        "tag": "OPEN PROTOCOL",
+        "title": "开放插件底座与外部 Agent",
+        "text": "内置纯 Rust 插件市场（国内镜像优先、哈希校验），支持安装第三方插件包、粘贴配置或从 Claude Desktop / VS Code 导入标准 MCP 服务器；Claude、Codex 等外部 Agent 也可通过 CLI 或 MCP 接入调用 Kotone。",
+        "pills": ["标准 MCP 导入", "Rust SDK 插件标准", "Claude / Codex 接入"]
+      }
     ]
   },
-  "modes": {
-    "kicker": "交互模式",
-    "title": "四种模式，适配每种开黑节奏",
-    "sub": "从按住就说，到一句一发，再到完全不停——总有一种，是你的节奏。",
-    "items": [
+  "showcase": {
+    "kicker": "LIVE TELEMETRY · 实战预览",
+    "title": "一屏看懂 v0.2 在游戏里的真实工作流",
+    "sub": "四套典型场景的实时状态面板——从局内报点、直播间联动，到首次见面的静默把脉与语音变声。",
+    "panels": [
       {
-        "name": "按住说话",
-        "tag": "HOLD TO TALK",
-        "desc": "按住说话，松开发送。",
-        "detail": "干脆利落：按住热键开口，松开即发送，一句都不含糊。"
+        "code": "HUD 01 · LOL / CS2",
+        "badge": "点击穿透 · 不抢焦",
+        "title": "局内实时情报与高优插播",
+        "rows": [
+          { "tag": "重伤预警", "tone": "pink", "text": "敌方金克丝合成「凡性的提醒」· 治疗减益已生效" },
+          { "tag": "技能计时", "tone": "cyan", "text": "敌方中单闪现 CD 剩余 03:42 · 下波小龙团无闪" },
+          { "tag": "海克斯", "tone": "violet", "text": "海斗强化推荐：回归基本功 / 升级无尽 · 胜率 +4.8%" }
+        ],
+        "foot": "全局单一说话队列 · 你开麦时自动静音避让 · CS2 支持 GSI 炸弹倒数"
       },
       {
-        "name": "录音笔",
-        "tag": "DICTATION",
-        "desc": "点按开始，再点停止。",
-        "detail": "点一下开始收音，再点停止；在只读预览中确认后发送整段文字。"
+        "code": "HUD 02 · LIVE + OBS",
+        "badge": "Luau 0 Token 联动",
+        "title": "B站直播间 + 网易云 + OBS 自动切片",
+        "rows": [
+          { "tag": "SC 点歌", "tone": "pink", "text": "舰长发送 ¥30 SC 点歌 → 已加入网易云队列并显示滚动歌词" },
+          { "tag": "AI 嘴替", "tone": "cyan", "text": "团战专注期弹幕活跃 → 琴音自动接梗暖场防冷场" },
+          { "tag": "OBS 回放", "tone": "violet", "text": "检测到四杀高光事件 → obs-websocket 自动保存 30s 切片" }
+        ],
+        "foot": "事件总线跨插件直连 · 直播间不用再手动切四个窗口"
       },
       {
-        "name": "说一句就走",
-        "tag": "ONE-SHOT",
-        "desc": "说完自动停、自动发。",
-        "detail": "点按热键开始说话，停顿后自动识别并发送；也可再次按热键手动结束。"
+        "code": "HUD 03 · FIRST MEET",
+        "badge": "1 个 DeepSeek Key",
+        "title": "首次见面静默把脉与结构化配齐",
+        "rows": [
+          { "tag": "环境体检", "tone": "cyan", "text": "RTX 4070 + 165Hz 屏（检测到降频 60Hz · 可一键恢复）· 鼠标加速已关" },
+          { "tag": "游戏发现", "tone": "violet", "text": "扫描到 英雄联盟 / CS2 / 原神 · 推荐开启对应插件，其余保持关闭" },
+          { "tag": "一键配齐", "tone": "pink", "text": "已绑定侧键呼叫 + 魔搭直下 5.5MB 唤醒模型 · 今日花费 ¥0.03" }
+        ],
+        "foot": "按需开启内置插件保持上下文清爽 · 按量透明计费无订阅抽成"
       },
       {
-        "name": "一直听",
-        "tag": "SOLO · CONTINUOUS",
-        "desc": "持续收音，说一句发一句，再点停止。",
-        "detail": "点按开始持续收音，VAD 每判停一句 → 直发 → 不停机；连麦解说、念弹幕、指挥复盘一气呵成，想停再点一下。",
-        "badge": "精髓"
+        "code": "HUD 04 · VOICE + RVC",
+        "badge": "本地优先引擎",
+        "title": "语音直发、外语同传与开黑变声",
+        "rows": [
+          { "tag": "CapsLock", "tone": "cyan", "text": "「打野下路河道没闪」→ 术语热词命中 + 过屏蔽词 → 已发队内" },
+          { "tag": "外语同传", "tone": "violet", "text": "KR 队友开麦 → 实时悬浮字幕：「大龙视野排完了，直接逼团」" },
+          { "tag": "RVC v2", "tone": "pink", "text": "本地 DirectML 实时变声就绪 · VB-CABLE 虚拟麦克风通道在线" }
+        ],
+        "foot": "sherpa-onnx / X-ASR 默认本地识别 · 支持润色与外服直译"
       }
     ],
-    "signalTitle": "无论哪种模式，底层的信号链路始终如一",
-    "signal": ["触发录音", "开口说话", "语音转字", "按模式结束", "确认或发送"],
-    "signalNote": "默认在本机识别；启用在线识别或 AI 处理时，相应音频或文本会发往你选择的服务。"
+    "note": "所有覆盖层均支持透明度、位置记忆与 Esc /「停下」一键清空"
   },
-  "proof": {
-    "kicker": "界面",
-    "title": "所见即所用 · 真实应用截图",
-    "items": [
-      { "img": "screenshot-welcome.webp", "label": "🚀 首次启动向导" },
-      { "img": "screenshot-voice.webp", "label": "🎤 通用设置" },
-      { "img": "screenshot-config.webp", "label": "⚙️ 游戏适配" },
-      { "img": "screenshot-history.webp", "label": "🕘 历史记录与回放" }
+  "plugins": {
+    "kicker": "PLUGIN HUB · 插件生态",
+    "title": "8 个内置开箱，9 个官方市场一键装",
+    "sub": "纯 Rust 插件注册表，零 Node.js 依赖、国内镜像优先、哈希校验。默认只开「游戏库」控制上下文清爽，其余在首次见面引导中按你的游戏与直播习惯一键配齐。",
+    "filters": {
+      "all": "全部插件 (17)",
+      "builtin": "内置插件 (8)",
+      "marketplace": "官方市场 (9)"
+    },
+    "builtinHeading": "内置插件 · 开箱即用",
+    "builtinNote": "仅「游戏库」默认开启，其余 7 个在首次见面引导中按需开启，避免无用工具挤占 AI 上下文。",
+    "marketHeading": "官方插件市场 · 软件内一键安装",
+    "marketNote": "软件内「插件 → 插件市场」直装，覆盖直播、录屏、整备体检、存档安全与外设生态。",
+    "status": {
+      "defaultOn": "默认开启",
+      "onDemand": "引导按需开启",
+      "market": "市场一键装"
+    },
+    "builtin": [
+      { "name": "游戏库", "defaultOn": true, "desc": "自动发现 Steam / WeGame / Epic / 战网与独立游戏，启动、切前台并广播游戏运行状态。" },
+      { "name": "英雄联盟", "defaultOn": false, "desc": "局内 10 人战绩、对面成装 / 关键装备 / 重伤提醒、召唤师技能计时、英雄克制与海斗海克斯。" },
+      { "name": "CS2", "defaultOn": false, "desc": "基于 Valve 官方 GSI 的比分、回合、个人数据与炸弹倒数实时播报。" },
+      { "name": "语音输入", "defaultOn": false, "desc": "按住说话直发游戏聊天框，支持游戏方案 / 热词自动切换、屏蔽词过滤、润色与翻译。" },
+      { "name": "同传", "defaultOn": false, "desc": "外服队友开麦说外语时，逐句实时翻译成你的语言并显示字幕。" },
+      { "name": "网易云音乐", "defaultOn": false, "desc": "搜歌、每日推荐、私人 FM、歌单、队列与同步滚动歌词，Kotone 自己放。" },
+      { "name": "开黑语音", "defaultOn": false, "desc": "本地实时 RVC v2 AI 变声、DSP 音效，以及通过虚拟麦克风（VB-CABLE）让她在语音里替你开口。" },
+      { "name": "原神（BetterGI）", "defaultOn": false, "desc": "驱动本机 BetterGI 跑一条龙、配置组或计划，跑完主动向你汇报。" }
     ],
-    "note": "Windows 10 / 11 · 界面随版本持续更新"
+    "marketplace": [
+      { "name": "B站直播副驾", "desc": "实时接收直播间弹幕、SC、礼物与上舰，支持播报、SC 点歌联动网易云与 AI 嘴替防冷场。" },
+      { "name": "OBS 控台", "desc": "连接本机 OBS Studio（obs-websocket v5）：切场景、开停录屏推流、高光自动保存回放切片。" },
+      { "name": "游戏整备体检", "desc": "开局纯用户态体检：高刷屏降频一键恢复、蓝牙 HFP 降级检测、鼠标加速/粘滞键、代理冲突与崩溃取证。" },
+      { "name": "存档时间机", "desc": "单机游戏存档自动快照、运行期坏档/空档/体积骤降检测与 100% 可逆安全回滚。" },
+      { "name": "无线外设电量", "desc": "监测无线鼠标、耳机、Xbox / DualSense / DS4 手柄与蓝牙电量，低电量提醒与赛后充电提示。" },
+      { "name": "心率感应", "desc": "蓝牙心率带（GATT）与本机 HTTP 双通道监测，追踪心率骤升与持续高心率，可联动播报或 OBS 切片。" },
+      { "name": "跨端手机提醒", "desc": "将游戏状态、战绩摘要与重要事件转发到 Bark、飞书、钉钉、Telegram、Server酱或自定义 Webhook。" },
+      { "name": "Steam", "desc": "只读本机 Steam 文件：已装游戏、游玩时长、最近玩与最近解锁成就。" },
+      { "name": "Jev 决策引擎", "desc": "接入 System-1 超快智能决策模型，提供毫秒级选项判断与主动陪伴时机门控。" }
+    ],
+    "extTitle": "开放扩展 · 第三方插件、MCP 与外部 Agent",
+    "extItems": [
+      { "label": "第三方与 MCP 导入", "text": "支持直接安装第三方插件包，或粘贴配置 / 从 Claude Desktop、VS Code 一键导入标准 MCP 服务器。" },
+      { "label": "外部 Agent 接入", "text": "Claude、Codex 等外部 Agent 可通过 CLI（kotone.exe <子命令>）或 MCP（kotone.exe mcp）调用 Kotone 工具。" },
+      { "label": "语言无关插件标准", "text": "开放插件协议并提供官方 Rust SDK（kotone-plugin），非官方接口插件在「风险和许可」中明示。" }
+    ]
+  },
+  "onboarding": {
+    "kicker": "OBJECTIVE · 三分钟配齐",
+    "title": "填一个 Key，第一次见面就帮你把桌面调顺手",
+    "sub": "告别繁琐配置页——琴音会先静默看懂你的电脑与游戏，再用几张卡片陪你把全套能力配齐。",
+    "items": [
+      {
+        "icon": "key",
+        "tag": "OBJECTIVE 01 · BYOK",
+        "name": "一个 DeepSeek Key 打通全链路",
+        "desc": "对话、联网搜索、在线语音识别与合成、AI 润色翻译全部可用。",
+        "detail": "无月费订阅抽成，按量透明计费，聊天页顶部实时显示今日花费，清清楚楚。"
+      },
+      {
+        "icon": "spark",
+        "tag": "OBJECTIVE 02 · FIRST MEET",
+        "name": "首次见面主动把脉与一键配齐",
+        "desc": "先夸配置顺手体检，再通过结构化卡片几秒配完。",
+        "detail": "首次进入聊天页后，静默摸清硬件配置、高刷屏状态、鼠标加速、代理环境与硬盘里的游戏；用轻松选择题帮你按需开启内置插件、安装推荐市场插件、配好热键与常用自动化。",
+        "badge": "核心体验"
+      },
+      {
+        "icon": "mic",
+        "tag": "OBJECTIVE 03 · VOICE ENTRY",
+        "name": "随时呼唤，手不离键",
+        "desc": "侧键喊琴音、CapsLock 发聊天、语音唤醒全支持。",
+        "detail": "默认 Ctrl + ~ 呼叫琴音（推荐绑成仅游戏内生效的鼠标侧键），按住 CapsLock 语音打字直发聊天框；开启“琴音琴音”语音唤醒时，优先从魔搭直下约 5.5 MB 轻量模型。"
+      },
+      {
+        "icon": "zap",
+        "tag": "OBJECTIVE 04 · ZERO-FRICTION",
+        "name": "嘴上改手感，后台零 Token 跑联动",
+        "desc": "说一句改设置附带撤销回执，日常规则交给 Luau。",
+        "detail": "局内触发与跨插件联动全走沙盒 Luau 自动化，毫秒级响应且不花 Token；想要临时调整播报频率或频道，开口说一句就行。"
+      }
+    ],
+    "signalTitle": "从下载到全套游戏 Agent 就位的完整链路",
+    "signal": ["填 DeepSeek Key", "静默把脉体检", "卡片按需配齐", "插件 + Luau 联动", "Agent 全时在线"],
+    "signalNote": "Windows 10 / 11 x64 安装包内置自动更新；默认以管理员启动以确保高权限游戏内热键与打字生效（可在「设置 → 系统」中关闭）。"
   },
   "privacy": {
-    "kicker": "隐私承诺",
-    "title": "默认本地，联网由你选择。",
+    "kicker": "SERVER RULES · 隐私与安全",
+    "title": "本地优先，内存透明，随时一键叫停。",
+    "sub": "把控制权还给玩家：知道哪些数据留在本地、每个模型占多少内存，也永远握有一键紧急刹车。",
     "items": [
-      { "title": "明确网络边界", "text": "默认 X-ASR 在本机识别。可选的在线语音识别会上传音频；AI 文字处理和琴音会把你的话、识别出的屏幕文字和工具结果发送到你选择的服务，改设置、删除、打开或关闭游戏等操作默认先问你。" },
-      { "title": "录音按需保存", "text": "评测录档和历史音频默认关闭，只有开启后才保存。文本历史可关闭或清理；诊断包不会自动上传。" },
-      { "title": "透明可审计", "text": "模型、术语表、隐私政策全部公开，随时可查。" }
+      {
+        "title": "本地优先 · 边界清晰",
+        "text": "本地语音识别（sherpa-onnx / X-ASR / Silero VAD）、本地 OCR（PP-OCRv5）、本地 RVC 变声与系统语音默认不联网；仅在启用在线识别、AI 对话或联网插件时按需发送数据。"
+      },
+      {
+        "title": "实时内存透明 · 一键卸载",
+        "text": "悬停或点击窗口右上角 CPU / 内存读数，实时查看主进程、界面、第三方插件及本地语音识别 / 文字识别模型占用，支持一键停止卸载本地模型（本地文字识别闲置 5 分钟自动释放）。"
+      },
+      {
+        "title": "统一权限表与风险明示",
+        "text": "所有内置与外部能力统一走「只读 / 动本机 / 动游戏 / 对外」权限分级，高影响操作默认先征求你的同意；涉及非官方接口的插件会在「风险和许可」中明确标注。"
+      },
+      {
+        "title": "Esc /「停下」随时一键止停",
+        "text": "任何时候说一句「停下」，或在她操作游戏时按下 Esc，立刻清空说话队列、清除临时覆盖层、收回输入锁并停止正在执行的自动化。"
+      }
     ],
-    "links": ["隐私政策 PRIVACY.md", "第三方模型 THIRD_PARTY_NOTICES.md"]
+    "links": [
+      { "label": "隐私政策 PRIVACY.md", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" },
+      { "label": "安全响应 SECURITY.md", "href": "https://github.com/l1veIn/kotone/blob/main/SECURITY.md" },
+      { "label": "第三方声明 THIRD_PARTY_NOTICES.md", "href": "https://github.com/l1veIn/kotone/blob/main/THIRD_PARTY_NOTICES.md" },
+      { "label": "架构与插件文档 docs/", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" }
+    ]
   },
   "cta": {
-    "title": "现在就把想说的话，一秒发出去。",
-    "sub": "免费 · 开源 · 持续更新 · 支持 Windows 10 / 11 x64",
+    "title": "把开源游戏 Agent，请到你的游戏旁。",
+    "sub": "真正能帮到游戏玩家的 Agent！免费 · 开源 · Windows 10 / 11 x64 · 零订阅抽成",
     "button": "下载 Kotone",
-    "release": "查看 Release 说明",
     "github": "到 GitHub 逛逛",
-    "bubble": "收到，已发送 ✨"
+    "links": [
+      { "label": "查看 Release 与 SHA-256", "href": "https://github.com/l1veIn/kotone/releases" },
+      { "label": "更新日志 CHANGELOG", "href": "https://github.com/l1veIn/kotone/blob/main/CHANGELOG.md" },
+      { "label": "外部 Agent / MCP 接入", "href": "https://github.com/l1veIn/kotone/blob/main/docs/tool-service.md" }
+    ],
+    "bubble": "把脉完毕，插件已就位 ✨"
   },
   "footer": {
-    "tagline": "想说的话，一秒都别等",
+    "tagline": "开源游戏 Agent（Open Gaming Agent）· 真正能帮到游戏玩家的 Agent！",
     "cols": [
       {
         "title": "产品",
         "links": [
-          { "label": "功能", "href": "#features" },
-          { "label": "上手", "href": "#workflow" },
-          { "label": "界面", "href": "#proof" },
-          { "label": "隐私", "href": "#privacy" }
+          { "label": "核心能力", "href": "#features" },
+          { "label": "实战预览", "href": "#showcase" },
+          { "label": "插件生态", "href": "#plugins" },
+          { "label": "快速上手", "href": "#workflow" },
+          { "label": "隐私安全", "href": "#privacy" }
         ]
       },
       {
-        "title": "资源",
+        "title": "资源与生态",
         "links": [
           { "label": "GitHub 仓库", "href": "https://github.com/l1veIn/kotone" },
-          { "label": "Releases", "href": "https://github.com/l1veIn/kotone/releases" },
+          { "label": "Releases 下载", "href": "https://github.com/l1veIn/kotone/releases" },
           { "label": "更新日志", "href": "https://github.com/l1veIn/kotone/blob/main/CHANGELOG.md" },
-          { "label": "文档与术语", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" },
-          { "label": "隐私政策", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" },
-          { "label": "第三方声明", "href": "https://github.com/l1veIn/kotone/blob/main/THIRD_PARTY_NOTICES.md" }
+          { "label": "文档索引", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" },
+          { "label": "插件开发标准", "href": "https://github.com/l1veIn/kotone/blob/main/docs/plugin-standard.md" },
+          { "label": "工具服务与 MCP", "href": "https://github.com/l1veIn/kotone/blob/main/docs/tool-service.md" },
+          { "label": "隐私政策", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" }
         ]
       }
     ],
-    "credits": "本地语音识别引擎与模型：sherpa-onnx · X-ASR · Silero VAD；多语引擎上游：FunASR / SenseVoice",
+    "credits": "核心运行时与开源致谢：Tauri 2 · Rust · sherpa-onnx · X-ASR · PP-OCRv5 · mlua · rig · VB-CABLE",
     "brand": "角色与视觉由 RepoChan 的角色设定流程产出",
     "copyright": "© 2026 Kotone · l1veIn"
   }

@@ -4,7 +4,6 @@ import Icon from "./Icon.astro";
 
 const t = i18n(Astro.url.pathname);
 const features = t.features;
-const iconNames = ["wave", "switch", "bubble", "overlay", "replay", "shield"] as const;
 ---
 
 <section class="section features" id="features">
@@ -18,9 +17,17 @@ const iconNames = ["wave", "switch", "bubble", "overlay", "replay", "shield"] as
     <div class="features__grid">
       {features.items.map((item, i) => (
         <article class="feature-card" data-reveal style={`--rd:${i * 70}ms`}>
-          <div class="feature-card__icon"><Icon name={iconNames[i]} /></div>
+          <div class="feature-card__top">
+            <div class="feature-card__icon"><Icon name={item.icon} /></div>
+            <span class="feature-card__tag">{item.tag}</span>
+          </div>
           <h3>{item.title}</h3>
           <p>{item.text}</p>
+          <div class="feature-card__pills">
+            {item.pills.map((pill) => (
+              <span class="hud-pill">{pill}</span>
+            ))}
+          </div>
         </article>
       ))}
     </div>

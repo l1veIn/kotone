@@ -35,7 +35,7 @@
   import { appState } from "../../lib/stores/state";
   import Onboarding from "./Onboarding.svelte";
   import type { DeepSeekSetupResult } from "../../lib/deepseekSetup";
-  import { pendingPrompt } from "../../lib/agentChat/pendingPrompt";
+  import { pendingPrompt, type PendingPrompt } from "../../lib/agentChat/pendingPrompt";
   import Titlebar from "./Titlebar.svelte";
   import ExternalAgentAsks from "../../lib/agentChat/ExternalAgentAsks.svelte";
   import { navigationRequest, normalizeTarget, sidebarPagesOpen, type AssistantSection, type AutomationTab, type PageTarget } from "../../lib/stores/navigation";
@@ -134,8 +134,8 @@
   function scrollToAnchor(id: string) {
     void tick().then(() => requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" })));
   }
-  /** 打开聊天；prompt 只预填进输入框（D2）。 */
-  function openChat(prompt?: string) {
+  /** 打开聊天；普通字符串只预填，带 autoSend 的在聊天页就绪后自动发出。 */
+  function openChat(prompt?: PendingPrompt) {
     if (prompt) pendingPrompt.set(prompt);
     openCompanion("chat");
   }
@@ -150,7 +150,7 @@
   function openOnboarding() {
     onboarding = {};
   }
-  function onboardingDone(prompt?: string) {
+  function onboardingDone(prompt?: PendingPrompt) {
     onboarding = null;
     openChat(prompt);
   }

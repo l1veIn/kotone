@@ -34,6 +34,8 @@ pub const TOOL_SKILL_MANAGE: &str = "skill.manage";
 pub const TOOL_SOUL_WRITE: &str = "soul.write";
 /// 请玩家在 Kotone 窗口里粘贴某个服务商的 Key（Key 不经过模型）。
 pub const TOOL_REQUEST_KEY: &str = "connections.request_key";
+/// 在聊天窗口弹出一张结构化选择题卡片（1–4 题，单选 / 多选 / 自定义补充），等玩家点选提交后继续。
+pub const TOOL_ASK_USER: &str = "ask_user";
 /// 交给后台的子代理（ADR 029 第二期，照 Codex `spawn_agent` / `followup_task` / `list_agents` /
 /// `interrupt_agent` 与 OpenCode `subagent`）。只有主会话有。
 pub const TOOL_AGENT_START: &str = "agent.start";
@@ -59,43 +61,23 @@ pub const TOOL_SCREEN_AT_SPEECH: &str = "screen.at_speech";
 /// 一步步操作）；`game_chat.read`（读游戏聊天，同样要识别，玩家开口那一刻的聊天用 `screen.at_speech`）；
 /// `automation.save`（要先写程序、试运行）。
 pub const SERVICE_MAIN: &[&str] = &[
-    // 前台窗口
-    "window.active",
-    // 游戏：现在在玩什么、列出、切过去、打开——游戏中心的 game.* 删了（ADR 069 第 4 期），游戏库插件的工具接替：插件工具马上
-    // 出结果的（`ToolSpec::instant`）照插件登记进主会话，不写在这里
-    // 已有的自动化：看、运行、停
-    "automation.list",
-    "automation.run",
-    "automation.runs",
-    "automation.stop",
-    // 改一两项设置（先查说明再改，改之前会问玩家）
-    "settings.describe",
-    "settings.get",
-    "settings.update",
-    // 配置目录（ADR 073 第 2 期）：查、直接改（留一张能撤销的回执）、看偏离默认的、撤销，和最近的输出（谁在刷屏）
+    // 配置目录（ADR 073）：口头调手感、查最近输出、一键撤销
     "config.search",
     "config.set",
-    "config.diff",
     "config.revert",
     "output.recent",
-    // 换角色
-    "roles.list",
-    "roles.switch",
-    // 用量、语音识别状态
-    "usage.summary",
-    "hearing.status",
-    // 在 Kotone 窗口里打开一个页面（插件的页面、设置页，ADR 038）
+    // 在 Kotone 窗口里打开页面（插件页面、音乐扫码登录页、设置页，ADR 038）
     "ui.open",
-    // 共享世界状态表（ADR 075；收尾小修 11d，玩家 2026-12-05 定的 #2）：纯内存只读、零延迟，不碰磁盘、不发网络、不调插件。
-    // “我多少钱 / 谁还活着”这类实时局势直接查；第三方插件写的那一次结果照后台一样按不可信包成数据块（端口里按结果的
-    // `untrusted` 标）。`kotone.state` 就是 `state.get("kotone")`，一起开
+    // 共享世界状态表（ADR 075）：纯内存只读、零延迟（含在玩游戏、听觉就绪、插件状态）
     "kotone.state",
     "state.get",
     "state.schema",
-    // 快捷轮盘（ADR 076）：查看与增量设置 / 清空单个槽位
-    "radial.list",
-    "radial.set_slot",
-    "radial.clear_slot",
+    // 电脑基础硬件快照与插件清单/市场/安装/开关（首次引导与日常推荐装插件直达）
+    "system.rig",
+    "plugins.list",
+    "plugins.market",
+    "plugins.install",
+    "plugins.set_enabled",
 ];
 
 /// 子代理不能用的工具（其余全部能用）。照 Codex：`request_user_input` 只有主线程能用、子代理不能再派
@@ -113,6 +95,8 @@ pub const SUBAGENT_EXCLUDED: &[&str] = &[
     "game-voice.say",
     // 请玩家粘贴 Key 的输入框在主会话里，子代理的记录玩家看不到
     TOOL_REQUEST_KEY,
+    // 结构化选择卡片只在主会话弹给玩家点选
+    TOOL_ASK_USER,
     // 改自己的人格要先问玩家、改完告诉玩家
     TOOL_SOUL_WRITE,
 ];
@@ -446,6 +430,53 @@ pub fn agent_capabilities() -> Vec<Capability> {
         )
         .companion_only(),
         entry(
+            TOOL_ASK_USER,
+            "meta",
+            "在聊天窗口里弹出一张互动选择题卡片，让玩家用点选的方式快速回答 1–4 个问题（支持单选、多选和可选的“其他”手写补充），返回玩家的选择结果后你可以接着在同一轮继续帮他配置。非常适合首次见面引导、了解游玩习惯与直播需求、或让玩家挑选要安装的插件/热键/模型方案。不要用它问简单的“是/否”或开放长文；每个选项尽量简洁明了，推荐项放第一个。",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["questions"],
+                "properties": {
+                    "title": {"type": "string", "maxLength": 60, "description": "可选：卡片顶部简短标题（如“帮我了解一下你的习惯”）"},
+                    "questions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 4,
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["question", "options"],
+                            "properties": {
+                                "id": {"type": "string", "maxLength": 40, "description": "可选题目标识，方便回读答案"},
+                                "header": {"type": "string", "maxLength": 24, "description": "可选短标签（如“游玩风格”“呼叫键”）"},
+                                "question": {"type": "string", "minLength": 1, "maxLength": 160, "description": "清晰口语化的问题"},
+                                "multiSelect": {"type": "boolean", "description": "true 为多选，缺省 false（单选）"},
+                                "allowOther": {"type": "boolean", "description": "是否允许玩家勾选“其他”自己输入，缺省 true"},
+                                "options": {
+                                    "type": "array",
+                                    "minItems": 2,
+                                    "maxItems": 6,
+                                    "items": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["label"],
+                                        "properties": {
+                                            "label": {"type": "string", "minLength": 1, "maxLength": 60, "description": "选项主文案"},
+                                            "description": {"type": "string", "maxLength": 120, "description": "可选：一行补充说明"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            &["speaks-or-shows-text"],
+        )
+        .route(Route::CompanionHost)
+        .companion_only(),
+        entry(
             TOOL_REQUEST_KEY,
             "settings",
             "请玩家在 Kotone 窗口里粘贴某个服务商的 Key：聊天里会出现一个只给玩家看的输入框，Key 直接存进 Windows 的安全存储（建好或更新这条连接），你只会收到“已保存”和连接 id，看不到 Key。永远不要让玩家把 Key 发在聊天里。provider 用 connections.presets 里的 id（如 openai、dashscope）。在通话里时，告诉玩家到 Kotone 窗口里粘贴。最多等 5 分钟。",
@@ -596,6 +627,7 @@ const MAIN_OWN: &[&str] = &[
     crate::match_log::TOOL_MATCH_LOG,
     TOOL_SKILL_VIEW,
     TOOL_REQUEST_KEY,
+    TOOL_ASK_USER,
     TOOL_AGENT_START,
     TOOL_AGENT_FOLLOWUP,
     TOOL_AGENT_LIST,
@@ -603,11 +635,12 @@ const MAIN_OWN: &[&str] = &[
 ];
 
 /// 本来就要等、主会话里不按 3 秒转到后台的（[`crate::background`]）：用语音问完要等玩家回答（最多 15 秒）、念完
-/// （或被打断）才返回、等玩家在窗口里粘贴 Key（最多 5 分钟）、自己有等待窗口（交给后台：打字 4 秒、语音不等）。
+/// （或被打断）才返回、等玩家在窗口里粘贴 Key（最多 5 分钟）、等玩家点选问答卡片（最多 10 分钟）、自己有等待窗口（交给后台：打字 4 秒、语音不等）。
 const OWN_WAIT: &[&str] = &[
     TOOL_ASK,
     TOOL_SAY,
     TOOL_REQUEST_KEY,
+    TOOL_ASK_USER,
     TOOL_AGENT_START,
     TOOL_AGENT_FOLLOWUP,
 ];

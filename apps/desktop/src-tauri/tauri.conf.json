@@ -87,8 +87,8 @@
     },
     "publisher": "l1veIn",
     "category": "Utility",
-    "shortDescription": "面向游戏玩家的本地语音输入工具",
-    "longDescription": "Kotone（琴音）通过全局热键把语音转换为文字，并发送到游戏聊天框。支持本地或可选在线识别与文字处理；内置的琴音 Agent 能替你看聊天、在游戏里发言、提醒和运行自动化；本地模式支持英雄联盟术语热词与通用输入配置。",
+    "shortDescription": "开源游戏 Agent（Open Gaming Agent）— 真正能帮到游戏玩家的 Agent！",
+    "longDescription": "Kotone（琴音）是面向 Windows 玩家的开源游戏 Agent（Open Gaming Agent）：直连游戏局内数据与电脑硬件，集成真人感陪伴伙伴、毫秒级零 Token 本地自动化、不抢焦点的局内覆盖层与快捷轮盘，以及涵盖游戏情报、语音输入、同传、变声、音乐、直播与外设的开放插件生态。",
     "copyright": "Copyright © 2026 l1veIn",
     "icon": [
       "icons/32x32.png",

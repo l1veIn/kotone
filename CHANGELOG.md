@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+首次见面主动把脉引导、主会话上下文瘦身与 v0.2.0 品牌主页刷新：
+
+- **首次见面主动把脉与结构化选择卡片**：新增纯用户态硬件快照 `system.rig`、主会话插件管理工具（`plugins.list` / `plugins.market` / `plugins.install` / `plugins.set_enabled`）、对话内结构化选择卡片工具 `ask_user` 与内置引导技能 `kotone-first-meet`；移除旧静态 `ReadyChecklist`，填完 DeepSeek Key 进入聊天页后自动触发琴音查硬件/刷新率/游戏并一站式按需配齐插件、热键与模型。
+- **主会话工具瘦身与内置插件按需开启**：主会话基础工具从 44 精简至 28（16 个低频/重量工具移交后台子代理）；内置插件默认仅开启 `game-library`，其余 7 个内置插件改为 `enabled_by_default = false` 由引导按需开启，显著降低冷启动上下文占用。
+- **语音唤醒模型优先走魔搭直下**：`kotone-stt` 唤醒模型下载改为默认优先从 ModelScope 拉取 ~5.5 MB 直连文件并校验 SHA-256，保留 GitHub 兜底。
+- **统一品牌口径与官网/安装包刷新**：全渠道统一为「开源游戏 Agent（Open Gaming Agent）— 真正能帮到游戏玩家的 Agent！」，全面重写 `README.md`、双语 Astro 官网主页（新增 8+9 插件生态筛选与实时 HUD 预览）及 Windows NSIS 安装包文案与配图。
+
 ## 0.2.0-rc.28 — 2026-12-08
 
 - **Playwright E2E 用例对齐近期 UI 与插件变更**：将 `companion-profile`、`right-sidebar` 与 `genshin` 中已折叠进 `ⓘ HelpTip` 气泡的说明改为悬浮校验，恢复 `navigation` 中 `:focus-visible` 键盘前置焦点触发，补充 `cs2` 与 `genshin` 悬浮窗插件卡片的默认 `full` 模式与切换 `summary` 模式断言，并清理 `plugin-risk` 与 `lol-control` 中已移除的 LoL `chat` 数据源遗留断言。

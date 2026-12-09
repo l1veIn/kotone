@@ -441,5 +441,18 @@
   "chat_ask_quota_status_allowed_once": "已本次放行",
   "chat_ask_quota_status_lifted_today": "已解除今日限制",
   "chat_ask_quota_status_kept": "已保持限制",
-  "chat_ask_quota_failed": "处理失败：{error}"
+  "chat_ask_quota_failed": "处理失败：{error}",
+  "chat_tool_label_ask_user": "问你几个问题",
+  "chat_tool_label_system_rig": "检查电脑配置",
+  "chat_tool_label_plugins_list": "查看插件列表",
+  "chat_tool_label_plugins_market": "浏览插件市场",
+  "chat_tool_label_plugins_install": "安装市场插件",
+  "chat_tool_label_plugins_set_enabled": "开关插件",
+  "chat_user_question_default_title": "{name}想先确认几件事",
+  "chat_user_question_multi_hint": "（可多选）",
+  "chat_user_question_other_label": "其他（自己补充）",
+  "chat_user_question_other_placeholder": "写下你的想法或偏好…",
+  "chat_user_question_skip": "先跳过",
+  "chat_user_question_submitting": "提交中…",
+  "chat_user_question_submit": "确认选择"
 }

@@ -2,20 +2,17 @@
 import { t as i18n } from "../i18n";
 const t = i18n(Astro.url.pathname);
 const privacy = t.privacy;
-const hrefs = [
-  "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md",
-  "https://github.com/l1veIn/kotone/blob/main/THIRD_PARTY_NOTICES.md",
-];
 ---
 
 <section class="section privacy" id="privacy">
   <div class="container">
     <span class="kicker">{privacy.kicker}</span>
     <h2 class="grad">{privacy.title}</h2>
+    <p class="privacy__sub">{privacy.sub}</p>
 
-    <div class="privacy__grid">
+    <div class="privacy__grid privacy__grid--4">
       {privacy.items.map((item, i) => (
-        <article class="privacy-item" data-reveal style={`--rd:${i * 90}ms`}>
+        <article class="privacy-item" data-reveal style={`--rd:${i * 80}ms`}>
           <h3>{item.title}</h3>
           <p>{item.text}</p>
         </article>
@@ -23,8 +20,8 @@ const hrefs = [
     </div>
 
     <div class="privacy__links" data-reveal>
-      {privacy.links.map((label, i) => (
-        <a href={hrefs[i]} target="_blank" rel="noopener">{label}</a>
+      {privacy.links.map((link) => (
+        <a href={link.href} target="_blank" rel="noopener">{link.label}</a>
       ))}
     </div>
   </div>

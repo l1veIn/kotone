@@ -58,6 +58,13 @@ pub const TOOL_LLM_COMPLETE: &str = "llm.complete";
 pub const TOOL_RADIAL_LIST: &str = "radial.list";
 pub const TOOL_RADIAL_SET_SLOT: &str = "radial.set_slot";
 pub const TOOL_RADIAL_CLEAR_SLOT: &str = "radial.clear_slot";
+/// 轻量只读电脑硬件与游戏环境基础快照（CPU / 内存 / 显卡 / 显示器当前与最高刷新率 / 鼠标加速 / 音频 / 系统代理 / 提权状态）。
+pub const TOOL_SYSTEM_RIG: &str = "system.rig";
+/// 插件清单、官方插件市场查询、一键安装与启停开关。
+pub const TOOL_PLUGINS_LIST: &str = "plugins.list";
+pub const TOOL_PLUGINS_MARKET: &str = "plugins.market";
+pub const TOOL_PLUGINS_INSTALL: &str = "plugins.install";
+pub const TOOL_PLUGINS_SET_ENABLED: &str = "plugins.set_enabled";
 /// `config.set` / `config.revert` 的副作用标记：改配置目录里的一项（影响“动本机”）。和 `writes-settings` 分开：ADR 073“玩家定的”
 /// 第一条——非敏感配置伙伴默认直接改（不问，必出带「撤销」的回执），凭据、权限、提权开关经它一律改不了（`config::ops::refusal`）。
 pub const WRITES_CONFIG: &str = "writes-config";
@@ -689,6 +696,72 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 })),
                 output: open("{gameId, slotIndex, submenuIndex, slotCount, slot}"),
                 order: 75,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_SYSTEM_RIG,
+                description: "Read-only snapshot of this gaming PC's hardware and basic environment: OS version, CPU brand & core counts, total/used RAM (GB), GPU names, displays with current vs max supported refresh rate (flags refreshDropping when a high-refresh monitor is stuck at a lower Hz), Windows mouse enhance-pointer-precision flag, audio input devices, system HTTP proxy state, and whether Kotone is running elevated. Fast, pure user-mode, zero egress.",
+                side_effects: &[],
+                egress: "none",
+                effect: Some(Effect::Read),
+                input: none(),
+                output: open("{os, cpu, memory, gpus, displays, input, audio, network, elevated}"),
+                order: 76,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_PLUGINS_LIST,
+                description: "List all installed Kotone plugins (built-in and third-party) with id, name, description, enabled state, builtin flag, and data sources.",
+                side_effects: &[],
+                egress: "none",
+                effect: Some(Effect::Read),
+                input: none(),
+                output: open("{plugins[]}"),
+                order: 77,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_PLUGINS_MARKET,
+                description: "List plugins available in the official Kotone plugin marketplace (name, id, description, tags, latest version, whether already installed, whether updateAvailable). Optional query filters by id, name, description or tags.",
+                side_effects: &[],
+                egress: "registry",
+                effect: Some(Effect::Read),
+                input: json!({
+                    "type": ["object", "null"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "query": {"type": "string", "maxLength": 100, "description": "可选关键词过滤（如 obs / bilibili / rig / 存档 / 外设）"}
+                    }
+                }),
+                output: open("{registry, updated, plugins[]}"),
+                order: 78,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_PLUGINS_INSTALL,
+                description: "Download, verify (SHA-256 / SRI), install and enable a plugin from the official Kotone plugin marketplace by id (from plugins.market). Asks the player for confirmation by default.",
+                side_effects: &["installs-plugin"],
+                egress: "registry",
+                effect: Some(Effect::Local),
+                input: object(&["id"], json!({
+                    "id": id("官方插件市场中的插件 ID（如 rig-check、obs、bilibili-live、peripheral-battery、save-vault）")
+                })),
+                output: open("{install, remote}"),
+                order: 79,
+                ..Def::default()
+            },
+            Def {
+                name: TOOL_PLUGINS_SET_ENABLED,
+                description: "Enable or disable an already installed Kotone plugin by id (built-in or third-party).",
+                side_effects: &["writes-settings"],
+                egress: "none",
+                effect: Some(Effect::Local),
+                input: object(&["id", "enabled"], json!({
+                    "id": id("已安装插件的 ID（见 plugins.list）"),
+                    "enabled": {"type": "boolean", "description": "true 开启，false 关闭"}
+                })),
+                output: open("{id, enabled}"),
+                order: 80,
                 ..Def::default()
             },
         ],

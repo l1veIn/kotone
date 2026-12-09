@@ -1825,7 +1825,8 @@ visible_to = ["page"]
 
     #[test]
     fn ui_open_checks_the_page() {
-        let s = kotone_core::settings::Settings::default();
+        let mut s = kotone_core::settings::Settings::default();
+        s.plugins.entry("lol".into()).or_default().enabled = Some(true);
         assert_eq!(
             resolve_page(&s, "ui://kotone/settings/plugins").unwrap(),
             ("plugins".to_string(), None)
@@ -1884,7 +1885,8 @@ visible_to = ["page"]
     fn the_old_music_page_opens_the_new_one() {
         const OLD: &str = "ui://kotone/music/home";
         assert_eq!(current_uri(OLD), kotone_plugin_music::HOME_PAGE);
-        let s = kotone_core::settings::Settings::default();
+        let mut s = kotone_core::settings::Settings::default();
+        s.plugins.entry("music".into()).or_default().enabled = Some(true);
         assert_eq!(
             resolve_page(&s, current_uri(OLD)).unwrap(),
             ("网易云音乐".to_string(), Some("music".to_string()))
@@ -1916,7 +1918,10 @@ visible_to = ["page"]
     /// 不写死哪个插件：网易云的“登录过期”卡片同样这么说。
     #[test]
     fn cards_say_they_are_cards() {
-        let s = kotone_core::settings::Settings::default();
+        let mut s = kotone_core::settings::Settings::default();
+        for id in ["cs2", "music"] {
+            s.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
         for old in ["ui://kotone/cs2/match", "ui://kotone/cs2/bomb"] {
             let card = current_uri(old);
             let want = format!("{card} 是卡片，只在聊天里显示；「CS2」的页面是 ui://cs2/home");
@@ -2062,13 +2067,17 @@ visible_to = ["page"]
         out
     }
 
-    /// 生成提示词夹具用的两份设置：默认的，和内置插件全开的。
+    /// 生成提示词夹具用的两份设置：068-9c 当时的默认集合（v0.2 以后改为默认仅开游戏库，由引导按需开启），和内置插件全开的。
     fn prompt_settings() -> [kotone_core::settings::Settings; 2] {
+        let mut legacy_default = kotone_core::settings::Settings::default();
+        for id in ["lol", "cs2", "voice-input", "music", "interpreter"] {
+            legacy_default.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
         let mut all_on = kotone_core::settings::Settings::default();
         for p in builtins() {
             all_on.plugins.entry(p.id.clone()).or_default().enabled = Some(true);
         }
-        [kotone_core::settings::Settings::default(), all_on]
+        [legacy_default, all_on]
     }
 
     /// 动全局第三方插件表（`third_party::insert_for_test`）的测试和提示词夹具那条共用的锁（第 4 步 9e-1 审查）：拿着它时别的
@@ -2100,8 +2109,24 @@ visible_to = ["page"]
         ),
     ];
 
-    /// 第 11d 期加的提示词（主会话开放共享世界状态表，玩家 2026-12-05 定的 #2）：主会话“工作方式”末尾一句，比之前去掉。
-    const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
+    /// 第 11d 期加的提示词（主会话开放共享世界状态表，v0.2 扩展到 kotone.state）：主会话“工作方式”末尾一句，比之前去掉。
+    const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大、听觉与插件就绪状态）直接用 state.get / kotone.state 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
+
+    /// v0.2 主会话工具瘦身（44 → 28）+ 首次见面引导与插件管理直出：主会话工作方式三句改写，比对夹具时换回去。
+    const PROMPT_REWORDED_IN_V02: &[(&str, &str)] = &[
+        (
+            "- 你手上的工具是精简的高频即时集合：查电脑配置用 system.rig，管理与安装插件用 plugins.*，查游戏和局内数据用开着的插件工具，调提醒手感与插件参数用 config.search / config.set / config.revert，运行已保存的自动化用 saved.* 工具。手上没有的（如改系统设置 settings.*、管理或编写自动化 automation.*、换角色 roles.*、配快捷轮盘 radial.*、查用量、下载模型、操作游戏），直接用 agent.start 交给后台；不要说“我没有这个工具”“我做不到”。",
+            "- 你手上的工具是马上出结果的一小套：玩家装了哪些游戏、打开游戏、切到游戏用插件给的游戏工具（看工具清单里的说明），改一两项设置用 settings.*，运行已保存的自动化用 saved.* 工具。手上没有的，交给后台（见下面“交给后台”）；不要说“我没有这个工具”“我做不到”。",
+        ),
+        (
+            "- 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.run、automation.save、settings.update、models.download）的事，交给后台去做。",
+            "- 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.save、models.download）的事，交给后台去做。",
+        ),
+        (
+            "玩家说“打开 / 给我看看”某个页面（某人的战绩、音乐扫码登录页、插件页、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。",
+            "玩家说“打开 / 给我看看”某个页面（某人的战绩、英雄联盟插件、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。",
+        ),
+    ];
 
     /// Phase 1 统一内置插件显示名（语音输入 → 语音输入法；游戏语音 → 开黑语音），另含 music 新增工具 `music.mode`、`music.seek`（26a3a303），比对夹具时换回去。
     const PROMPT_REWORDED_IN_PHASE1: &[(&str, &str)] = &[
@@ -2153,11 +2178,26 @@ visible_to = ["page"]
             .iter()
             .chain(PROMPT_REWORDED_IN_11C)
             .chain(PROMPT_REWORDED_IN_PHASE1)
+            .chain(PROMPT_REWORDED_IN_V02)
         {
             // 夹具里几份提示词（主会话、后台）都有这一句
             assert!(now.contains(after), "{after}");
             now = now.replace(after, before);
         }
+        // 新装默认设置下内置插件仅开游戏库，其余不进入提示词能力概览
+        let default_builtin_offers = offers_among(
+            &kotone_core::settings::Settings::default(),
+            builtins(),
+            super::super::host::builtin::audiences(),
+            Audience::Companion,
+        );
+        assert_eq!(
+            default_builtin_offers
+                .iter()
+                .map(|o| o.plugin.as_str())
+                .collect::<Vec<_>>(),
+            ["game-library"]
+        );
         // 第 11d 期：主会话多了一句“实时局势直接 state.get”，去掉（后台的提示词里没有这一句）
         assert!(now.contains(PROMPT_ADDED_IN_11D));
         now = now.replace(PROMPT_ADDED_IN_11D, "");
@@ -2174,6 +2214,8 @@ visible_to = ["page"]
         let lol_plugin = builtins().find(|p| p.id == "lol").unwrap();
         let lol: &crate::plugins::plugins::PluginEntry = lol_plugin;
         let mut s = kotone_core::settings::Settings::default();
+        assert!(!enabled(&s, lol) && !source_enabled(&s, lol, "client"));
+        s.plugins.entry("lol".into()).or_default().enabled = Some(true);
         assert!(enabled(&s, lol) && source_enabled(&s, lol, "client"));
         let scout = lol_plugin
             .tools()

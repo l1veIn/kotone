@@ -99,7 +99,7 @@
   "shell_titlebar_maximize": "Maximize",
   "shell_titlebar_close": "Close",
   "shell_onboarding_call_key_conflict_toast": "The call key is the same as your {conflict}. Pick another key.",
-  "shell_onboarding_first_prompt": "What can you do?",
+  "shell_onboarding_first_prompt": "Nice to meet you! Please follow the kotone-first-meet skill to check my PC rig and installed games, run a quick health check, and ask about my habits so you can set up my plugins, hotkeys, and models.",
   "shell_onboarding_save_call_key_failed": "Couldn't save the call key: {error}",
   "shell_onboarding_dialog_label": "Kotone setup",
   "shell_onboarding_hero_alt": "Kotone welcoming you with open arms",

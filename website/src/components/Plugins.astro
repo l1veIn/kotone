@@ -1,0 +1,109 @@
+---
+import { t as i18n } from "../i18n";
+import Icon from "./Icon.astro";
+
+const t = i18n(Astro.url.pathname);
+const plugins = t.plugins;
+---
+
+<script>
+  const root = document.getElementById("plugins");
+  if (root) {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-plugin-filter]"));
+    const groups = Array.from(root.querySelectorAll<HTMLElement>("[data-plugin-group]"));
+
+    tabs.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.pluginFilter ?? "all";
+        tabs.forEach((t) => {
+          const active = t === btn;
+          t.classList.toggle("is-active", active);
+          t.setAttribute("aria-pressed", String(active));
+        });
+        groups.forEach((group) => {
+          const kind = group.dataset.pluginGroup;
+          const visible = target === "all" || target === kind;
+          group.hidden = !visible;
+        });
+      });
+    });
+  }
+</script>
+
+<section class="section plugins" id="plugins">
+  <div class="container">
+    <div class="section-head" data-reveal>
+      <span class="kicker">{plugins.kicker}</span>
+      <h2>{plugins.title}</h2>
+      <p class="section-sub">{plugins.sub}</p>
+    </div>
+
+    <div class="plugins__filters" role="group" aria-label={plugins.kicker} data-reveal>
+      <button type="button" class="filter-btn is-active" data-plugin-filter="all" aria-pressed="true">
+        {plugins.filters.all}
+      </button>
+      <button type="button" class="filter-btn" data-plugin-filter="builtin" aria-pressed="false">
+        {plugins.filters.builtin}
+      </button>
+      <button type="button" class="filter-btn" data-plugin-filter="marketplace" aria-pressed="false">
+        {plugins.filters.marketplace}
+      </button>
+    </div>
+
+    <div class="plugins__group" data-plugin-group="builtin" data-reveal>
+      <div class="plugins__group-head">
+        <h3>{plugins.builtinHeading}</h3>
+        <p>{plugins.builtinNote}</p>
+      </div>
+      <div class="plugins__grid plugins__grid--builtin">
+        {plugins.builtin.map((item, i) => (
+          <article
+            class={`plugin-card${item.defaultOn ? " plugin-card--on" : ""}`}
+            style={`--rd:${(i % 4) * 50}ms`}
+          >
+            <div class="plugin-card__top">
+              <h4>{item.name}</h4>
+              <span class={`plugin-badge ${item.defaultOn ? "plugin-badge--on" : "plugin-badge--ondemand"}`}>
+                {item.defaultOn ? plugins.status.defaultOn : plugins.status.onDemand}
+              </span>
+            </div>
+            <p>{item.desc}</p>
+          </article>
+        ))}
+      </div>
+    </div>
+
+    <div class="plugins__group" data-plugin-group="marketplace" data-reveal>
+      <div class="plugins__group-head">
+        <h3>{plugins.marketHeading}</h3>
+        <p>{plugins.marketNote}</p>
+      </div>
+      <div class="plugins__grid plugins__grid--market">
+        {plugins.marketplace.map((item, i) => (
+          <article class="plugin-card plugin-card--market" style={`--rd:${(i % 3) * 50}ms`}>
+            <div class="plugin-card__top">
+              <h4>{item.name}</h4>
+              <span class="plugin-badge plugin-badge--market">{plugins.status.market}</span>
+            </div>
+            <p>{item.desc}</p>
+          </article>
+        ))}
+      </div>
+    </div>
+
+    <div class="ext-strip" data-reveal>
+      <div class="ext-strip__head">
+        <div class="ext-strip__icon"><Icon name="terminal" /></div>
+        <h3>{plugins.extTitle}</h3>
+      </div>
+      <div class="ext-strip__grid">
+        {plugins.extItems.map((ext) => (
+          <div class="ext-strip__item">
+            <span class="ext-strip__label">{ext.label}</span>
+            <p>{ext.text}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>

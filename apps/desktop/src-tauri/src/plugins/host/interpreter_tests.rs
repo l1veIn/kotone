@@ -163,7 +163,7 @@ fn interpreter_tools_keep_their_old_cells() {
     }
     // 内置插件里找得到（插件页、开关、她的清单这些路；老插件表 ADR 068 收尾删了）
     assert!(crate::plugins::plugins::builtins().any(|p| Arc::ptr_eq(p, adapter())));
-    assert_eq!(enabled_by_default(interpreter::ID), Some(true));
+    assert_eq!(enabled_by_default(interpreter::ID), Some(false));
 }
 
 /// 合成的老清单：名字、说明、默认开照新清单。以前 `manifest_and_tools_agree` 查的都在：默认开、工具对得上清单。她的做法 6b 从
@@ -185,7 +185,7 @@ fn the_old_manifest_parts_carry_over() {
         (&m.name, &m.description),
         (&bridge.name, &bridge.description)
     );
-    assert!(m.enabled_by_default, "同传以前一直能用：默认开");
+    assert!(!m.enabled_by_default, "v0.2 起同传默认关，由引导按需开启");
     let view = m.manifest_view();
     assert!(view["pages"] == json!([]) && view["events"] == json!([]));
     // 给她的规矩并进了技能（以前查清单 `[agent]` 段的 rule 是空的；那一段 ADR 068 收尾整个删了，清单里写不了规矩）

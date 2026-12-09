@@ -55,11 +55,14 @@ pub fn entry(app: &AppHandle) -> Arc<GameChat> {
 }
 
 fn voice_input_enabled(app: &AppHandle) -> bool {
+    let default_on =
+        crate::plugins::host::builtin::enabled_by_default(kotone_plugin_voice_input::ID)
+            .unwrap_or(false);
     app.state::<SharedState>()
         .settings
         .read()
         .unwrap()
-        .plugin_enabled(kotone_plugin_voice_input::ID, true)
+        .plugin_enabled(kotone_plugin_voice_input::ID, default_on)
 }
 
 /// 程序里 `chat()`、插件经桥 `kotone/game_chat.send` 交回的回执（测试用）。

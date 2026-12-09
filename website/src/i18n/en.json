@@ -1,144 +1,297 @@
 {
   "meta": {
-    "title": "Kotone · Voice-to-text for gamers",
-    "description": "A Windows voice-input tool for gamers, with local transcription by default, optional online ASR, AI text processing, and the 琴音 agent that reads chat, types, reminds and runs automations for you. Hold a hotkey, speak, and release to send to game chat."
+    "title": "Kotone · Open Gaming Agent",
+    "description": "Kotone is an Open Gaming Agent for Windows — an Agent that actually helps gamers! Connects directly to live League of Legends & CS2 data and your PC rig, delivers hands-free voice chat input, real-time translation & local RVC v2 voice conversion, 8 built-in + 9 official marketplace plugins (Bilibili Live, NetEase Music, OBS auto-clipping, Rig Check), sandboxed Luau zero-token automation, and MCP / external agent integration."
   },
   "nav": {
-    "features": "Features",
-    "how": "Get started",
-    "gallery": "Gallery",
+    "features": "Capabilities",
+    "showcase": "Live HUD",
+    "plugins": "Plugins",
+    "how": "Get Started",
     "privacy": "Privacy",
-    "download": "Download",
+    "download": "Download v0.2",
     "lang": "中文"
   },
   "hero": {
-    "eyebrow": "KOTONE · THE RELAY STATION",
-    "line1": "Speak. ",
-    "line2": "It's sent.",
-    "loop": "🎤 Speak → ⚡ Transcribe → 🎮 Send",
-    "sub": "Your fingers never leave the keyboard. Say it — don't wait a second.",
+    "eyebrow": "KOTONE v0.2 · COMPANION + AUTOMATION + PLUGINS",
+    "line1": "Kotone",
+    "line2": "Open Gaming Agent",
+    "loop": "🎮 Live Game Data → 🎙️ Voice & RVC → 🧩 Open Plugin Actions",
+    "sub": "An Agent that actually helps gamers! Not another backseat screen-watcher: connects straight to live League & CS2 data and your PC rig, types and speaks hands-free without blocking vision or stealing focus, and wires games, voice, music, Bilibili livestreams, OBS & peripherals into one unified desk.",
     "ctaDownload": "Download Kotone",
-    "ctaFeatures": "See features",
-    "platform": "Windows 10 / 11 · x64",
+    "ctaExplore": "Explore Plugins",
+    "platform": "Windows 10 / 11 · x64 · Tauri 2 + Rust · Zero ads · No subscription markup",
     "stats": [
-      { "value": "Local by default", "label": "Online features are your choice" },
-      { "value": "Live streaming", "label": "Words as you speak" },
-      { "value": "Actively updated", "label": "Released · auto-updates" }
+      { "value": "8 + 9", "label": "Built-in + Marketplace plugins" },
+      { "value": "1 Key", "label": "DeepSeek BYOK · live daily cost" },
+      { "value": "0 Token", "label": "Sandboxed Luau automation" }
     ]
   },
   "why": {
     "kicker": "Why Kotone",
-    "title": "Mid-teamfight, your teammate pings you to call out. That's the moment.",
+    "title": "Mid-fight, mid-comms, mid-stream — your desk shouldn't be five separate apps.",
     "beforeTitle": "Before",
-    "before": "Stop playing → open chat → type → hit enter. You look up — your champion has been standing still for three seconds.",
+    "before": "Alt-tabbing to check builds, missing enemy Grievous Wounds, stopping to type callouts and getting caught; streamers juggling danmaku tools, song queues, OBS scenes, and voice changers across cluttered windows.",
     "afterTitle": "After",
-    "after": "Hold a hotkey, say “jungler bot side”. Release, and the words are already sent. Your fingers never left the keyboard.",
-    "beforeState": "+3s · standing still, getting hit",
-    "afterState": "✅ Received, sent ✨",
-    "tagline": "Kotone is communication that never interrupts — input inside the flow of the game, not outside of it."
+    "after": "Kotone runs silently beside your game: high-priority callouts for key enemy items & CS2 bomb timers, hold-to-speak straight into game chat, Bilibili SC song requests piped into NetEase Music, and OBS auto-clipping on highlights — hands never leave the keys.",
+    "beforeState": "Alt-tabbed · missed callouts · fragmented tools",
+    "afterState": "✅ Zero focus steal · real data · plugins linked ✨",
+    "tagline": "No backseat guesswork, no credit-draining paywalls — Kotone is an Open Gaming Agent that fuses live companion voice, zero-token automation, and open plugins inside your game flow."
   },
   "features": {
-    "kicker": "Features",
-    "title": "Every tool on the streaming desk, sharpened",
-    "sub": "Six pieces, all crafted around one rule: keep your hands on the keyboard.",
+    "kicker": "LOADOUT · CAPABILITIES",
+    "title": "An Open Gaming Agent loadout that actually gets things done",
+    "sub": "Built around live data, zero focus stealing, and cross-plugin orchestration.",
     "items": [
-      { "title": "Streaming transcription", "text": "Default X-ASR runs locally with bilingual punctuation as you speak; VAD voice-activity detection ships with the app." },
-      { "title": "Global hotkeys", "text": "Hold-to-talk or tap-to-toggle, bind any key; press again while the hint is showing to start the next line instantly." },
-      { "title": "Gaming glossary", "text": "100 League of Legends terms built in; new entries merge on update, your customizations and deletions never get lost." },
-      { "title": "Esports overlay", "text": "Card or capsule styles, fully draggable with saved position, click-through to the game; streaming engines render text live." },
-      { "title": "History & replay", "text": "Disable or clear history anytime. Enable audio saving to replay new recordings. Empty transcriptions are not sent and show a helpful message." },
-      { "title": "Local-first privacy", "text": "Recognition is local by default. Optional online ASR sends audio; AI processing sends relevant text to your chosen service. Audio saving is off by default." }
+      {
+        "icon": "radar",
+        "tag": "LIVE INTEL",
+        "title": "Live Match Data & Real-Time Intel",
+        "text": "League of Legends live data: 10-player stats, enemy completed items & first Grievous Wounds priority alerts, Lv.6/16 & Dragon/Baron timers, summoner spell tracking, counters, Arena/ARAM Augments, and one-key shoutouts. CS2 official Valve GSI scores & bomb countdown.",
+        "pills": ["LoL 10-Player Intel", "Item & Spell Timers", "CS2 Official GSI"]
+      },
+      {
+        "icon": "broadcast",
+        "tag": "STREAMER DESK",
+        "title": "Bilibili Live Co-Host & OBS Control",
+        "text": "Made for streamers & duo nights: live Bilibili danmaku, Super Chat (SC) & captain alerts, SC song requests piped straight to NetEase Music, plus AI chat co-host to avoid dead air. Controls OBS Studio (obs-websocket v5) for scene switching & highlight auto-clips.",
+        "pills": ["Bilibili SC → Music", "AI Stream Co-Host", "OBS Auto-Clipping"]
+      },
+      {
+        "icon": "wave",
+        "tag": "VOICE & RVC",
+        "title": "Voice Input, Live Translation & RVC",
+        "text": "Hold a hotkey to speak straight into game chat with per-game profiles & glossaries, key-blocking protection, profanity filter, AI polish & translation. Real-time sentence translation for foreign teammates, plus local RVC v2 voice conversion & VB-CABLE virtual mic.",
+        "pills": ["Game Glossaries & Filter", "Real-Time Translation", "Local RVC v2 + VB-CABLE"]
+      },
+      {
+        "icon": "wheel",
+        "tag": "COMPANION HUD",
+        "title": "Click-Through HUD & 60fps Wheel",
+        "text": "Transparent click-through overlay that avoids the minimap; single global speech queue where urgent alerts preempt chatter and pause when your mic is open. 60fps 4/6/8-sector radial wheel with game-aware presets, plus multi-persona & Character Card V2 support.",
+        "pills": ["Click-Through Overlay", "60fps Radial Wheel", "Character Card V2"]
+      },
+      {
+        "icon": "zap",
+        "tag": "VOICE CONFIG & LUAU",
+        "title": "Tune by Voice, Automate at 0 Tokens",
+        "text": "Skip nested menus: just say \"only alert enemy items and switch to danmaku\" — Kotone edits the right setting and pops a one-click Undo receipt. Deterministic cross-plugin rules run in a sandboxed Luau engine at millisecond speed with zero token cost.",
+        "pills": ["Voice Config + Undo", "Sandboxed Luau", "Zero Token Cost"]
+      },
+      {
+        "icon": "plug",
+        "tag": "OPEN PROTOCOL",
+        "title": "Open Plugin Hub & External Agents",
+        "text": "Built-in pure-Rust marketplace (zero Node.js, mirror-accelerated, hash-verified). Install 3rd-party packages or import standard MCP servers from Claude Desktop / VS Code; external agents like Claude & Codex can also drive Kotone via CLI or MCP.",
+        "pills": ["Standard MCP Import", "Rust Plugin SDK", "Claude / Codex CLI & MCP"]
+      }
     ]
   },
-  "modes": {
-    "kicker": "Interaction modes",
-    "title": "Four modes for every kind of teamfight",
-    "sub": "From hold-to-talk to one-shot to never-stopping — one of these is your rhythm.",
-    "items": [
+  "showcase": {
+    "kicker": "LIVE TELEMETRY · IN-GAME WORKFLOW",
+    "title": "See how Kotone v0.2 operates beside your game",
+    "sub": "Four live scenarios — match callouts, streamer desk orchestration, first-meet system checkup, and local voice & RVC pipeline.",
+    "panels": [
       {
-        "name": "Walkie-talkie",
-        "tag": "HOLD TO TALK",
-        "desc": "Hold to talk, release to send.",
-        "detail": "As direct as a radio: hold the hotkey, speak, release — it sends. No hesitation."
+        "code": "HUD 01 · LOL / CS2",
+        "badge": "Click-through · Zero focus steal",
+        "title": "Live Match Intel & Priority Callouts",
+        "rows": [
+          { "tag": "ANTI-HEAL", "tone": "pink", "text": "Enemy Jinx completed Mortal Reminder · Grievous Wounds active" },
+          { "tag": "SPELL CD", "tone": "cyan", "text": "Enemy Mid Flash down · 03:42 remaining before next Dragon fight" },
+          { "tag": "AUGMENTS", "tone": "violet", "text": "Recommended Augments: Back to Basics / Upgrade Infinity · +4.8% WR" }
+        ],
+        "foot": "Single speech queue · auto-mutes while you talk · CS2 GSI bomb countdown"
       },
       {
-        "name": "Voice recorder",
-        "tag": "DICTATION",
-        "desc": "Tap to start, tap to stop.",
-        "detail": "Tap to start, tap again to stop, then confirm the read-only preview to send the whole take."
+        "code": "HUD 02 · LIVE + OBS",
+        "badge": "Luau 0-Token Link",
+        "title": "Bilibili Live + NetEase Music + OBS Clips",
+        "rows": [
+          { "tag": "SC SONG", "tone": "pink", "text": "Captain ¥30 SC request → queued in NetEase Music with synced lyrics" },
+          { "tag": "CO-HOST", "tone": "cyan", "text": "Busy teamfight chat → Kotone replies in character to keep stream lively" },
+          { "tag": "OBS CLIP", "tone": "violet", "text": "Quadra-kill event fired → obs-websocket saved 30s replay buffer" }
+        ],
+        "foot": "Event-bus cross-plugin automation · no juggling four desktop windows"
       },
       {
-        "name": "One-shot",
-        "tag": "ONE-SHOT",
-        "desc": "Auto-stops and auto-sends when you're done.",
-        "detail": "Tap the hotkey to start. A natural pause ends transcription and sends; tap again if you need to end manually."
+        "code": "HUD 03 · FIRST MEET",
+        "badge": "1 DeepSeek Key",
+        "title": "Silent Hardware Checkup & One-Click Setup",
+        "rows": [
+          { "tag": "PREFLIGHT", "tone": "cyan", "text": "RTX 4070 + 165Hz display (stuck at 60Hz · 1-click fix) · Mouse accel off" },
+          { "tag": "LIBRARY", "tone": "violet", "text": "Detected League of Legends / CS2 / Genshin · enabling only what you play" },
+          { "tag": "READY", "tone": "pink", "text": "Side-button hotkey bound + ~5.5MB wake-word model · Today's cost $0.004" }
+        ],
+        "foot": "On-demand plugin toggles keep AI context lean · pay-as-you-go transparency"
       },
       {
-        "name": "Solo mode",
-        "tag": "SOLO · CONTINUOUS",
-        "desc": "Continuous listening — one phrase, one send, tap again to stop.",
-        "detail": "Tap to start continuous listening. VAD marks each sentence, sends it instantly, never stops. Casting, reading chat, calling shots — one flow. Tap again to stop.",
-        "badge": "The gem"
+        "code": "HUD 04 · VOICE + RVC",
+        "badge": "Local-First Engine",
+        "title": "Voice-to-Chat, Live Translation & RVC v2",
+        "rows": [
+          { "tag": "CAPSLOCK", "tone": "cyan", "text": "\"Jungler bot river no flash\" → LoL glossary + filter → sent to team chat" },
+          { "tag": "SIMUL", "tone": "violet", "text": "Foreign teammate speaking → live subtitle: \"Baron vision clear, force fight\"" },
+          { "tag": "RVC v2", "tone": "pink", "text": "Local DirectML voice changer active · VB-CABLE virtual mic routed" }
+        ],
+        "foot": "Local sherpa-onnx / X-ASR by default · optional AI polish & translation"
       }
     ],
-    "signalTitle": "No matter the mode, the signal chain underneath is always the same",
-    "signal": ["Start recording", "Speak", "Transcribe", "End by mode", "Confirm or send"],
-    "signalNote": "Recognition is local by default. Online ASR or AI processing sends the relevant audio or text to the service you select."
+    "note": "All overlays support opacity tuning, saved positions, and Esc / \"Stop\" instant clear"
   },
-  "proof": {
-    "kicker": "Gallery",
-    "title": "What you see is what you use · real app screenshots",
-    "items": [
-      { "img": "screenshot-welcome.webp", "label": "🚀 First-run wizard" },
-      { "img": "screenshot-voice.webp", "label": "🎤 General settings" },
-      { "img": "screenshot-config.webp", "label": "⚙️ Game adaptation" },
-      { "img": "screenshot-history.webp", "label": "🕘 History & replay" }
+  "plugins": {
+    "kicker": "PLUGIN HUB · ECOSYSTEM",
+    "title": "8 Built-in Out of the Box, 9 Official Marketplace Installs",
+    "sub": "Pure-Rust registry with zero Node.js dependencies, mirror acceleration, and hash verification. Only Game Library starts enabled to keep AI context clean — the rest toggle on demand during your first-meet setup.",
+    "filters": {
+      "all": "All Plugins (17)",
+      "builtin": "Built-in (8)",
+      "marketplace": "Marketplace (9)"
+    },
+    "builtinHeading": "Built-in Plugins · Ready Out of the Box",
+    "builtinNote": "Game Library starts ON by default; the other 7 activate on demand during onboarding so your agent stays fast and focused.",
+    "marketHeading": "Official Marketplace · One-Click In-App Install",
+    "marketNote": "Install straight from Plugins → Marketplace to connect streaming, recording, preflight checks, save backups & peripherals.",
+    "status": {
+      "defaultOn": "Default ON",
+      "onDemand": "Guided On-Demand",
+      "market": "1-Click Install"
+    },
+    "builtin": [
+      { "name": "Game Library", "defaultOn": true, "desc": "Auto-discovers Steam, WeGame, Epic, Battle.net & standalone titles; launches, focuses, and broadcasts game state." },
+      { "name": "League of Legends", "defaultOn": false, "desc": "Live 10-player stats, enemy completed items & Grievous Wounds alerts, summoner timers, counters & Arena/ARAM Augments." },
+      { "name": "CS2", "defaultOn": false, "desc": "Official Valve GSI integration for live scores, round states, personal KDA, and bomb countdown." },
+      { "name": "Voice Input", "defaultOn": false, "desc": "Hold-to-speak directly into game chat with auto-switching game profiles/glossaries, profanity filter, polish & translation." },
+      { "name": "Live Translation", "defaultOn": false, "desc": "Translates foreign teammates' voice comms sentence-by-sentence into your language in real time." },
+      { "name": "NetEase Cloud Music", "defaultOn": false, "desc": "Search tracks, daily recommendations, Private FM, playlists, queue control & synced scrolling lyrics." },
+      { "name": "Squad Voice", "defaultOn": false, "desc": "Local real-time RVC v2 AI voice changer, DSP effects, and virtual mic (VB-CABLE) so Kotone can speak in voice chat." },
+      { "name": "Genshin (BetterGI)", "defaultOn": false, "desc": "Drives local BetterGI full-auto dailies, task groups, or schedules and reports back when finished." }
     ],
-    "note": "Windows 10 / 11 · Interface evolves with releases"
+    "marketplace": [
+      { "name": "Bilibili Live Co-Host", "desc": "Live danmaku, Super Chat (SC), gift & captain events — supports voice readouts, SC song requests via NetEase Music & AI co-hosting." },
+      { "name": "OBS Control", "desc": "Connects to local OBS Studio (obs-websocket v5): switch scenes, toggle record/stream, and auto-save highlight replay clips." },
+      { "name": "Game Preflight Check", "desc": "Pure user-mode checkup: 1-click high-refresh recovery, Bluetooth HFP audio degradation, mouse accel/sticky keys, proxy conflicts & crash triage." },
+      { "name": "Save Time Machine", "desc": "Automatic single-player save snapshots, corrupted/empty/shrunk save detection, and 100% reversible rollback with overwrite protection." },
+      { "name": "Wireless Peripheral Battery", "desc": "Monitors wireless mice, headsets, Xbox / DualSense / DS4 controllers & Bluetooth batteries with low-battery & post-match charge alerts." },
+      { "name": "Heart Rate Monitor", "desc": "Dual-channel Bluetooth GATT strap & local HTTP heart-rate tracking for spikes and sustained highs — linkable to callouts or OBS clips." },
+      { "name": "Mobile Push Alerts", "desc": "Forwards game status, match summaries & key events to Bark, Feishu, DingTalk, Telegram, ServerChan, or custom Webhooks." },
+      { "name": "Steam", "desc": "Read-only local Steam scanner: installed games, playtime, recent sessions, and newly unlocked achievements." },
+      { "name": "Jev Decision Engine", "desc": "System-1 ultra-fast decision model for millisecond option selection and proactive companion timing gates." }
+    ],
+    "extTitle": "Open Extensibility · 3rd-Party Packages, MCP & External Agents",
+    "extItems": [
+      { "label": "3rd-Party & MCP Import", "text": "Install community plugin packages directly, paste JSON config, or import standard MCP servers from Claude Desktop & VS Code." },
+      { "label": "External Agent Access", "text": "Claude, Codex, and other external agents can invoke Kotone tools via CLI (kotone.exe <subcommand>) or MCP (kotone.exe mcp)." },
+      { "label": "Language-Agnostic Standard", "text": "Open plugin spec with an official Rust SDK (kotone-plugin). Unofficial APIs are clearly flagged under Risks & Permissions." }
+    ]
+  },
+  "onboarding": {
+    "kicker": "OBJECTIVE · READY IN 3 MINUTES",
+    "title": "One API key. Your first chat tunes the whole desk.",
+    "sub": "No sprawling setup wizards — Kotone quietly inspects your rig and installed games, then configures everything via clean interactive cards.",
+    "items": [
+      {
+        "icon": "key",
+        "tag": "OBJECTIVE 01 · BYOK",
+        "name": "One DeepSeek Key Powers the Stack",
+        "desc": "Chat, web search, online ASR/TTS, AI polish & translation unlocked together.",
+        "detail": "Zero subscription markup — pay directly for what you use, with live daily spend shown right inside the chat header."
+      },
+      {
+        "icon": "spark",
+        "tag": "OBJECTIVE 02 · FIRST MEET",
+        "name": "Proactive System Checkup & Setup Cards",
+        "desc": "Checks your rig, compliments your build, and sets up plugins in seconds.",
+        "detail": "On your first visit, Kotone silently checks hardware specs, refresh rate, mouse acceleration, proxy settings & installed games — then offers structured cards to enable built-in plugins, install marketplace picks, and bind hotkeys.",
+        "badge": "Signature"
+      },
+      {
+        "icon": "mic",
+        "tag": "OBJECTIVE 03 · VOICE ENTRY",
+        "name": "Always Within Reach, Hands on Keys",
+        "desc": "Side-button agent call, CapsLock game chat, or wake word.",
+        "detail": "Default Ctrl + ~ calls Kotone (great on a game-only mouse side button); hold CapsLock to speak into game chat; or turn on wake-word detection (~5.5 MB lightweight model downloaded directly via ModelScope mirror)."
+      },
+      {
+        "icon": "zap",
+        "tag": "OBJECTIVE 04 · ZERO-FRICTION",
+        "name": "Tune by Voice, Run Luau at 0 Tokens",
+        "desc": "Speak to adjust settings with Undo receipts; Luau handles reflexes.",
+        "detail": "In-game triggers and cross-plugin workflows run deterministically in sandboxed Luau at millisecond speed with zero token cost."
+      }
+    ],
+    "signalTitle": "From install to full Open Gaming Agent online",
+    "signal": ["Add DeepSeek Key", "Silent Rig Checkup", "1-Click Setup Cards", "Plugins + Luau Link", "Agent Online"],
+    "signalNote": "Windows 10 / 11 x64 installer with built-in auto-updates. Runs elevated by default so hotkeys & typing work inside admin games (toggleable in Settings → System)."
   },
   "privacy": {
-    "kicker": "Privacy",
-    "title": "Local by default. Online by choice.",
+    "kicker": "SERVER RULES · PRIVACY & SAFETY",
+    "title": "Local-first. Memory-transparent. Instant kill switch.",
+    "sub": "You stay in control: know what stays on your PC, inspect live RAM per model, and halt any action instantly.",
     "items": [
-      { "title": "Clear network boundaries", "text": "Default X-ASR runs locally. Optional online ASR sends audio; AI text processing and the 琴音 agent send your messages, recognized screen text and tool results to your selected service, and changing settings, deleting, or opening/closing a game asks you first by default." },
-      { "title": "Save only when enabled", "text": "Evaluation recordings and history audio are off by default. Text history can be disabled or cleared. Diagnostic packages are never uploaded automatically." },
-      { "title": "Open & auditable", "text": "Models, glossary, and privacy policy are all public and inspectable." }
+      {
+        "title": "Local-First & Clear Boundaries",
+        "text": "Local ASR (sherpa-onnx / X-ASR / Silero VAD), local OCR (PP-OCRv5), local RVC voice conversion & system TTS stay offline by default. Online services only receive data when you enable them."
+      },
+      {
+        "title": "Live Memory Readout & 1-Click Unload",
+        "text": "Hover or click the top-right CPU / RAM indicator to inspect main process, UI, plugin, and local ASR/OCR memory usage — stop & unload local models in one click (OCR auto-unloads after 5 min idle)."
+      },
+      {
+        "title": "Unified Permission Table",
+        "text": "Every tool and plugin is scoped across Read-Only / Local / Game / External permissions, asking confirmation before impactful actions and flagging unofficial interfaces under Risks & Permissions."
+      },
+      {
+        "title": "Esc / \"Stop\" Instant Kill Switch",
+        "text": "Say \"Stop\" anytime — or press Esc while Kotone interacts with a game — to immediately flush the speech queue, clear temporary overlays, release input locks, and halt running automations."
+      }
     ],
-    "links": ["Privacy policy PRIVACY.md", "Third-party models THIRD_PARTY_NOTICES.md"]
+    "links": [
+      { "label": "Privacy Policy · PRIVACY.md", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" },
+      { "label": "Security Policy · SECURITY.md", "href": "https://github.com/l1veIn/kotone/blob/main/SECURITY.md" },
+      { "label": "Third-Party Notices", "href": "https://github.com/l1veIn/kotone/blob/main/THIRD_PARTY_NOTICES.md" },
+      { "label": "Architecture & Plugin Docs", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" }
+    ]
   },
   "cta": {
-    "title": "Say it — send it, in one second.",
-    "sub": "Free · Open source · Actively updated · Windows 10 / 11 x64",
+    "title": "Bring an Open Gaming Agent to your desktop.",
+    "sub": "An Agent that actually helps gamers! Free · Open source · Windows 10 / 11 x64 · No subscription markup",
     "button": "Download Kotone",
-    "release": "See release notes",
     "github": "Browse GitHub",
-    "bubble": "Received, sent ✨"
+    "links": [
+      { "label": "Releases & SHA-256", "href": "https://github.com/l1veIn/kotone/releases" },
+      { "label": "Changelog", "href": "https://github.com/l1veIn/kotone/blob/main/CHANGELOG.md" },
+      { "label": "External Agent / MCP Guide", "href": "https://github.com/l1veIn/kotone/blob/main/docs/tool-service.md" }
+    ],
+    "bubble": "Rig checked, plugins ready ✨"
   },
   "footer": {
-    "tagline": "Say it. Don't wait a second.",
+    "tagline": "Open Gaming Agent · An Agent that actually helps gamers!",
     "cols": [
       {
         "title": "Product",
         "links": [
-          { "label": "Features", "href": "#features" },
-          { "label": "Get started", "href": "#workflow" },
-          { "label": "Gallery", "href": "#proof" },
+          { "label": "Capabilities", "href": "#features" },
+          { "label": "Live HUD", "href": "#showcase" },
+          { "label": "Plugins", "href": "#plugins" },
+          { "label": "Get Started", "href": "#workflow" },
           { "label": "Privacy", "href": "#privacy" }
         ]
       },
       {
         "title": "Resources",
         "links": [
-          { "label": "GitHub repo", "href": "https://github.com/l1veIn/kotone" },
+          { "label": "GitHub Repo", "href": "https://github.com/l1veIn/kotone" },
           { "label": "Releases", "href": "https://github.com/l1veIn/kotone/releases" },
           { "label": "Changelog", "href": "https://github.com/l1veIn/kotone/blob/main/CHANGELOG.md" },
-          { "label": "Docs & glossary", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" },
-          { "label": "Privacy policy", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" },
-          { "label": "Third-party notices", "href": "https://github.com/l1veIn/kotone/blob/main/THIRD_PARTY_NOTICES.md" }
+          { "label": "Documentation Index", "href": "https://github.com/l1veIn/kotone/blob/main/docs/README.md" },
+          { "label": "Plugin Standard", "href": "https://github.com/l1veIn/kotone/blob/main/docs/plugin-standard.md" },
+          { "label": "Tool Service & MCP", "href": "https://github.com/l1veIn/kotone/blob/main/docs/tool-service.md" },
+          { "label": "Privacy Policy", "href": "https://github.com/l1veIn/kotone/blob/main/PRIVACY.md" }
         ]
       }
     ],
-    "credits": "Local speech engines & models: sherpa-onnx · X-ASR · Silero VAD · upstream: FunASR / SenseVoice",
+    "credits": "Powered by: Tauri 2 · Rust · sherpa-onnx · X-ASR · PP-OCRv5 · mlua · rig · VB-CABLE",
     "brand": "Character & visuals by the RepoChan persona pipeline",
     "copyright": "© 2026 Kotone · l1veIn"
   }

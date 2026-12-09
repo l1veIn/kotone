@@ -1,16 +1,6 @@
 ---
 interface Props {
-  name:
-    | "wave"
-    | "switch"
-    | "bubble"
-    | "overlay"
-    | "replay"
-    | "shield"
-    | "radio"
-    | "mic"
-    | "zap"
-    | "music";
+  name: string;
 }
 const { name } = Astro.props;
 
@@ -25,6 +15,13 @@ const inner: Record<string, string> = {
   mic: `<rect x="9" y="2.5" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0" /><path d="M12 17.5V20M8.5 20h7" />`,
   zap: `<path d="M13 2.5 4.5 13.5H11l-1.2 8L18.5 10.5H12z" />`,
   music: `<path d="M9 18V5l10-2v13" /><circle cx="6.5" cy="18" r="2.5" /><circle cx="16.5" cy="16" r="2.5" />`,
+  radar: `<circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4.5" /><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l5.2-5.2" />`,
+  broadcast: `<rect x="3" y="5" width="18" height="12.5" rx="2" /><path d="M8.5 20.5h7M12 17.5v3" /><circle cx="8" cy="11" r="1.6" fill="currentColor" stroke="none" /><path d="M12 9.5h5M12 13h3.5" />`,
+  wheel: `<circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="3" /><path d="M12 3v6M12 15v6M4.2 7.5l5.2 3M14.6 13.5l5.2 3M19.8 7.5l-5.2 3M9.4 13.5l-5.2 3" />`,
+  plug: `<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0V8Z" /><path d="M12 16.5V21" />`,
+  key: `<circle cx="8.5" cy="12" r="4" /><path d="M12.5 12H21M18 12v3M21 12v2.5" />`,
+  spark: `<path d="M12 2.5 14.3 9.7 21.5 12 14.3 14.3 12 21.5 9.7 14.3 2.5 12 9.7 9.7Z" />`,
+  terminal: `<rect x="3" y="4.5" width="18" height="15" rx="2" /><path d="M7.5 9.5 10.5 12l-3 2.5M12.5 14.5h4" />`,
 };
 ---
 

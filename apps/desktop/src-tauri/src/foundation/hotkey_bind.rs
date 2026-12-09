@@ -514,6 +514,7 @@ mod tests {
     #[test]
     fn lol_shout_presets_are_automations_now() {
         let mut settings = Settings::default();
+        settings.plugins.entry("lol".into()).or_default().enabled = Some(true);
         let mut old = settings.clone();
         old.hotkeys
             .bindings
@@ -550,7 +551,10 @@ mod tests {
     /// 里没有的说不准（下次启动再看）。
     #[test]
     fn only_tools_a_program_can_call_become_automations() {
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        for id in ["music", "lol"] {
+            settings.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
         let catalog = catalog(&settings);
         let kind = |tool: &str| program_kind(&settings, &catalog, tool);
         // 第 4 步 4a：网易云的放歌工具改叫 music.player

@@ -100,6 +100,7 @@ const ASK_EFFECTS: &[(&str, &str)] = &[
     ("speaks-to-teammates", "会用麦克风对游戏里的队友说话"),
     ("writes-skills", "会修改技能"),
     ("writes-soul", "会修改琴音的人格（SOUL.md）"),
+    ("installs-plugin", "会从官方插件市场下载并安装插件"),
     // ADR 038 第 3.5 步：照 LeagueAkari 操作英雄联盟客户端（有封号风险，LeagueAkari #523）
     (
         "controls-game-client",

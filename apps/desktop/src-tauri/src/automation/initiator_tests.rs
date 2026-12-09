@@ -59,11 +59,17 @@ fn claude() -> Caller {
     Caller::external_connection("Claude", "c-claude")
 }
 
+/// 英雄联盟开着（v0.2 起默认关，由引导按需开启）。
+fn lol_on() -> Settings {
+    let mut settings = Settings::default();
+    settings.plugins.entry(LOL.into()).or_default().enabled = Some(true);
+    settings
+}
+
 /// 英雄联盟带的一条自动化（照启动时那样记成实例）。
 fn shout(home: &tempfile::TempDir) -> Automation {
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let bundles =
-        super::bundled::tests::builtin_bundles_for(&Settings::default(), &table_with(None, &[]));
+    let bundles = super::bundled::tests::builtin_bundles_for(&lol_on(), &table_with(None, &[]));
     library.set_bundles(bundles).unwrap();
     library.get(&format!("{LOL}.{FLASH}")).expect("记成了实例")
 }
@@ -129,7 +135,7 @@ impl Host {
         Arc::new(Self {
             caller,
             initiators,
-            rules: ToolRules::of(Settings::default()).for_plugin(LOL, table.clone()),
+            rules: ToolRules::of(lol_on()).for_plugin(LOL, table.clone()),
             table,
             called: kotone_script::library::tools_called(source).unwrap(),
             did: Mutex::default(),

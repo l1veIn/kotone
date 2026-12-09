@@ -25,6 +25,7 @@
   import CallKotoneButton from "../../../../lib/components/CallKotoneButton.svelte";
   import AskQuotaCard from "../../../../lib/agentChat/AskQuotaCard.svelte";
   import KeyRequestCard from "../../../../lib/agentChat/KeyRequestCard.svelte";
+  import UserQuestionCard from "../../../../lib/agentChat/UserQuestionCard.svelte";
   import PermissionMenu from "../../../../lib/agentChat/PermissionMenu.svelte";
   import ModelMenu from "../../../../lib/agentChat/ModelMenu.svelte";
   import UsagePanel from "../../../../lib/agentChat/UsagePanel.svelte";
@@ -39,7 +40,6 @@
   import KotoneAvatar from "../../../../lib/components/KotoneAvatar.svelte";
   import { avatarLetter, customAvatar, roleFaces } from "../../../../lib/stores/avatar";
   import RightSidebar from "../../../../lib/agentChat/RightSidebar.svelte";
-  import ReadyChecklist from "../../../../lib/agentChat/ReadyChecklist.svelte";
   import { chatNarrow, RIGHT_SIDEBAR_MIN_CHAT } from "../../../../lib/stores/rightSidebar";
 
   let { ready, active, connections, modelRequest = 0, onOpenTalk, onOpenConnections, onKeyConnected }: {
@@ -136,11 +136,17 @@
     finally { stopping = false; }
   }
 
-  // 引导结束后放好“你能做什么？”等：只预填进输入框，玩家自己点发送（D2）。
+  // 引导结束后自动触发首次见面把脉引导（autoSend = true），其余场景只预填进输入框。
   $effect(() => {
-    const text = $pendingPrompt;
-    if (!text || !ready) return;
+    const pending = $pendingPrompt;
+    if (!pending || !ready) return;
     pendingPrompt.set(null);
+    const text = typeof pending === "string" ? pending : pending.text;
+    const autoSend = typeof pending !== "string" && !!pending.autoSend;
+    if (autoSend && isTauri && !inputBusy) {
+      void submit(text);
+      return;
+    }
     draft = text;
     queueMicrotask(() => textarea?.focus());
   });
@@ -165,6 +171,9 @@
   <div class="space-y-2">
     {#each chat.keyRequests as request (request.requestId)}
       <KeyRequestCard {request} />
+    {/each}
+    {#each chat.userQuestions as request (request.requestId)}
+      <UserQuestionCard {request} />
     {/each}
     {#each chat.askQuotas as request (request.id)}
       <AskQuotaCard {request} onDecide={(id, decision) => chat.decideAskQuota(id, decision)} />
@@ -229,8 +238,7 @@
       {#if chat.loadError}<p role="alert" class="m-0 text-xs text-destructive">{chat.loadError}</p>{/if}
     </div>
   {/if}
-  <!-- 还没有能用的连接时下面是 Key 卡片（第一步），这一块等她能回答再出现 -->
-  {#if ready}<ReadyChecklist {connections} {onOpenTalk} />{/if}
+  <!-- ReadyChecklist 已移除：改由首次填完 Key 后琴音主动把脉与配置引导接管 -->
 
   {#if !ready && empty}
     <!-- 没有 AI 连接（W5）：和引导里的“填 Key”是同一个组件 -->

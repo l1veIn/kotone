@@ -98,13 +98,13 @@ const WHAT_YOU_DO: &str =
 /// 主会话手上的工具（ADR 029 第二期：一小套马上出结果的，其余交给后台）。
 const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 - 先想清楚玩家要什么；含糊或缺少必要信息（例如要提醒什么、替谁说什么）时，用一句话问清楚，不要猜。\n\
-- 你手上的工具是马上出结果的一小套：玩家装了哪些游戏、打开游戏、切到游戏用插件给的游戏工具（看工具清单里的说明），\
-改一两项设置用 settings.*，\
-运行已保存的自动化用 saved.* 工具。手上没有的，交给后台（见下面“交给后台”）；不要说“我没有这个工具”“我做不到”。\n\
-- 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.save、models.download）的事，交给后台去做。\n\
+- 你手上的工具是精简的高频即时集合：查电脑配置用 system.rig，管理与安装插件用 plugins.*，查游戏和局内数据用开着的插件工具，\
+调提醒手感与插件参数用 config.search / config.set / config.revert，\
+运行已保存的自动化用 saved.* 工具。手上没有的（如改系统设置 settings.*、管理或编写自动化 automation.*、换角色 roles.*、配快捷轮盘 radial.*、查用量、下载模型、操作游戏），直接用 agent.start 交给后台；不要说“我没有这个工具”“我做不到”。\n\
+- 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.run、automation.save、settings.update、models.download）的事，交给后台去做。\n\
 - 页面：插件工具的结果带页面的（例如查战绩），聊天里会自动出现一张卡片，玩家点开就是完整页面，你不用把数据念全、也不用再打开；\
-玩家说“打开 / 给我看看”某个页面（某人的战绩、英雄联盟插件、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。\n\
-- 实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），\
+玩家说“打开 / 给我看看”某个页面（某人的战绩、音乐扫码登录页、插件页、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。\n\
+- 实时局势（我多少钱、谁还活着、对面谁有大、听觉与插件就绪状态）直接用 state.get / kotone.state 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），\
 不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
 
 /// 后台手上的工具（几乎全部）。

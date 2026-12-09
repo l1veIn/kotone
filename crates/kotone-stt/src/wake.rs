@@ -19,7 +19,50 @@ const DECODER: &str = "decoder-epoch-12-avg-2-chunk-16-left-64.onnx";
 const JOINER: &str = "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx";
 const TOKENS: &str = "tokens.txt";
 
-/// 唤醒模型清单（不在语音识别模型列表里，只给唤醒用）。
+/// 唤醒模型清单（魔搭官方 pkufool 仓库，逐文件直下仅 ~5.5 MB，国内直连；默认优先使用）。
+/// 固定到不可变提交 f360c3af…，逐文件校验 SHA-256。
+pub static KWS_MODEL_MODELSCOPE: MultiFileModel = MultiFileModel {
+    id: KWS_MODEL_ID,
+    engine_id: "kws",
+    display_name: "唤醒词检测（WenetSpeech 3.3M · 魔搭）",
+    dir: KWS_DIR,
+    files: &[
+        ModelFile {
+            name: ENCODER,
+            url: "https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/f360c3af05b218887669bf03d69d63042a1cd4e6/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            sha256: Some("017af32f2c0138f931d05fbc009ee864295e910aff304f77d2f563815fc834fb"),
+            size_bytes: 4_807_159,
+        },
+        ModelFile {
+            name: DECODER,
+            url: "https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/f360c3af05b218887669bf03d69d63042a1cd4e6/decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+            sha256: Some("bb3d8640cc6a495088707173bc1707a8a4ffe014594fc9adcba8389e27d0339f"),
+            size_bytes: 675_349,
+        },
+        ModelFile {
+            name: JOINER,
+            url: "https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/f360c3af05b218887669bf03d69d63042a1cd4e6/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+            sha256: Some("431de10b554f134ef8af320feea2db337e641290449a3d3f6cb6e5f5fd2c9c3d"),
+            size_bytes: 65_208,
+        },
+        ModelFile {
+            name: TOKENS,
+            url: "https://www.modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01/resolve/f360c3af05b218887669bf03d69d63042a1cd4e6/tokens.txt",
+            sha256: Some("72316508d9119696145abc6f1f8cdc46287535c34e5ce7e595f845cb1499cf2e"),
+            size_bytes: 1_627,
+        },
+    ],
+    archive: None,
+    file_mirrors: &[],
+    archive_mirrors: &[],
+    remote_names: &[],
+    io: crate::model::ModelIo::Streaming,
+    backend: crate::model::ModelBackend::Sherpa,
+    recipe: crate::model::ModelRecipe::ZipformerTransducer,
+    config_schema: &[],
+};
+
+/// 唤醒模型清单（GitHub Releases 官方整包，作为回退源或仅官方源模式使用）。
 pub static KWS_MODEL: MultiFileModel = MultiFileModel {
     id: KWS_MODEL_ID,
     engine_id: "kws",
@@ -75,17 +118,44 @@ pub fn kws_model_ready() -> bool {
     kws_model_ready_in(&kws_model_dir())
 }
 
-fn kws_model_ready_in(dir: &Path) -> bool {
-    KWS_MODEL.files.iter().all(|f| {
+fn matches_manifest(dir: &Path, model: &MultiFileModel) -> bool {
+    model.files.iter().all(|f| {
         std::fs::metadata(dir.join(f.name))
             .map(|m| m.len() == f.size_bytes)
             .unwrap_or(false)
     })
 }
 
+fn kws_model_ready_in(dir: &Path) -> bool {
+    matches_manifest(dir, &KWS_MODEL_MODELSCOPE) || matches_manifest(dir, &KWS_MODEL)
+}
+
 /// 下载唤醒模型（阻塞；与其它模型下载共用互斥与取消）。
+/// 默认（Auto / Mirror）优先从魔搭直下 4 个文件（仅 ~5.5 MB），Auto 失败时自动回退到 GitHub 官方整包。
 pub fn download_kws_model(progress: crate::download::Progress<'_>) -> Result<(), String> {
-    crate::model::download_model(&KWS_MODEL, progress)
+    let source = kotone_core::settings::load().download.source;
+    match source {
+        kotone_core::settings::DownloadSource::Official => {
+            crate::model::download_model(&KWS_MODEL, progress)
+        }
+        kotone_core::settings::DownloadSource::Mirror => {
+            crate::model::download_model(&KWS_MODEL_MODELSCOPE, progress)
+        }
+        kotone_core::settings::DownloadSource::Auto => {
+            match crate::model::download_model(&KWS_MODEL_MODELSCOPE, progress) {
+                Ok(()) => Ok(()),
+                Err(ms_err) => {
+                    if ms_err.contains("已取消") {
+                        return Err(ms_err);
+                    }
+                    kotone_core::log::log(&format!(
+                        "wake: 魔搭下载唤醒模型失败，回退到 GitHub 官方包：{ms_err}"
+                    ));
+                    crate::model::download_model(&KWS_MODEL, progress)
+                }
+            }
+        }
+    }
 }
 
 /// 预置唤醒词：(配置值, 显示名, token 序列)。
@@ -203,6 +273,7 @@ mod tests {
 
     #[test]
     fn readiness_checks_every_file_size() {
+        // GitHub 官方整包导出
         let dir = tempfile::tempdir().unwrap();
         assert!(!kws_model_ready_in(dir.path()));
         for f in KWS_MODEL.files {
@@ -211,6 +282,18 @@ mod tests {
         assert!(kws_model_ready_in(dir.path()));
         std::fs::write(dir.path().join(TOKENS), b"short").unwrap();
         assert!(!kws_model_ready_in(dir.path()));
+
+        // 魔搭官方 pkufool 逐文件导出
+        let ms_dir = tempfile::tempdir().unwrap();
+        for f in KWS_MODEL_MODELSCOPE.files {
+            std::fs::write(ms_dir.path().join(f.name), vec![0u8; f.size_bytes as usize]).unwrap();
+        }
+        assert!(kws_model_ready_in(ms_dir.path()));
+        assert_eq!(KWS_MODEL_MODELSCOPE.files.len(), 4);
+        assert!(KWS_MODEL_MODELSCOPE
+            .files
+            .iter()
+            .all(|f| f.url.starts_with("https://www.modelscope.cn/") && f.sha256.is_some()));
     }
 
     /// 真实模型冒烟：`KOTONE_KWS_TEST_DIR` 指向解开的模型目录、`KOTONE_KWS_TEST_WAV` 指向

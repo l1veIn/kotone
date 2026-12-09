@@ -603,7 +603,8 @@ mod tests {
                 .unwrap_err()
         };
         const PASSED: &str = "插件桥还没起来";
-        let on = Settings::default();
+        let mut on = Settings::default();
+        on.plugins.entry("lol".into()).or_default().enabled = Some(true);
         for uri in [
             "ui://lol/home",
             "ui://lol/match",
@@ -616,11 +617,9 @@ mod tests {
 
         let source_off = |source: &str| {
             let mut s = Settings::default();
-            s.plugins
-                .entry("lol".into())
-                .or_default()
-                .sources
-                .insert(source.into(), false);
+            let p = s.plugins.entry("lol".into()).or_default();
+            p.enabled = Some(true);
+            p.sources.insert(source.into(), false);
             s
         };
         let no_client = source_off("client");

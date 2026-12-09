@@ -171,8 +171,8 @@ pub const BUILTINS: &[Builtin] = &[
         background_only: kotone_plugin_lol::tools::BACKGROUND_ONLY,
         // 带玩家名、别人写的字的（以前老工具说明的 untrusted）
         untrusted: kotone_plugin_lol::tools::UNTRUSTED_TOOLS,
-        // 以前的老清单 enabled_by_default = true
-        enabled_by_default: true,
+        // v0.2 引导按需开启：默认关，降低新用户主会话冷启动上下文，首次见面引导按检测到的游戏打开
+        enabled_by_default: false,
         // 以前的推送（开局战绩、这局总结、今天的状态、选英雄、三选一、局内提醒……）和四条一键喊话（第 4 步 8b）
         automations: kotone_plugin_lol::AUTOMATIONS,
         messages: kotone_plugin_lol::MESSAGES,
@@ -204,8 +204,8 @@ pub const BUILTINS: &[Builtin] = &[
         // 以前 cs2.state / cs2.rounds 马上返回、进主会话；只给页面的 status / cfg 以前没标马上返回（不进主会话，照旧）
         background_only: &[kotone_plugin_cs2::TOOL_STATUS, kotone_plugin_cs2::TOOL_CFG],
         untrusted: &[],
-        // 以前的老清单 enabled_by_default = true（ADR 036 D9：缺省就收）
-        enabled_by_default: true,
+        // v0.2 引导按需开启：默认关，降低新用户主会话冷启动上下文，首次见面引导按检测到的游戏打开
+        enabled_by_default: false,
         automations: kotone_plugin_cs2::AUTOMATIONS,
         messages: kotone_plugin_cs2::MESSAGES,
         skills: kotone_plugin_cs2::SKILLS,
@@ -246,6 +246,7 @@ pub const BUILTINS: &[Builtin] = &[
             "game-library.update",
         ],
         untrusted: &[],
+        // 唯一默认开启的内置插件：首次见面引导需要用它扫本机已安装游戏
         enabled_by_default: true,
         automations: kotone_plugin_game_library::AUTOMATIONS,
         messages: kotone_plugin_game_library::MESSAGES,
@@ -302,7 +303,8 @@ pub const BUILTINS: &[Builtin] = &[
             "voice-input.send",
         ],
         untrusted: &[],
-        enabled_by_default: true,
+        // v0.2 引导按需开启：默认关，首次见面引导按需开启（也驱动游戏内聊天发送）
+        enabled_by_default: false,
         // “语音输入”和四条附带的（ADR 070 第 2 期）
         automations: kotone_plugin_voice_input::AUTOMATIONS,
         messages: kotone_plugin_voice_input::MESSAGES,
@@ -394,8 +396,8 @@ pub const BUILTINS: &[Builtin] = &[
             kotone_plugin_music::TOOL_PLAYER,
             kotone_plugin_music::TOOL_LYRICS,
         ],
-        // 放歌以前一直都在（老清单 enabled_by_default = true）
-        enabled_by_default: true,
+        // v0.2 引导按需开启：默认关，首次见面引导按需开启并协助登录
+        enabled_by_default: false,
         // 登录过期提醒（以前的 login 推送）
         automations: kotone_plugin_music::AUTOMATIONS,
         messages: kotone_plugin_music::MESSAGES,
@@ -501,8 +503,8 @@ pub const BUILTINS: &[Builtin] = &[
             kotone_plugin_interpreter::TOOL_PROCESSES,
         ],
         untrusted: &[],
-        // 以前的老清单 enabled_by_default = true（同传以前一直能用）
-        enabled_by_default: true,
+        // v0.2 引导按需开启：默认关，首次见面引导按需开启
+        enabled_by_default: false,
         automations: kotone_plugin_interpreter::AUTOMATIONS,
         messages: kotone_plugin_interpreter::MESSAGES,
         skills: kotone_plugin_interpreter::SKILLS,
@@ -1587,8 +1589,14 @@ mod tests {
             (hers, automation, external)
         };
         let mut settings = kotone_core::settings::Settings::default();
+        assert_eq!(count(&settings), (0, 0, 0), "默认关着，哪儿都没有");
+        settings
+            .plugins
+            .entry("voice-input".into())
+            .or_default()
+            .enabled = Some(true);
         // 第 2 期加了重发（voice-input.resend），阶段 3B 加了 channel.next（全三方）、channel.current（她+自动化）、send（她+外部）
-        assert_eq!(count(&settings), (14, 12, 13), "默认开着");
+        assert_eq!(count(&settings), (14, 12, 13), "开了以后全三方都拿到");
         settings
             .plugins
             .entry("voice-input".into())
@@ -1611,21 +1619,16 @@ mod tests {
     /// 也关）。插件页的开关（老表的清单）和新宿主（`DesktopServices::plugin_enabled`）都照 [`Builtin::enabled_by_default`]。
     #[test]
     fn builtins_keep_their_old_default_switch() {
-        // 语音输入（ADR 070 第 1 期）：以前是本体的文字处理、识别记录（一直都在），迁过来也开着；游戏语音（第 4 步 3b）老清单是
-        // 关，迁过来也关；网易云音乐（第 4 步 4a）老清单是开，迁过来也开；原神（第 4 步 5a）老清单是关，迁过来也关
+        // v0.2 起只有游戏库默认开（首次见面引导要用它扫游戏）；其余内置插件全部默认关，由首次见面引导按需开启
         let expected: &[(&str, bool)] = &[
-            // 英雄联盟（第 4 步 8d-2b）老清单是开（`enabled_by_default = true`），迁过来也开；排在最前面（插件页照旧第一个）
-            ("lol", true),
-            // CS2（第 4 步 7a）老清单是开（ADR 036 D9：缺省就收），迁过来也开；排在最前面（插件页照旧在 LoL 后面、游戏库前面）
-            ("cs2", true),
+            ("lol", false),
+            ("cs2", false),
             ("game-library", true),
-            ("voice-input", true),
+            ("voice-input", false),
             ("game-voice", false),
-            ("music", true),
-            // 原神（第 4 步 5a）老清单是关（要玩家自己装了 BetterGI），迁过来也关
+            ("music", false),
             ("genshin", false),
-            // 同传（第 4 步 6a）老清单是开（同传以前一直能用），迁过来也开
-            ("interpreter", true),
+            ("interpreter", false),
         ];
         let actual: Vec<(String, bool)> = BUILTINS
             .iter()
@@ -1675,9 +1678,12 @@ mod tests {
                 .map(|k| (k.plugin, k.info.name))
                 .collect()
         };
-        // 网易云音乐（第 4 步 4a）默认开：以前清单 [agent] 的那条规矩成了它的技能；同传（第 4 步 6b）默认开，同样；CS2（第 4 步
-        // 7a）默认开，同样；英雄联盟（第 4 步 8d-2b）默认开，同样（以前清单 [agent] 的概览和规矩，8d-2a 写成了技能）
+        // v0.2 起只有游戏库默认开，其余内置插件均默认关，按需打开才有对应技能
         let it = |id: &str| (id.to_string(), id.to_string());
+        assert_eq!(names(&settings), [it("game-library")]);
+        for id in ["lol", "cs2", "voice-input", "music", "interpreter"] {
+            settings.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
         assert_eq!(
             names(&settings),
             [

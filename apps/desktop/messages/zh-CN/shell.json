@@ -99,7 +99,7 @@
   "shell_titlebar_maximize": "最大化",
   "shell_titlebar_close": "关闭",
   "shell_onboarding_call_key_conflict_toast": "呼叫键和{conflict}相同，请换一个",
-  "shell_onboarding_first_prompt": "你能做什么？",
+  "shell_onboarding_first_prompt": "初次见面！请先按 kotone-first-meet 技能帮我看看这台电脑的配置和已装游戏，顺手把把脉，再问问我的习惯帮我把插件、热键和模型都配好吧。",
   "shell_onboarding_save_call_key_failed": "保存呼叫键失败：{error}",
   "shell_onboarding_dialog_label": "Kotone 引导",
   "shell_onboarding_hero_alt": "Kotone 张开双臂欢迎你",

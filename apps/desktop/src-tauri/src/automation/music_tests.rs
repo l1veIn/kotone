@@ -215,6 +215,17 @@ impl ScriptHost for CardHost {
     }
 }
 
+/// 网易云音乐开着（v0.2 起默认关，由引导按需开启）。
+fn on() -> Settings {
+    let mut settings = Settings::default();
+    settings
+        .plugins
+        .entry(music::ID.into())
+        .or_default()
+        .enabled = Some(true);
+    settings
+}
+
 /// 验收：和以前的推送同一张卡片——过期了一张（插件的“登录过期”卡片、`{stage: "expired"}`、key 是这一次过期的编号），同一次
 /// 过期再来（这一次启动里补发、Kotone 重启以后）还是同一个 key；登好了同一个 key 原地变成 `{stage: "done", nickname}`；
 /// 没过期时登好了什么都不放；不给她留说明。实例默认开（以前的推送默认开）。
@@ -223,7 +234,7 @@ fn the_login_card_is_the_same_as_the_old_push() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let auto = synced(&library, &host, &Settings::default(), "login-expired");
+    let auto = synced(&library, &host, &on(), "login-expired");
     let listed = super::automation_json(&auto, false);
     assert_eq!(listed["instance"]["plugin"], music::ID);
     assert_eq!(
@@ -288,7 +299,7 @@ fn a_long_nickname_is_clipped_in_the_summary_only() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let auto = synced(&library, &host, &Settings::default(), "login-expired");
+    let auto = synced(&library, &host, &on(), "login-expired");
     let run = Arc::new(CardHost::default());
     let long = "琴".repeat(60);
     let event = Event::new(music::EVENT_LOGGED_IN, Caller::plugin(music::ID))
@@ -322,7 +333,7 @@ fn no_card_when_the_automation_or_the_plugin_is_off() {
     assert!(!run.on(&plugin_off, &expired(T)));
     assert!(run.cards().is_empty());
 
-    let auto = synced(&library, &host, &Settings::default(), "login-expired");
+    let auto = synced(&library, &host, &on(), "login-expired");
     let disabled = library.set_instance(&auto.id, Some(false), None).unwrap();
     assert!(!run.on(&disabled, &expired(T)));
     assert!(!run.on(&disabled, &logged_in(Some(T), T + 1)));
@@ -361,7 +372,7 @@ fn the_login_needed_card_is_one_per_round_and_turns_into_logged_in() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let auto = synced(&library, &host, &Settings::default(), "login-needed");
+    let auto = synced(&library, &host, &on(), "login-needed");
     let listed = super::automation_json(&auto, false);
     assert_eq!(listed["instance"]["plugin"], music::ID);
     assert_eq!(listed["instance"]["enabled"], true, "默认开");
@@ -416,7 +427,7 @@ fn the_login_needed_card_is_one_per_round_and_turns_into_logged_in() {
     assert_eq!(replay.cards(), run.cards());
 
     // “登录过期提醒”不管“要登录”的事
-    let expired_auto = synced(&library, &host, &Settings::default(), "login-expired");
+    let expired_auto = synced(&library, &host, &on(), "login-expired");
     assert!(!run.on(&expired_auto, &needed(T)));
     tauri::async_runtime::block_on(host.shutdown());
 }
@@ -436,7 +447,7 @@ fn no_login_needed_card_when_the_automation_or_the_plugin_is_off() {
     assert!(!run.on(&plugin_off, &needed(T)));
     assert!(run.cards().is_empty());
 
-    let auto = synced(&library, &host, &Settings::default(), "login-needed");
+    let auto = synced(&library, &host, &on(), "login-needed");
     let disabled = library.set_instance(&auto.id, Some(false), None).unwrap();
     assert!(!run.on(&disabled, &needed(T)));
     assert!(!run.on(&disabled, &logged_in_after_needed(T, T + 1)));
@@ -455,7 +466,7 @@ fn the_music_automations_never_bind_the_game_window() {
     assert!(music::AUTOMATIONS.len() >= 2);
     for (file, _) in music::AUTOMATIONS {
         let name = file.strip_suffix(".luau").unwrap();
-        let auto = synced(&library, &host, &Settings::default(), name);
+        let auto = synced(&library, &host, &on(), name);
         let source = program(&auto);
         let uses = kotone_script::library::ProgramUses::of(&source);
         assert!(!uses.window, "{name} 不绑游戏窗口");

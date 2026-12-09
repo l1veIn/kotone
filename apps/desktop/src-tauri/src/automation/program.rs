@@ -1636,7 +1636,11 @@ mod tests {
     /// 只读模式下放歌被拒。
     #[test]
     fn which_tools_a_running_program_may_call() {
-        let rules = ToolRules::of(Settings::default());
+        let mut settings = Settings::default();
+        for id in ["music", "lol"] {
+            settings.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
+        let rules = ToolRules::of(settings);
         let called: Vec<String> = [
             "music.player",
             "ocr.recognize",
@@ -1689,6 +1693,7 @@ mod tests {
             .unwrap_err()
             .contains("临时程序"));
         let mut settings = Settings::default();
+        settings.plugins.entry("music".into()).or_default().enabled = Some(true);
         settings.agent.permissions.mode = kotone_core::agent::Mode::ReadOnly;
         assert!(program_tool(
             &called,
@@ -1714,8 +1719,12 @@ mod tests {
 
     impl FakeHost {
         fn new(source: &str, confirmed: Option<Confirmed>, reply: Value) -> Self {
+            let mut settings = Settings::default();
+            for id in ["music", "lol"] {
+                settings.plugins.entry(id.into()).or_default().enabled = Some(true);
+            }
             Self {
-                rules: ToolRules::of(Settings::default()),
+                rules: ToolRules::of(settings),
                 called: tools_called(source).unwrap(),
                 confirmed,
                 reply,
@@ -1830,7 +1839,9 @@ mod tests {
         let source = automation.action.source();
         let uses = automation.action.uses();
         assert!(!uses.window && !uses.asks, "不用游戏窗口、不会叫她");
-        let rules = ToolRules::of(Settings::default());
+        let mut settings = Settings::default();
+        settings.plugins.entry("music".into()).or_default().enabled = Some(true);
+        let rules = ToolRules::of(settings);
         let lines = rules.lines(&automation);
         assert_eq!(
             lines

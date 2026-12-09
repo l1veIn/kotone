@@ -441,5 +441,18 @@
   "chat_ask_quota_status_allowed_once": "Allowed once",
   "chat_ask_quota_status_lifted_today": "Limit lifted today",
   "chat_ask_quota_status_kept": "Limit kept",
-  "chat_ask_quota_failed": "Action failed: {error}"
+  "chat_ask_quota_failed": "Action failed: {error}",
+  "chat_tool_label_ask_user": "Ask you a few questions",
+  "chat_tool_label_system_rig": "Check PC hardware",
+  "chat_tool_label_plugins_list": "List plugins",
+  "chat_tool_label_plugins_market": "Browse plugin marketplace",
+  "chat_tool_label_plugins_install": "Install marketplace plugin",
+  "chat_tool_label_plugins_set_enabled": "Toggle plugin",
+  "chat_user_question_default_title": "{name} wants to check a few things first",
+  "chat_user_question_multi_hint": "(select all that apply)",
+  "chat_user_question_other_label": "Other (type your own)",
+  "chat_user_question_other_placeholder": "Write your thoughts or preferences…",
+  "chat_user_question_skip": "Skip for now",
+  "chat_user_question_submitting": "Submitting…",
+  "chat_user_question_submit": "Confirm"
 }

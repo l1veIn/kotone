@@ -485,11 +485,62 @@ export async function agentSubmitKey(request: KeyRequest, apiKey: string | null)
   return invoke("agent_submit_key", { requestId: request.requestId, provider: request.provider, connectionId: request.connectionId || null, apiKey });
 }
 
+/** 琴音在主会话发起的结构化问答卡片（ask_user）。 */
+export interface UserQuestionOption {
+  label: string;
+  description?: string | null;
+}
+export interface UserQuestionItem {
+  id: string;
+  header?: string | null;
+  question: string;
+  multiSelect: boolean;
+  allowOther: boolean;
+  options: UserQuestionOption[];
+}
+export interface UserQuestionRequest {
+  requestId: string;
+  conversationId: string;
+  title?: string | null;
+  questions: UserQuestionItem[];
+}
+export interface UserQuestionAnswer {
+  id: string;
+  question: string;
+  selected: string[];
+  otherText?: string;
+}
+export async function subscribeUserQuestions(
+  onRequest: (request: UserQuestionRequest) => void,
+  onResolved: (requestId: string) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri) return () => {};
+  const a = await listen<UserQuestionRequest>("kotone://agent-user-question", (e) => onRequest(e.payload));
+  const b = await listen<{ requestId: string }>("kotone://agent-user-question-resolved", (e) => onResolved(e.payload.requestId));
+  return () => { a(); b(); };
+}
+export async function agentPendingQuestions(): Promise<UserQuestionRequest[]> {
+  return isTauri ? invoke("agent_pending_questions") : [];
+}
+export async function agentAnswerQuestion(
+  requestId: string,
+  answers: UserQuestionAnswer[] | null,
+): Promise<{ answered: boolean }> {
+  if (!isTauri) throw new Error(PREVIEW_ERROR);
+  return invoke("agent_answer_question", { requestId, answers });
+}
+
 // ---------- 展示 ----------
 
 /** 工具名的中文说明（卡片标题用；没有的显示原名）。 */
 const toolLabels: Record<string, string> = {
   "tools.find": m.chat_tool_label_tools_find(),
+  ask_user: m.chat_tool_label_ask_user(),
+  "system.rig": m.chat_tool_label_system_rig(),
+  "plugins.list": m.chat_tool_label_plugins_list(),
+  "plugins.market": m.chat_tool_label_plugins_market(),
+  "plugins.install": m.chat_tool_label_plugins_install(),
+  "plugins.set_enabled": m.chat_tool_label_plugins_set_enabled(),
   say: m.chat_tool_label_say(),
   danmaku: m.chat_tool_label_danmaku(),
   "overlay.draw": m.chat_tool_label_overlay_draw(),

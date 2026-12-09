@@ -1,10 +1,11 @@
 // 「琴音」聊天页的状态：对话列表、当前对话、流式输出、工具状态、权限询问。Kotone 自己的实现。
 // 当前对话由后端决定（游戏内语音与聊天窗口共用“当前对话”）；这里显示的总是 agent_state.current。
 import {
-  agentAnswer, agentConversation, agentDeleteConversation, agentHeldCards, agentNewConversation, agentSelectConversation,
-  agentSend, agentState, agentStop, pushId, subscribeAgent, subscribeAsks, subscribeAutoCardFocus, subscribeKeyRequests,
-  subscribePushes, type AgentAsk, type KeyRequest, type AgentEvent, type AgentMessage, type AgentState, type Answer,
-  type Conversation, type PushEvent, type SubagentInfo,
+  agentAnswer, agentConversation, agentDeleteConversation, agentHeldCards, agentNewConversation, agentPendingQuestions,
+  agentSelectConversation, agentSend, agentState, agentStop, pushId, subscribeAgent, subscribeAsks,
+  subscribeAutoCardFocus, subscribeKeyRequests, subscribePushes, subscribeUserQuestions,
+  type AgentAsk, type KeyRequest, type UserQuestionRequest, type AgentEvent, type AgentMessage, type AgentState,
+  type Answer, type Conversation, type PushEvent, type SubagentInfo,
 } from "../agent";
 import {
   automationAskQuotaDecide, automationAskQuotaList, subscribeAskQuotaUpdated,
@@ -32,6 +33,8 @@ export class AgentChat {
   asks = $state<AgentAsk[]>([]);
   /** 琴音请玩家粘贴的 Key（输入框在聊天里）。 */
   keyRequests = $state<KeyRequest[]>([]);
+  /** 琴音发起的结构化问答卡片（ask_user）。 */
+  userQuestions = $state<UserQuestionRequest[]>([]);
   /** 自动化 ask() 触及额度时的放行卡片。 */
   askQuotas = $state<AskQuotaRequest[]>([]);
   loading = $state(true);
@@ -64,6 +67,10 @@ export class AgentChat {
         (request) => { if (!this.#disposed && !this.keyRequests.some((r) => r.requestId === request.requestId)) this.keyRequests.push(request); },
         (requestId) => { this.keyRequests = this.keyRequests.filter((r) => r.requestId !== requestId); },
       ));
+      retain(await subscribeUserQuestions(
+        (request) => { if (!this.#disposed && !this.userQuestions.some((r) => r.requestId === request.requestId)) this.userQuestions.push(request); },
+        (requestId) => { this.userQuestions = this.userQuestions.filter((r) => r.requestId !== requestId); },
+      ));
       retain(await subscribeAutoCardFocus((focus) => void this.#focus(focus.conversationId, focus.key)));
       retain(await subscribePushes((event) => this.#onPush(event)));
       retain(await subscribeAskQuotaUpdated((list) => { if (!this.#disposed) this.askQuotas = Array.isArray(list) ? list : []; }));
@@ -86,14 +93,16 @@ export class AgentChat {
     try {
       const state = await agentState();
       const conversation = state.current ? await agentConversation(state.current) : null;
-      const [held, quotas] = await Promise.all([
+      const [held, quotas, pendingQuestions] = await Promise.all([
         conversation ? agentHeldCards(conversation.id) : Promise.resolve([]),
         automationAskQuotaList().catch(() => [] as AskQuotaRequest[]),
+        agentPendingQuestions().catch(() => [] as UserQuestionRequest[]),
       ]);
       if (this.#disposed || revision !== this.#revision) return;
       this.state = state;
       this.runningId = state.running;
       this.askQuotas = Array.isArray(quotas) ? quotas : [];
+      this.userQuestions = Array.isArray(pendingQuestions) ? pendingQuestions : [];
       const switched = conversation?.id !== this.conversation?.id;
       this.conversation = conversation;
       // 排着的推送（还没记进对话的新推送、排着的原地更新）：对话里有同一条的原地换掉，没有的显示在最后

@@ -264,6 +264,17 @@ fn base_states(prefs: Value, detected: Option<&str>) -> HashMap<String, Value> {
     map
 }
 
+/// 同传开着（v0.2 起默认关，由引导按需开启）。
+fn interp_on() -> Settings {
+    let mut settings = Settings::default();
+    settings
+        .plugins
+        .entry(interpreter::ID.into())
+        .or_default()
+        .enabled = Some(true);
+    settings
+}
+
 #[test]
 fn listen_automation_metadata_and_fast_skips() {
     let home = tempfile::tempdir().unwrap();
@@ -272,7 +283,7 @@ fn listen_automation_metadata_and_fast_skips() {
     let listen = synced(
         &library,
         &host,
-        &Settings::default(),
+        &interp_on(),
         interpreter::AUTOMATION_LISTEN,
     );
     assert_eq!(listen.name, "队友外语同传");
@@ -308,7 +319,7 @@ fn listen_automation_metadata_and_fast_skips() {
         let args = instance_event_args(&listen.params, &evt).unwrap();
         let runner = InterpreterHost::new(
             &source,
-            Settings::default(),
+            interp_on(),
             table(),
             base_states(
                 json!({"target": "中文", "display": "bubble", "engineTool": "llm.complete"}),
@@ -338,7 +349,7 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
     let listen = synced(
         &library,
         &host,
-        &Settings::default(),
+        &interp_on(),
         interpreter::AUTOMATION_LISTEN,
     );
     let source = program(&listen);
@@ -358,7 +369,7 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
     // 1. 气泡模式 + ask=true：卡片带“问你：”、floating=true、不弹幕、写回 record
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(
             json!({"target": "中文", "display": "bubble", "engineTool": "custom.mt"}),
@@ -404,7 +415,7 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
     // 2. 弹幕模式：card hide_floating=true + danmaku()
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(
             json!({"target": "中文", "display": "danmaku", "engineTool": "llm.complete"}),
@@ -422,7 +433,7 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
     // 3. skip=true 或超长失控输出保护
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(json!({"target": "中文", "display": "bubble"}), None),
         json!({"json": {"t": "", "skip": true, "ask": false}}),
@@ -435,7 +446,7 @@ fn listen_automation_translates_displays_card_danmaku_and_records() {
     let huge = "译".repeat(500);
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(json!({"target": "中文", "display": "bubble"}), None),
         json!({"json": {"t": huge, "skip": false, "ask": false}}),
@@ -460,12 +471,7 @@ fn speak_automation_supports_chat_and_voice_modes_and_target_fallback() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let speak = synced(
-        &library,
-        &host,
-        &Settings::default(),
-        interpreter::AUTOMATION_SPEAK,
-    );
+    let speak = synced(&library, &host, &interp_on(), interpreter::AUTOMATION_SPEAK);
     assert_eq!(speak.name, "我的发言同传");
     assert_eq!(
         super::automation_json(&speak, false)["instance"]["enabled"],
@@ -493,7 +499,7 @@ fn speak_automation_supports_chat_and_voice_modes_and_target_fallback() {
     let short_args = instance_event_args(&speak.params, &short_evt).unwrap();
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(json!({"speakOutput": "chat"}), Some("ja")),
         json!({"json": {"t": "うん", "skip": false}}),
@@ -515,7 +521,7 @@ fn speak_automation_supports_chat_and_voice_modes_and_target_fallback() {
     let mic_args = instance_event_args(&speak.params, &mic_evt).unwrap();
     let runner = InterpreterHost::new(
         &source,
-        Settings::default(),
+        interp_on(),
         table(),
         base_states(
             json!({"speakOutput": "chat", "speakTarget": "", "engineTool": "llm.complete"}),
@@ -538,7 +544,7 @@ fn speak_automation_supports_chat_and_voice_modes_and_target_fallback() {
     assert_eq!(runner.record_calls.lock().unwrap().len(), 1);
 
     // 3. voice 模式（开黑语音启用 + game_voice.say 第二档允许）
-    let mut settings = Settings::default();
+    let mut settings = interp_on();
     settings
         .plugins
         .entry(kotone_plugin_game_voice::ID.into())
@@ -578,12 +584,7 @@ fn speak_dispatch_polish_and_runtime_safety_invariants() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let speak = synced(
-        &library,
-        &host,
-        &Settings::default(),
-        interpreter::AUTOMATION_SPEAK,
-    );
+    let speak = synced(&library, &host, &interp_on(), interpreter::AUTOMATION_SPEAK);
     let source = program(&speak);
     let caller = Caller::automation(
         speak.id.clone(),
@@ -593,7 +594,7 @@ fn speak_dispatch_polish_and_runtime_safety_invariants() {
     );
 
     // 1. game-voice 插件默认关着时，prepare() 不拦截 speak.luau（推迟到运行时若真调 game-voice.say 再拦截）
-    let default_settings = Settings::default();
+    let default_settings = interp_on();
     assert!(
         !default_settings.plugin_enabled(kotone_plugin_game_voice::ID, false),
         "开黑语音默认关"
@@ -666,7 +667,7 @@ fn speak_dispatch_polish_and_runtime_safety_invariants() {
     assert!(action_with_win.target.is_some());
 
     // 3. 普通非软依赖插件关闭时仍应在 prepare() 被拦截（不破坏原有 ToolRules::check）
-    let mut lol_off_settings = Settings::default();
+    let mut lol_off_settings = interp_on();
     lol_off_settings
         .plugins
         .entry("lol".into())
@@ -733,7 +734,7 @@ fn speak_dispatch_polish_and_runtime_safety_invariants() {
     assert!(err.contains("开黑语音") && err.contains("关着"), "{err}");
 
     // 6. 安全不变量二b：game-voice 插件开启但第二档 game_voice.say 权限关闭时，运行时调 game-voice.say 必须被拒
-    let mut gv_on_settings = Settings::default();
+    let mut gv_on_settings = interp_on();
     gv_on_settings
         .plugins
         .entry(kotone_plugin_game_voice::ID.into())

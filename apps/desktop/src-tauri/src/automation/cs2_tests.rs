@@ -415,9 +415,16 @@ fn rig() -> Rig {
     }
 }
 
+/// CS2 开着（v0.2 起默认关，由引导按需开启）。
+fn on() -> Settings {
+    let mut settings = Settings::default();
+    settings.plugins.entry(cs2::ID.into()).or_default().enabled = Some(true);
+    settings
+}
+
 impl Rig {
     fn auto(&self, name: &str) -> Automation {
-        synced(&self.library, &self.host, &Settings::default(), name)
+        synced(&self.library, &self.host, &on(), name)
     }
 }
 
@@ -1041,7 +1048,7 @@ fn the_real_rules_let_the_bundled_automations_speak_show_and_read_state() {
         )
         .unwrap();
     store.flush();
-    let rules = super::ToolRules::of(Settings::default()).for_plugin(cs2::ID, table());
+    let rules = super::ToolRules::of(on()).for_plugin(cs2::ID, table());
     let read =
         super::program::program_state(&called, &rules, None, &store, "cs2.bomb", |p| p == cs2::ID)
             .unwrap();
@@ -1067,7 +1074,7 @@ fn the_real_rules_let_the_bundled_automations_speak_show_and_read_state() {
             super::Cause::default(),
             &caller,
             true,
-            super::ToolRules::of(Settings::default()).for_plugin(cs2::ID, table()),
+            super::ToolRules::of(on()).for_plugin(cs2::ID, table()),
             &table(),
             || Err("不绑窗口".into()),
         );

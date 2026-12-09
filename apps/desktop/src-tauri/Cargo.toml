@@ -1,7 +1,7 @@
 [package]
 name = "kotone-tauri"
 version = "0.2.0-rc.28"
-description = "Kotone（琴音）— 游戏语音输入工具（Tauri 壳）"
+description = "Kotone（琴音）— 开源游戏 Agent（Open Gaming Agent，Tauri 壳）"
 edition = "2021"
 rust-version = "1.77.2"
 

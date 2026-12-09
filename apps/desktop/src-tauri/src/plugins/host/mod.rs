@@ -1078,7 +1078,11 @@ mod tests {
         let lol_client = needing(&lol, "client");
         let cs2_gsi = needing(&cs2, "gsi");
 
-        for catalog in both(&Settings::default()) {
+        let mut both_on = Settings::default();
+        for id in ["lol", "cs2"] {
+            both_on.plugins.entry(id.into()).or_default().enabled = Some(true);
+        }
+        for catalog in both(&both_on) {
             for event in &lol.events {
                 let entry = catalog.get(&event.name).unwrap();
                 assert_eq!(entry.adapter, "lol");
@@ -1092,8 +1096,7 @@ mod tests {
             }
         }
 
-        let mut closed = Settings::default();
-        closed.plugins.entry("lol".into()).or_default().enabled = Some(false);
+        let closed = Settings::default();
         for catalog in both(&closed) {
             assert!(catalog.knows("lol.*"));
             for event in &lol.events {
@@ -1108,12 +1111,9 @@ mod tests {
 
         let mut no_source = Settings::default();
         for (plugin, source) in [("lol", "client"), ("cs2", "gsi")] {
-            no_source
-                .plugins
-                .entry(plugin.into())
-                .or_default()
-                .sources
-                .insert(source.into(), false);
+            let entry = no_source.plugins.entry(plugin.into()).or_default();
+            entry.enabled = Some(true);
+            entry.sources.insert(source.into(), false);
         }
         for catalog in both(&no_source) {
             for name in &lol_client {
@@ -1315,11 +1315,11 @@ mod tests {
                 "interpreter"
             ]
         );
-        assert!(plugin_enabled_in(
+        assert!(!plugin_enabled_in(
             &kotone_core::settings::Settings::default(),
             "music"
         ));
-        // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（游戏库开）；第三方算开；玩家关了就关
+        // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（只有游戏库开，其余内置均默认关）；第三方算开；玩家改了就照改
         let mut settings = kotone_core::settings::Settings::default();
         assert!(plugin_enabled_in(&settings, "game-library"));
         assert!(plugin_enabled_in(&settings, "someone-elses"));
@@ -1330,8 +1330,8 @@ mod tests {
             .enabled = Some(false);
         assert!(!plugin_enabled_in(&settings, "game-library"));
         assert!(
-            plugin_enabled_in(&settings, "voice-input"),
-            "语音输入默认开"
+            !plugin_enabled_in(&settings, "voice-input"),
+            "语音输入默认关"
         );
         assert!(
             !plugin_enabled_in(&settings, "game-voice"),
@@ -1341,8 +1341,8 @@ mod tests {
             .plugins
             .entry("voice-input".into())
             .or_default()
-            .enabled = Some(false);
-        assert!(!plugin_enabled_in(&settings, "voice-input"));
+            .enabled = Some(true);
+        assert!(plugin_enabled_in(&settings, "voice-input"));
         for (manifest, launch) in &plugins {
             assert!(launch.builtin(), "{} 在进程里跑", manifest.id);
             assert_eq!(

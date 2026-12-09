@@ -135,11 +135,18 @@ pub(super) struct TalkHost {
 /// [`TalkHost::extra`]：工具名、参数 → 结果（不归它管的回 None）。
 type Extra = Arc<dyn Fn(&str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
 
+/// 语音输入开着（v0.2 起默认关，由引导按需开启）。
+fn vi_on() -> Settings {
+    let mut settings = Settings::default();
+    settings.plugins.entry(vi::ID.into()).or_default().enabled = Some(true);
+    settings
+}
+
 impl TalkHost {
     pub(super) fn new(host: Arc<PluginHost>, automation: &Automation, heard: Vec<Heard>) -> Self {
         let source = program(automation);
         Self {
-            rules: ToolRules::of(Settings::default()).for_plugin(vi::ID, table()),
+            rules: ToolRules::of(vi_on()).for_plugin(vi::ID, table()),
             called: kotone_script::library::tools_called(&source).unwrap(),
             host,
             key: ThisKey::pressed_now(Press::Hold),
@@ -370,7 +377,7 @@ impl ScriptHost for TalkHost {
 fn talk(home: &Path) -> (Arc<PluginHost>, Automation) {
     let host = Arc::new(host(home));
     let library = AutomationLibrary::open(home.join("automations.json")).unwrap();
-    synced(&library, &host, &Settings::default());
+    synced(&library, &host, &vi_on());
     let talk = library.get(TALK).expect("“语音输入”记成了实例");
     (host, talk)
 }
@@ -396,7 +403,7 @@ fn talk_is_on_by_default_and_asks_for_capslock() {
         json!({"mode": "按住说话", "channel": "照选的频道", "process": true, "steps": "照设置", "card": true, "tell_her": false})
     );
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    synced(&library, &host, &Settings::default());
+    synced(&library, &host, &vi_on());
     for id in [
         "channel-next",
         "resend-last",
@@ -418,7 +425,7 @@ fn the_default_key_is_bound_only_when_the_instance_is_new() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    let settings = Settings::default;
+    let settings = vi_on;
     let refresh = || {
         super::bundled::refresh_keyed(
             Some(&host),
@@ -590,7 +597,7 @@ fn plugin_off_frees_the_key() {
     assert_eq!(listed["instance"]["blocked"], "pluginOff", "{listed}");
     assert_eq!(state(&off, &talk), CustomState::Off);
 
-    let on = Settings::default();
+    let on = vi_on();
     synced(&library, &host, &on);
     let talk = library.get(TALK).unwrap();
     assert_eq!(state(&on, &talk), CustomState::Ready);
@@ -704,8 +711,8 @@ fn which_voice_input_automations_need_a_confirmation_first() {
     let home = tempfile::tempdir().unwrap();
     let host = host(home.path());
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    synced(&library, &host, &Settings::default());
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, table());
+    synced(&library, &host, &vi_on());
+    let rules = ToolRules::of(vi_on()).for_plugin(vi::ID, table());
     let state = |id: &str| {
         let automation = library.get(&format!("{}.{id}", vi::ID)).unwrap();
         super::hotkeys::automation_state_in(&rules, &automation)
@@ -796,7 +803,7 @@ fn a_resend_without_a_window_goes_back_to_the_game_being_played() {
         });
         let host = Arc::new(host_with(home.path(), resender.clone()));
         let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-        synced(&library, &host, &Settings::default());
+        synced(&library, &host, &vi_on());
         let talk = library.get(TALK).unwrap();
         let mut program = TalkHost::new(host.clone(), &talk, vec![Heard::said("上路来人", 900)]);
         program.receipts =
@@ -933,9 +940,9 @@ impl ConfigRig {
         let home = tempfile::tempdir().unwrap();
         let host = Arc::new(host(home.path()));
         let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-        synced(&library, &host, &Settings::default());
+        synced(&library, &host, &vi_on());
         let repo = kotone_core::settings::SettingsRepository::new_at(
-            Arc::new(std::sync::RwLock::new(Settings::default())),
+            Arc::new(std::sync::RwLock::new(vi_on())),
             home.path().join("config.json"),
         );
         Self {
@@ -1052,7 +1059,7 @@ impl kotone_core::config::ops::Store for ConfigRig {
 
 /// 权限表里语音输入那一行，玩家在插件页确认过这几个工具（ADR 067：确认时记下它的副作用）。
 fn confirmed(tools: &[&str]) -> Table {
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, table());
+    let rules = ToolRules::of(vi_on()).for_plugin(vi::ID, table());
     let mut table = table();
     let row = table.plugin_automations.get_mut(vi::ID).unwrap();
     for tool in tools {
@@ -1075,7 +1082,7 @@ fn run_companion(
     extra: Extra,
 ) -> Arc<TalkHost> {
     let mut program = TalkHost::new(host.clone(), automation, Vec::new());
-    program.rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, table.clone());
+    program.rules = ToolRules::of(vi_on()).for_plugin(vi::ID, table.clone());
     program.key = ThisKey::pressed_now(Press::Tap);
     program.extra = Some(extra);
     let program = Arc::new(program);
@@ -1159,7 +1166,7 @@ fn channel_next_really_reaches_the_method_s_tool() {
         let _games = host.start(Vec::new).await;
     });
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    synced(&library, &host, &Settings::default());
+    synced(&library, &host, &vi_on());
     let next = library.get("voice-input.channel-next").unwrap();
     let extra: Extra = Arc::new(|_, _| None);
     let program = run_companion(&host, &next, &table(), extra);

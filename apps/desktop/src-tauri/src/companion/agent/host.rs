@@ -2,7 +2,9 @@
 
 use super::*;
 
-use crate::companion::{key_request, speech_screen, voice_ask, voice_reply, web_tools};
+use crate::companion::{
+    key_request, speech_screen, user_question, voice_ask, voice_reply, web_tools,
+};
 use crate::foundation::hearing::app_audio as voice_listen;
 use crate::foundation::{computer, game_chat};
 use crate::plugins::plugins;
@@ -63,6 +65,9 @@ pub(crate) fn channel_share_tool_allowed(
             | kotone_agent::catalog::TOOL_AGENT_FOLLOWUP
             | kotone_agent::catalog::TOOL_AGENT_STOP
             | "connections.request_key"
+            | kotone_agent::catalog::TOOL_ASK_USER
+            | "plugins.install"
+            | "plugins.set_enabled"
             | "exec"
             | "game.act"
             | "game_chat.send"
@@ -198,6 +203,9 @@ impl BuiltinHost for DesktopBuiltins {
             }
             "connections.request_key" => {
                 key_request::request(&self.app, &caller, self.voice, arguments).await
+            }
+            kotone_agent::catalog::TOOL_ASK_USER => {
+                user_question::ask(&self.app, &caller, self.voice, arguments).await
             }
             // 地基的“听某个程序”（第 4 步 6c，ADR 071：以前她自己的一对开始听 / 不听了并进来）：`stop = true` 停掉这段对话名下的
             kotone_agent::catalog::TOOL_LISTEN_APP => {

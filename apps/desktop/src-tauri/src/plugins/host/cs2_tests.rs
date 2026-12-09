@@ -158,7 +158,7 @@ fn the_old_manifest_keeps_the_games_and_the_old_pages_move() {
     let bridge = kotone_plugin::Manifest::from_toml(kotone_plugin_cs2::MANIFEST).unwrap();
     assert_eq!(m.name, "CS2");
     assert_eq!(m.description, bridge.description);
-    assert!(m.enabled_by_default);
+    assert!(!m.enabled_by_default);
     assert_eq!(m.games, ["cs2"]);
     // 以前老清单的 [[pages]]（7a 照列的外壳页面）：首页 “CS2”、“这一局”、“下包倒数”。7b 起首页是插件清单的 [[pages]]（标题
     // 一样、不要数据开关），后两个是插件的卡片（标题一样）；老表不列

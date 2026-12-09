@@ -423,7 +423,11 @@ fn each_tool_a_program_calls_shows_whether_it_is_ready() {
          tool('lol.scout') tool('game_chat.send', { text = 'gg' }) tool('nobody.thing')\n\
          tool('ocr.recognize') tool('game_chat.read')",
     ));
-    let rules = ToolRules::of(Settings::default());
+    let mut settings = Settings::default();
+    for id in ["music", "lol"] {
+        settings.plugins.entry(id.into()).or_default().enabled = Some(true);
+    }
+    let rules = ToolRules::of(settings);
     assert_eq!(
         states(&rules, &automation),
         [
@@ -479,6 +483,7 @@ fn switched_off_plugins_and_permissions_say_what_to_change() {
         ToolRules::of(settings).lines(&automation)[index].clone()
     };
     let mut settings = Settings::default();
+    settings.plugins.entry("lol".into()).or_default().enabled = Some(true);
     assert_eq!(
         line(settings.clone(), 0).state,
         ToolState::Ready,
@@ -501,12 +506,14 @@ fn switched_off_plugins_and_permissions_say_what_to_change() {
     assert_ne!(off.title, "lol.match", "插件关着也有显示名");
 
     let mut settings = Settings::default();
+    settings.plugins.entry("music".into()).or_default().enabled = Some(true);
     settings.agent.permissions.mode = kotone_core::agent::Mode::ReadOnly;
     assert!(matches!(
         line(settings.clone(), 1).state,
         ToolState::Blocked(r) if r.contains("只读模式") && r.contains("「设置 → 权限」")
     ));
     let mut settings = Settings::default();
+    settings.plugins.entry("music".into()).or_default().enabled = Some(true);
     settings
         .agent
         .permissions
@@ -522,7 +529,9 @@ fn switched_off_plugins_and_permissions_say_what_to_change() {
 /// 不是直接写的、调不了的不运行，原因里带着是哪个工具。
 #[test]
 fn nothing_runs_while_a_tool_waits_for_confirmation_or_cannot_be_called() {
-    let rules = ToolRules::of(Settings::default());
+    let mut settings = Settings::default();
+    settings.plugins.entry("music".into()).or_default().enabled = Some(true);
+    let rules = ToolRules::of(settings);
     let none = Confirmed::new();
     let asks = "tool('settings.update', { patch = {} })";
     let error = rules.check(asks, Some(&none)).unwrap_err();

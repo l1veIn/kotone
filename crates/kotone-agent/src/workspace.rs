@@ -61,6 +61,10 @@ pub const BUNDLED_SKILLS: &[(&str, &str)] = &[
         include_str!("../skills/kotone-config/SKILL.md"),
     ),
     (
+        "kotone-first-meet",
+        include_str!("../skills/kotone-first-meet/SKILL.md"),
+    ),
+    (
         "skill-creator",
         include_str!("../skills/skill-creator/SKILL.md"),
     ),

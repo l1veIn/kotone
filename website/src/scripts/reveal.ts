@@ -14,13 +14,13 @@ if (reduce || !("IntersectionObserver" in window)) {
         }
       }
     },
-    { threshold: 0.12, rootMargin: "0px 0px -8% 0px" }
+    { threshold: 0.08, rootMargin: "0px 0px -6% 0px" }
   );
   revealEls.forEach((el) => io.observe(el));
 }
 
 // scroll-spy：高亮当前可视区块的导航项
-const spyIds = ["features", "workflow", "proof", "privacy"];
+const spyIds = ["features", "showcase", "plugins", "workflow", "privacy"];
 const spyLinks = Array.from(
   document.querySelectorAll<HTMLElement>(".nav__link[href^='#']")
 );
@@ -44,7 +44,7 @@ if ("IntersectionObserver" in window && spyMap.size) {
         }
       }
     },
-    { rootMargin: "-45% 0px -50% 0px" }
+    { rootMargin: "-40% 0px -50% 0px" }
   );
   spyMap.forEach(({ section }) => spy.observe(section));
 }

@@ -49,12 +49,11 @@ const bgUrl = heroImg.src;
   const bars = Array.from(document.querySelectorAll<HTMLElement>(".hero__scanbar"));
   const fireScan = () => {
     if (!bars.length || reduce) return;
-    // 随机：单条或两条一起
     const picks = Math.random() > 0.45 ? bars : [bars[Math.floor(Math.random() * bars.length)]];
     picks.forEach((b, i) => {
       const up = Math.random() > 0.5;
       b.classList.remove("is-down", "is-up");
-      void b.offsetWidth; // 重置动画
+      void b.offsetWidth;
       b.classList.add(up ? "is-up" : "is-down");
       b.style.animationDelay = `${i * 110}ms`;
     });
@@ -62,13 +61,13 @@ const bgUrl = heroImg.src;
     scheduleScan();
   };
   const scheduleScan = () => {
-    const wait = 3200 + Math.random() * 5200; // 3.2–8.4s 随机
+    const wait = 3200 + Math.random() * 5200;
     window.setTimeout(fireScan, wait);
   };
   scheduleScan();
 </script>
 
-<section class="hero" aria-label={hero.line1 + hero.line2}>
+<section class="hero" aria-label={hero.line1 + " " + hero.line2}>
   <div class="hero__bg" style={`background-image:url("${bgUrl}")`}></div>
   <!-- CRT 故障层：RGB 分离 + 噪点 -->
   <div class="hero__split hero__split--c" style={`background-image:url("${bgUrl}")`} aria-hidden="true"></div>
@@ -76,15 +75,10 @@ const bgUrl = heroImg.src;
   <div class="hero__static" aria-hidden="true"></div>
   <div class="hero__sweep" aria-hidden="true"></div>
   <div class="hero__veil" aria-hidden="true"></div>
-  <!-- CRT 曲面晕影：边缘压暗弯曲，像显像管 -->
   <div class="hero__crt" aria-hidden="true"></div>
-  <!-- 雪花噪点：整屏持续的微弱颗粒（老电视底噪） -->
   <div class="hero__snow" aria-hidden="true"></div>
-  <!-- 信号丢失：故障时闪出色块 -->
   <div class="hero__dropout" aria-hidden="true"></div>
-  <!-- VCR 追踪线：故障时闪出横向噪点带 -->
   <div class="hero__vcr" aria-hidden="true"></div>
-  <!-- CRT 扫描线：一两条亮线偶尔扫过（老旧电视机感） -->
   <div class="hero__scanbar hero__scanbar--1" aria-hidden="true"></div>
   <div class="hero__scanbar hero__scanbar--2" aria-hidden="true"></div>
 
@@ -111,7 +105,7 @@ const bgUrl = heroImg.src;
         <a class="btn btn--primary btn--lg" href={releaseUrl} target="_blank" rel="noopener">
           {hero.ctaDownload}
         </a>
-        <a class="btn btn--ghost btn--lg" href="#features">{hero.ctaFeatures}</a>
+        <a class="btn btn--ghost btn--lg" href="#plugins">{hero.ctaExplore}</a>
       </div>
       <span class="hero__platform">{hero.platform}</span>
 

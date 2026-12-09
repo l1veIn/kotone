@@ -65,7 +65,7 @@ $cyanBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(0
 $muted = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(185, 205, 220))
 
 $sidebar.Graphics.DrawString("KOTONE", $titleFont, $white, 12, 11)
-$sidebar.Graphics.DrawString("VOICE  //  READY", $labelFont, $cyanBrush, 14, 39)
+$sidebar.Graphics.DrawString("OPEN GAMING AGENT", $labelFont, $cyanBrush, 14, 39)
 
 $mascot = [System.Drawing.Image]::FromFile($mascotPath)
 # The current RepoChan delivery is a full-body thumbs-up pose. Crop below the
@@ -78,7 +78,7 @@ $mascot.Dispose()
 $footerRect = [System.Drawing.RectangleF]::new(10, 286, 145, 20)
 $footerBrush = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(190, 7, 9, 27))
 $sidebar.Graphics.FillRectangle($footerBrush, $footerRect)
-$sidebar.Graphics.DrawString("LOCAL VOICE  //  GAME READY", $cnFont, $muted, 12, 289)
+$sidebar.Graphics.DrawString("PLUGINS // LUAU // MCP", $cnFont, $muted, 12, 289)
 
 Save-Bitmap $sidebar (Join-Path $outputDir "sidebar.bmp")
 
@@ -100,11 +100,11 @@ $header.Graphics.DrawImage($icon, [System.Drawing.Rectangle]::new(4, 4, 49, 49))
 $icon.Dispose()
 
 $headerTitle = [System.Drawing.Font]::new("Segoe UI", 14, [System.Drawing.FontStyle]::Bold)
-$headerSub = [System.Drawing.Font]::new("Segoe UI", 6.5, [System.Drawing.FontStyle]::Bold)
+$headerSub = [System.Drawing.Font]::new("Segoe UI", 5.8, [System.Drawing.FontStyle]::Bold)
 $headerWhite = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::White)
 $headerCyan = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::FromArgb(0, 229, 255))
 $header.Graphics.DrawString("KOTONE", $headerTitle, $headerWhite, 55, 7)
-$header.Graphics.DrawString("VOICE INPUT", $headerSub, $headerCyan, 57, 34)
+$header.Graphics.DrawString("OPEN GAMING AGENT", $headerSub, $headerCyan, 56, 35)
 
 Save-Bitmap $header (Join-Path $outputDir "header.bmp")
 

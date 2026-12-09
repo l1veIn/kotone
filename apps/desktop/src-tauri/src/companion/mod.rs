@@ -14,6 +14,7 @@ pub mod key_request;
 pub mod match_log;
 pub mod roles;
 pub mod speech_screen;
+pub mod user_question;
 pub mod voice_ask;
 pub mod voice_reply;
 pub mod web_tools;

@@ -77,10 +77,17 @@ struct Rig {
     library: AutomationLibrary,
 }
 
+/// 英雄联盟开着（v0.2 起默认关，由引导按需开启）。
+fn lol_on() -> Settings {
+    let mut settings = Settings::default();
+    settings.plugins.entry(LOL.into()).or_default().enabled = Some(true);
+    settings
+}
+
 fn rig() -> Rig {
     let home = tempfile::tempdir().unwrap();
     let library = AutomationLibrary::open(home.path().join("automations.json")).unwrap();
-    synced(&library, &Settings::default());
+    synced(&library, &lol_on());
     Rig {
         _home: home,
         library,
@@ -117,7 +124,7 @@ pub(super) struct ShoutHost {
 
 impl ShoutHost {
     pub(super) fn new(automation: &Automation, reply: Result<Value, String>) -> Arc<Self> {
-        Self::with(automation, reply, Ok(()), Settings::default())
+        Self::with(automation, reply, Ok(()), lol_on())
     }
 
     fn with(
@@ -341,7 +348,7 @@ fn failures_say_why_and_send_nothing_more() {
         &auto,
         lines_reply(&["岩雀 闪现 12:30 好"]),
         Err("游戏不在前台".into()),
-        Settings::default(),
+        lol_on(),
     )
     .press(&auto);
     assert_eq!(did.len(), 3, "{did:?}");
@@ -359,7 +366,7 @@ fn the_key_works_only_while_the_instance_and_plugin_are_on() {
         let rules = ToolRules::of(settings.clone()).for_plugin(LOL, table());
         super::hotkeys::automation_state_in(&rules, automation)
     };
-    let on = Settings::default();
+    let on = lol_on();
     for (stem, ..) in SHOUTS {
         let auto = rig.auto(stem);
         assert_eq!(state(&on, &auto), CustomState::Ready, "{stem}");
@@ -372,7 +379,7 @@ fn the_key_works_only_while_the_instance_and_plugin_are_on() {
             .set_instance(&auto.id, Some(true), None)
             .unwrap();
     }
-    let mut client_off = Settings::default();
+    let mut client_off = lol_on();
     client_off
         .plugins
         .entry(LOL.into())
@@ -388,7 +395,7 @@ fn the_key_works_only_while_the_instance_and_plugin_are_on() {
             && why.contains("“读客户端数据”"),
         "{why}"
     );
-    let mut denied = Settings::default();
+    let mut denied = lol_on();
     denied
         .agent
         .permissions
@@ -484,7 +491,7 @@ fn a_press_binds_the_game_window_in_front() {
             super::Cause::hotkey(ThisKey::pressed_now(Press::Tap)),
             &caller,
             true,
-            ToolRules::of(Settings::default()).for_plugin(LOL, table()),
+            ToolRules::of(lol_on()).for_plugin(LOL, table()),
             &table(),
             foreground,
         )

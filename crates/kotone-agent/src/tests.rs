@@ -2057,13 +2057,20 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "screen.at_speech",
         "web.search",
         "saved.auto-1",
-        "settings.update",
+        "config.set",
         // 本体的（ADR 039 D2）：插件一个都没开也有
         "game_chat.send",
         // 收尾小修 11d（玩家 2026-12-05 定的 #2）：共享世界状态表，纯内存只读
         "kotone.state",
         "state.get",
         "state.schema",
+        // 首次引导与结构化问答：硬件快照、插件查看/市场/安装/开关、结构化选择卡片
+        "ask_user",
+        "system.rig",
+        "plugins.list",
+        "plugins.market",
+        "plugins.install",
+        "plugins.set_enabled",
     ] {
         assert!(main.contains(&name.to_string()), "主会话要有 {name}");
     }
@@ -2071,7 +2078,12 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "game.look",
         "game.act",
         "web.fetch",
+        "automation.run",
         "automation.save",
+        "settings.update",
+        "radial.set_slot",
+        "roles.switch",
+        "usage.summary",
         "tools.find",
         "hearing.listen_app",
         "models.download",
@@ -2079,7 +2091,7 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
     ] {
         assert!(!main.contains(&slow.to_string()), "{slow} 交给后台");
     }
-    assert!(main.len() < 40, "主会话的工具要少：{}", main.len());
+    assert!(main.len() <= 32, "主会话的工具要精简：{}", main.len());
     let background: Vec<String> = catalog
         .entries()
         .iter()
@@ -2651,14 +2663,29 @@ async fn browser_off_drops_browser_tools_and_old_conversations_hear_why() {
 
 // ---------- 主会话拿哪些工具：登记时自己标（MCP 方案第 1.5 期） ----------
 
-/// [`MAIN_TOOLS_BEFORE`] 里后来删掉的工具：游戏中心的 `game.*`（ADR 069 第 4 期；游戏库插件的工具接替，马上出结果的照插件登记
-/// 进主会话）。
+/// [`MAIN_TOOLS_BEFORE`] 里后来移出主会话（删掉或交后台子代理瘦身）的工具。
 const MAIN_TOOLS_REMOVED: &[&str] = &[
     "game.state",
     "game.list",
     "game.focus",
     "game.installed",
     "game.launch",
+];
+
+/// 主会话瘦身后移交后台子代理（仍在目录里、后台可用，但不再常驻主会话）的工具。
+const MAIN_TOOLS_MOVED_TO_BG: &[&str] = &[
+    "window.active",
+    "automation.list",
+    "automation.run",
+    "automation.runs",
+    "automation.stop",
+    "settings.describe",
+    "settings.get",
+    "settings.update",
+    "roles.list",
+    "roles.switch",
+    "usage.summary",
+    "hearing.status",
 ];
 
 /// 1.5 期以前写死的主会话名单（`catalog::MAIN_TOOLS`，2026-11-25 删掉）。
@@ -2698,10 +2725,9 @@ const MAIN_TOOLS_BEFORE: &[&str] = &[
 const MAIN_TOOLS_ADDED: &[&str] = &[
     // 请玩家粘贴 Key：她的规矩让她用，ADR 029 第二期起却没给她（2026-11-28 补）
     "connections.request_key",
-    // 配置目录（ADR 073 第 2 期，2026-12-02 新的能力）：玩家说“推送太频繁了”她当场查最近的输出、查配置、改、撤销
+    // 配置目录（ADR 073 第 2 期）：口头调手感、查最近输出、一键撤销（config.diff 交后台）
     "config.search",
     "config.set",
-    "config.diff",
     "config.revert",
     "output.recent",
     // 读一局的记录（ADR 069 第 3 期，2026-12-03 新的能力）：游戏库自带的对局复盘叫她时，她在主会话里读这局的记录、改游戏记忆
@@ -2710,10 +2736,13 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
     "kotone.state",
     "state.get",
     "state.schema",
-    // 快捷轮盘（ADR 076）：查看与增量设置 / 清空单个槽位
-    "radial.list",
-    "radial.set_slot",
-    "radial.clear_slot",
+    // 首次引导与结构化问答：硬件基础快照、插件查看/市场/安装/开关、结构化选择卡片
+    "ask_user",
+    "system.rig",
+    "plugins.list",
+    "plugins.market",
+    "plugins.install",
+    "plugins.set_enabled",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，
@@ -2765,7 +2794,8 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
         .entries()
         .iter()
         .filter(|e| {
-            MAIN_TOOLS_BEFORE.contains(&e.name.as_str())
+            (MAIN_TOOLS_BEFORE.contains(&e.name.as_str())
+                && !MAIN_TOOLS_MOVED_TO_BG.contains(&e.name.as_str()))
                 || MAIN_TOOLS_ADDED.contains(&e.name.as_str())
                 || matches!(e.source, Source::Saved { .. })
                 || instant.contains(&e.name)
@@ -2794,6 +2824,7 @@ fn the_main_session_gets_the_same_tools_as_before_1_5() {
         BTreeSet::from([
             "agent.followup",
             "agent.start",
+            "ask_user",
             "connections.request_key",
             "reply.ask",
             "say"

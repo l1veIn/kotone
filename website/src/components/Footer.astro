@@ -1,6 +1,8 @@
 ---
-import { t as i18n } from "../i18n";
+import { t as i18n, resolveLocale } from "../i18n";
 import footerSig from "../assets/footer-sig.webp";
+const locale = resolveLocale(Astro.url.pathname);
+const homeHref = locale === "en" ? "/en/" : "/";
 const t = i18n(Astro.url.pathname);
 const footer = t.footer;
 ---
@@ -9,11 +11,11 @@ const footer = t.footer;
   <div class="container">
     <div class="footer__inner">
       <div class="footer__brand">
-        <a class="nav__logo" href="/" aria-label="Kotone">
+        <a class="nav__logo" href={homeHref} aria-label="Kotone">
           <span class="k-tag">KOTONE</span><span class="k-ja">琴音</span>
         </a>
         <p class="footer__tagline">{footer.tagline}</p>
-        <img class="footer__sig" src={footerSig.src} alt="琴音签名贴纸" width="52" loading="lazy" data-reveal />
+        <img class="footer__sig" src={footerSig.src} alt="Kotone signature" width="52" loading="lazy" data-reveal />
       </div>
 
       {footer.cols.map((col) => (

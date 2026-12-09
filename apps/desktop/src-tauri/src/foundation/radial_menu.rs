@@ -1676,7 +1676,8 @@ mod tests {
 
     #[test]
     fn radial_tools_list_set_and_clear_slot_validate_and_update_incrementally() {
-        let settings = Settings::default();
+        let mut settings = Settings::default();
+        settings.plugins.entry("music".into()).or_default().enabled = Some(true);
         let catalog = super::super::hotkey_bind::catalog(&settings);
         let lookup = |id: &str| match id {
             "auto-1" | "demo.auto-ping" => Some(format!("名称:{id}")),

@@ -43,6 +43,7 @@ pub mod playback;
 pub mod process_cmdline;
 #[cfg(windows)]
 mod registry;
+pub mod rig;
 pub mod speech;
 pub mod tool_host;
 #[cfg(windows)]

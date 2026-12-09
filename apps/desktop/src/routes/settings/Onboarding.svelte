@@ -24,12 +24,14 @@
   import stickerCheering from "../../assets/brand/stickers/cheering.webp";
   import { m } from "$lib/paraglide/messages.js";
 
+  import type { PendingPrompt } from "../../lib/agentChat/pendingPrompt";
+
   let { initialStep, initialResult = null, onDone }: {
     /** 从聊天页的 Key 卡片过来时直接停在“已连接”；聊天里“去填 Key”（`setup-key`）直接到“填 Key”。 */
     initialStep?: "key" | "connected";
     /** 聊天页的 Key 卡片已经连好时，带上换了哪几项。 */
     initialResult?: DeepSeekSetupResult | null;
-    onDone: (prompt?: string) => void;
+    onDone: (prompt?: PendingPrompt) => void;
   } = $props();
 
   type Step = "welcome" | "key" | "connected";
@@ -126,9 +128,13 @@
       if (callKeyTouched || ($settingsStore?.assistant.hotkey ?? "") !== callKey) {
         settingsStore.set(await setHotkey("kotone.call", callKey));
       }
-      // 这里点过“用推荐的”或录过键 = 玩家自己定的呼叫键（ADR 054 第 4 条：聊天页“准备好了吗”那一行算 ✓）
+      // 这里点过“用推荐的”或录过键 = 玩家自己定的呼叫键
       if (callKeyTouched && callKey) settingsStore.set(await updateSettings({ ui: { callKeyChosen: true } }));
-      onDone(m.shell_onboarding_first_prompt());
+      // 首次填完 Key 进入聊天页：自动触发琴音主动把脉与配置引导（读取内置技能 kotone-first-meet）
+      onDone({
+        text: m.shell_onboarding_first_prompt(),
+        autoSend: true,
+      });
     } catch (error) {
       toast(false, m.shell_onboarding_save_call_key_failed({ error: errText(error) }));
     } finally {

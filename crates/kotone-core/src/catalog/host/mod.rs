@@ -120,8 +120,8 @@ mod tests {
         // output.recent（67 → 72）；ADR 069 第 4 期删了游戏中心的 game.list / focus / launch / close / installed / state 和
         // profiles.list / save / delete（72 → 63，游戏库的工具经插件桥）；ADR 070 第 1 期删了识别记录的三个（看、删一条、清空）
         // 和文字处理的两个（列处理器、试跑）（63 → 58，语音输入插件的工具经插件桥）；3C 删掉过渡期地基切频道 game_chat.channel_next
-        // （切频道完全由 voice-input.channel.next 承担，回到 58）；加入 llm.complete（58 → 59）；加入 radial.list / radial.set_slot / radial.clear_slot（59 → 62）
-        assert_eq!(caps.len(), 62);
+        // （切频道完全由 voice-input.channel.next 承担，回到 58）；加入 llm.complete（58 → 59）；加入 radial.list / radial.set_slot / radial.clear_slot（59 → 62）；加入 system.rig + plugins.list / market / install / set_enabled（62 → 67）
+        assert_eq!(caps.len(), 67);
         assert!(caps.iter().all(|c| c.route == crate::catalog::Route::Host));
     }
 

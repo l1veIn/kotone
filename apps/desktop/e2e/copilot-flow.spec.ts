@@ -49,8 +49,8 @@ test("1 · new user: one DeepSeek key → five things on DeepSeek → call key �
 
   await page.getByTestId("onboarding-enter-chat").click();
   await expect(onboarding).toHaveCount(0);
-  // 聊天页：输入框里放好“你能做什么？”，玩家自己点发送（D2）；它也是第一个起手提示
-  await expect(page.getByTestId("assistant-request")).toHaveValue("你能做什么？");
+  // 聊天页：浏览器预览下预填首次见面把脉引导提示（桌面端会自动发送）
+  await expect(page.getByTestId("assistant-request")).toHaveValue(/kotone-first-meet/);
   // 空白对话（浏览器预览里先点“新对话”，预览自带示例对话）：呼叫按钮 + 起手提示，没有本地识别的状态行
   await page.getByTestId("sidebar-new-chat").click();
   await expect(page.getByTestId("agent-starter").first()).toHaveText("你能做什么？");
@@ -113,7 +113,7 @@ test("4 · 0.1.x config → add a key on the chat page → chat; like a new user
   await expect(page.getByTestId("onboarding-call-key-value")).toHaveText("未设置");
   await page.getByTestId("onboarding-call-key-recommended").click();
   await page.getByTestId("onboarding-enter-chat").click();
-  await expect(page.getByTestId("assistant-request")).toHaveValue("你能做什么？");
+  await expect(page.getByTestId("assistant-request")).toHaveValue(/kotone-first-meet/);
 
   const after = await settingsOf(page);
   expect(after.ui).not.toHaveProperty("legacyUpgrade");

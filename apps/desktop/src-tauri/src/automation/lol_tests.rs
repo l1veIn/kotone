@@ -513,9 +513,16 @@ fn rig() -> Rig {
     }
 }
 
+/// 英雄联盟开着（v0.2 起默认关，由引导按需开启）。
+fn on() -> Settings {
+    let mut settings = Settings::default();
+    settings.plugins.entry(LOL.into()).or_default().enabled = Some(true);
+    settings
+}
+
 impl Rig {
     fn auto(&self, name: &str) -> Automation {
-        synced(&self.library, &Settings::default(), name)
+        synced(&self.library, &on(), name)
     }
 
     /// 改参数（只改这几项，别的照默认）。
@@ -1257,7 +1264,7 @@ fn the_real_rules_let_them_speak_and_none_binds_the_game_window() {
             super::Cause::default(),
             &caller,
             true,
-            super::ToolRules::of(Settings::default()).for_plugin(LOL, table()),
+            super::ToolRules::of(on()).for_plugin(LOL, table()),
             &table(),
             || Err("不绑窗口".into()),
         );
@@ -1331,8 +1338,7 @@ fn old_automations_on_level_and_item_get_a_note_with_the_old_range() {
 
     // 照那一笔改（8b-1 审查：玩家自己写的自动化的程序只拿得到声明过的参数，`library::event_args`）：从那一笔里读出要加的参数和
     // 那一句，存成玩家改过的样子，再照真的路子拿 args（和 `run_on_event` 同一个函数）跑冻结的真事件——照以前的范围放行、挡住
-    let catalog =
-        super::bundled::tests::events(super::bundled::tests::builtin_host(), &Settings::default());
+    let catalog = super::bundled::tests::events(super::bundled::tests::builtin_host(), &on());
     let follow = |id: &str, note: &str, widened: &kotone_plugin_lol::Widened| -> Automation {
         let part = note
             .split("；")

@@ -38,9 +38,9 @@ test("with one DeepSeek key and no local model, everything runs on DeepSeek and 
   expect(JSON.stringify(settings)).not.toContain("sk-test-123");
   await page.getByTestId("onboarding-enter-chat").click();
   await expect(page.getByTestId("onboarding")).toBeHidden();
-  // 只预填，不替玩家发出（D2）；玩家自己点发送（浏览器预览不接 AI）
+  // 桌面端自动发送首次见面引导；浏览器预览不接 AI，落在输入框里等待玩家点击发送
   const composer = page.getByTestId("assistant-request");
-  await expect(composer).toHaveValue("你能做什么？");
+  await expect(composer).toHaveValue(/kotone-first-meet/);
   await expect(page.getByTestId("agent-send-error")).toHaveCount(0);
   await page.getByTestId("agent-send").click();
   await expect(page.getByTestId("agent-send-error")).toContainText("仅预览");

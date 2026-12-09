@@ -255,6 +255,7 @@ pub fn run() {
             app.manage(foundation::computer::ComputerUse::default());
             app.manage(foundation::hearing::app_audio::VoiceListen::default());
             app.manage(companion::key_request::KeyRequests::default());
+            app.manage(companion::user_question::UserQuestions::default());
             app.manage(ui_open::UiOpenReplies::default());
             app.manage(companion::browser::BrowserRuntime::default());
             // 插件 MCP App 的回环代理（ADR 039 D5）：每个插件第一次显示 App 时才起
@@ -553,6 +554,8 @@ pub fn run() {
             companion::agent::agent_send,
             companion::workspace_cmd::workspace_overview,
             companion::key_request::agent_submit_key,
+            companion::user_question::agent_pending_questions,
+            companion::user_question::agent_answer_question,
             ui_open::ui_open_reply,
             companion::workspace_cmd::workspace_read,
             companion::workspace_cmd::workspace_write,

@@ -490,15 +490,15 @@ FunctionEnd
   !include "{{this}}"
 {{/each}}
 
-LangString kotoneWelcomeTitle ${LANG_SIMPCHINESE} "建立连接"
-LangString kotoneWelcomeText ${LANG_SIMPCHINESE} "把 Kotone 安放到这台电脑。$\r$\n$\r$\n本地语音输入 · 游戏中继站"
-LangString kotoneFinishTitle ${LANG_SIMPCHINESE} "连接已建立"
-LangString kotoneFinishText ${LANG_SIMPCHINESE} "Kotone 已经准备好与你见面。"
+LangString kotoneWelcomeTitle ${LANG_SIMPCHINESE} "欢迎安装 Kotone"
+LangString kotoneWelcomeText ${LANG_SIMPCHINESE} "把 Kotone（琴音）安放到这台电脑。$\r$\n$\r$\n开源游戏 Agent（Open Gaming Agent）· 真正能帮到游戏玩家的 Agent！"
+LangString kotoneFinishTitle ${LANG_SIMPCHINESE} "安装完成"
+LangString kotoneFinishText ${LANG_SIMPCHINESE} "Kotone 已经准备好陪你开局。"
 LangString kotoneAppRunningBlock ${LANG_SIMPCHINESE} "检测到 Kotone 正在运行（可能是管理员身份运行的实例）。$\r$\n$\r$\n请先在系统托盘右键退出 Kotone，再重新运行安装程序。"
-LangString kotoneWelcomeTitle ${LANG_ENGLISH} "Establish connection"
-LangString kotoneWelcomeText ${LANG_ENGLISH} "Bring Kotone to this PC.$\r$\n$\r$\nLocal voice input · Game relay station"
-LangString kotoneFinishTitle ${LANG_ENGLISH} "Connection established"
-LangString kotoneFinishText ${LANG_ENGLISH} "Kotone is ready to meet you."
+LangString kotoneWelcomeTitle ${LANG_ENGLISH} "Welcome to Kotone"
+LangString kotoneWelcomeText ${LANG_ENGLISH} "Install Kotone on this PC.$\r$\n$\r$\nOpen Gaming Agent · An Agent that actually helps gamers!"
+LangString kotoneFinishTitle ${LANG_ENGLISH} "Setup complete"
+LangString kotoneFinishText ${LANG_ENGLISH} "Kotone is ready to queue up with you."
 LangString kotoneAppRunningBlock ${LANG_ENGLISH} "Kotone is currently running (possibly an elevated instance).$\r$\n$\r$\nPlease quit Kotone from the system tray, then run this installer again."
 
 Function .onInit
