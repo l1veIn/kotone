@@ -1751,10 +1751,11 @@ pub fn wake_status(app: AppHandle) -> WakeStatus {
     status(&app)
 }
 
-#[tauri::command]
-pub fn wake_channel_share_options() -> ChannelShareOptions {
-    let default_name = kotone_tts::default_output_device_name();
-    let outputs = kotone_tts::list_output_device_names()
+fn build_channel_share_options(
+    default_name: Option<String>,
+    device_names: Vec<String>,
+) -> ChannelShareOptions {
+    let outputs = device_names
         .into_iter()
         .map(|name| {
             let is_default = default_name
@@ -1780,6 +1781,14 @@ pub fn wake_channel_share_options() -> ChannelShareOptions {
         outputs,
         preset_apps,
     }
+}
+
+#[tauri::command]
+pub fn wake_channel_share_options() -> ChannelShareOptions {
+    build_channel_share_options(
+        kotone_tts::default_output_device_name(),
+        kotone_tts::list_output_device_names(),
+    )
 }
 
 #[cfg(test)]
@@ -1899,8 +1908,16 @@ mod tests {
 
     #[test]
     fn channel_share_options_includes_presets() {
-        let opts = wake_channel_share_options();
+        let opts = build_channel_share_options(
+            Some("Speakers".into()),
+            vec![
+                "Speakers".into(),
+                "CABLE Input (VB-Audio Virtual Cable)".into(),
+            ],
+        );
         assert!(opts.preset_apps.iter().any(|p| p.process == "KOOK.exe"));
         assert!(opts.preset_apps.iter().any(|p| p.process == "Discord.exe"));
+        assert!(opts.outputs.iter().any(|o| o.is_default));
+        assert!(opts.outputs.iter().any(|o| o.is_virtual_cable));
     }
 }

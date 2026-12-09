@@ -268,7 +268,7 @@ async fn request_envelope_and_body_limits_are_enforced() {
         .await;
     assert_eq!(code, "INVALID_ARGUMENTS");
     // timeoutMs 范围
-    for bad in [0, 30_001] {
+    for bad in [0, 120_001] {
         let env = h.call_with("system.status", json!({}), Some(bad)).await;
         assert_eq!(env.error.unwrap().code, "INVALID_ARGUMENTS");
     }
