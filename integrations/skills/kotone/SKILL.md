@@ -214,6 +214,11 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `radial.list` | read | true |
 | `radial.set_slot` | local | false |
 | `radial.clear_slot` | local | false |
+| `system.rig` | read | true |
+| `plugins.list` | read | true |
+| `plugins.market` | read | true |
+| `plugins.install` | local | false |
+| `plugins.set_enabled` | local | false |
 | `kotone.state` | read | true |
 | `state.get` | read | true |
 | `state.schema` | read | true |

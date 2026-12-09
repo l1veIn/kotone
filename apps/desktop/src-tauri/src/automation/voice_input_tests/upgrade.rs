@@ -575,7 +575,7 @@ fn migrated_companions_count_as_confirmed() {
     let home = tempfile::tempdir().unwrap();
     place(home.path(), "config-0.2.0-rc.17-full.json");
     let started = start(home.path());
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, table());
+    let rules = ToolRules::of(started.repo.snapshot()).for_plugin(vi::ID, table());
     let tools = crate::plugins::voice_input::migrated_confirmations(
         &rules,
         &started.library,
@@ -590,7 +590,7 @@ fn migrated_companions_count_as_confirmed() {
     for (tool, side_effects) in &tools {
         row.tools.insert(tool.clone(), side_effects.clone());
     }
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, granted);
+    let rules = ToolRules::of(started.repo.snapshot()).for_plugin(vi::ID, granted);
     for id in ["channel-next", "resend-last", "toggle-processing"] {
         let automation = started.library.get(&format!("{}.{id}", vi::ID)).unwrap();
         assert_eq!(
@@ -636,13 +636,13 @@ fn already_allowed_companions_drop_the_confirm_first_half() {
     let mut granted = table();
     let row = granted.plugin_automations.get_mut(vi::ID).unwrap();
     for (tool, side_effects) in crate::plugins::voice_input::migrated_confirmations(
-        &ToolRules::of(Settings::default()).for_plugin(vi::ID, table()),
+        &ToolRules::of(started.repo.snapshot()).for_plugin(vi::ID, table()),
         &started.library,
         &started.migrated,
     ) {
         row.tools.insert(tool, side_effects);
     }
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, granted);
+    let rules = ToolRules::of(started.repo.snapshot()).for_plugin(vi::ID, granted);
     let mut moved = confirm_first_note(&started);
     crate::plugins::voice_input::confirm_migrated(&rules, &started.library, &mut moved, &|_| {
         panic!("已经允许过了，不用再写")
@@ -664,7 +664,7 @@ fn forbidden_companions_keep_the_confirm_first_half() {
     let row = forbid.plugin_automations.get_mut(vi::ID).unwrap();
     row.builtin = false;
     row.accepted = false;
-    let rules = ToolRules::of(Settings::default()).for_plugin(vi::ID, forbid);
+    let rules = ToolRules::of(started.repo.snapshot()).for_plugin(vi::ID, forbid);
     let automation = started
         .library
         .get(&format!("{}.channel-next", vi::ID))

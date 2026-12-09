@@ -815,7 +815,7 @@ pub(crate) fn catalog_entries_in(
         .catalog_entries()
         .into_iter()
         .map(|mut entry| {
-            let plugin_on = settings.plugin_enabled(&entry.adapter, true);
+            let plugin_on = plugin_enabled_in(settings, &entry.adapter);
             let manifest = manifests
                 .entry(entry.adapter.clone())
                 .or_insert_with(|| host.manifest(&entry.adapter));

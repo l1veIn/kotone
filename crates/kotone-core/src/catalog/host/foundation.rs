@@ -724,7 +724,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 name: TOOL_PLUGINS_MARKET,
                 description: "List plugins available in the official Kotone plugin marketplace (name, id, description, tags, latest version, whether already installed, whether updateAvailable). Optional query filters by id, name, description or tags.",
                 side_effects: &[],
-                egress: "registry",
+                egress: "none",
                 effect: Some(Effect::Read),
                 input: json!({
                     "type": ["object", "null"],
@@ -741,7 +741,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                 name: TOOL_PLUGINS_INSTALL,
                 description: "Download, verify (SHA-256 / SRI), install and enable a plugin from the official Kotone plugin marketplace by id (from plugins.market). Asks the player for confirmation by default.",
                 side_effects: &["installs-plugin"],
-                egress: "registry",
+                egress: "none",
                 effect: Some(Effect::Local),
                 input: object(&["id"], json!({
                     "id": id("官方插件市场中的插件 ID（如 rig-check、obs、bilibili-live、peripheral-battery、save-vault）")

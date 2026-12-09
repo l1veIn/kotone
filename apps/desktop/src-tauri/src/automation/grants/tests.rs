@@ -861,7 +861,13 @@ fn a_plugin_without_automations_gets_a_first_tier_row() {
 #[test]
 fn the_grant_dialog_grades_tools_that_send_to_the_provider_as_external() {
     use kotone_core::catalog::Effect;
-    let rules = crate::automation::ToolRules::of(Settings::default());
+    let mut settings = Settings::default();
+    settings
+        .plugins
+        .entry("voice-input".into())
+        .or_default()
+        .enabled = Some(true);
+    let rules = crate::automation::ToolRules::of(settings);
     let effect = |name: &str| super::tool_info(&rules, name).expect(name).effect;
     for name in [
         "voice-input.polish",

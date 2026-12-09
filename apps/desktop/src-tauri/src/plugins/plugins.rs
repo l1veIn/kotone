@@ -1318,7 +1318,7 @@ mod tests {
             games: &["lol"],
             adapter: None,
             tool_prefix: None,
-            enabled_by_default: true,
+            enabled_by_default: false,
             sources: bridge
                 .sources
                 .iter()

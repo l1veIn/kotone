@@ -466,8 +466,9 @@ mod overview_tests {
     /// 程序自己按键（按游戏）——混着，不是“允许”。
     #[test]
     fn the_automation_rows_count_lol_client_as_asked_when_saving() {
-        // 英雄联盟的“操作客户端”默认关着：打开它（玩家自己决定承担风险）
+        // 英雄联盟默认关且“操作客户端”默认关着：打开它们（玩家自己决定承担风险）
         let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value["plugins"]["lol"]["enabled"] = serde_json::json!(true);
         value["plugins"]["lol"]["sources"]["control"] = serde_json::json!(true);
         let mut settings: Settings = serde_json::from_value(value).unwrap();
         settings.browser.enabled = true;

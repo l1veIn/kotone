@@ -66,6 +66,7 @@ pub const EFFECT_OF: &[(&str, Effect)] = &[
     ("deletes-files", Effect::Local),
     ("moves-files", Effect::Local),
     ("downloads-model", Effect::Local),
+    ("installs-plugin", Effect::Local),
     ("cancels-download", Effect::Local),
     ("writes-registry", Effect::Local),
     ("deletes-history", Effect::Local),

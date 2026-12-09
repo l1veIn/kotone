@@ -228,6 +228,11 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `radial.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `radial.set_slot` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `radial.clear_slot` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `system.rig` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `plugins.list` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `plugins.market` | 只读 | 伙伴、自动化 `tool()` | 地基 |
+| `plugins.install` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
+| `plugins.set_enabled` | 动本机 | 伙伴、自动化 `tool()` | 地基 |
 | `kotone.state` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
 | `state.get` | 只读 | 伙伴、自动化 `tool()`、插件桥（ADR 065） | 地基 |
 | `state.schema` | 只读 | 伙伴 | 地基 |

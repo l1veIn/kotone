@@ -3511,7 +3511,7 @@ fn the_main_prompt_says_to_read_live_state_directly() {
         capabilities: "",
     });
     for needed in [
-        "实时局势（我多少钱、谁还活着、对面谁有大）直接用 state.get 查",
+        "实时局势（我多少钱、谁还活着、对面谁有大、听觉与插件就绪状态）直接用 state.get / kotone.state 查",
         "字段不清楚先 state.schema",
         "不读技能、不交给后台",
         "查到 null 就照实说没有数据，一句话答完",

@@ -146,9 +146,11 @@ impl Rig {
     /// `many`：英雄联盟旁边再挂一条 11 个参数的替身（`lol.many`，[`many_params_file`]）。
     fn with_many(many: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
+        let mut initial = Settings::default();
+        initial.plugins.entry("lol".into()).or_default().enabled = Some(true);
         let shell = Arc::new(Shell {
             repo: SettingsRepository::new_at(
-                Arc::new(RwLock::new(Settings::default())),
+                Arc::new(RwLock::new(initial)),
                 home.path().join("config.json"),
             ),
             secrets: Mutex::default(),

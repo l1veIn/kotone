@@ -536,6 +536,14 @@ fn save(
             invalid = Some(error.clone());
             return Err(error);
         }
+        // 0.1.x / rc.17 老用户原本绑过语音输入热键：升级后保留语音输入插件开启（新装用户仍默认关闭，由引导按需开启）
+        if !plan.added.is_empty() {
+            next.plugins
+                .entry(ID.into())
+                .or_default()
+                .enabled
+                .get_or_insert(true);
+        }
         if let Some(entry) = next.plugins.get_mut(ID) {
             for field in &plan.drop_fields {
                 entry.settings.remove(field);
