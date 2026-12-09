@@ -261,6 +261,8 @@ pub enum Refused {
     PlayerTalking,
     /// 正忙（只在空闲时要的；独占期间的唤醒应答）。
     Busy,
+    /// 与正在播报的同一句完全重复（避免连按热键 / 轮盘把同一句报错念很多遍）。
+    Duplicate,
 }
 
 impl Refused {
@@ -268,6 +270,7 @@ impl Refused {
         match self {
             Refused::PlayerTalking => "正在录音，不播应答",
             Refused::Busy => "正在播报，请稍后再试",
+            Refused::Duplicate => "相同内容正在播报中",
         }
     }
 }
@@ -459,6 +462,21 @@ impl SpeechQueue {
                 return Err(Refused::Busy);
             }
         }
+        // 别人的话（自动化 / 插件 / 系统提示）同文防复读：正在念的已经是完全相同的一句，不重复排；
+        // 队列里已有完全相同的待念条目，直接替换掉旧条目，绝不连按几下就堆出满队列复读机。
+        let dedup_text = matches!(offer.who, Who::Others { .. })
+            .then(|| offer.text.trim())
+            .filter(|t| !t.is_empty());
+        if let Some(trimmed) = dedup_text {
+            let speaking_same = self.speaking.as_ref().is_some_and(|s| {
+                !s.cut
+                    && matches!(s.who, Who::Others { .. })
+                    && s.members.iter().any(|m| m.offer.text.trim() == trimmed)
+            });
+            if speaking_same {
+                return Err(Refused::Duplicate);
+            }
+        }
         self.next += 1;
         let ticket = self.next;
         let mut events = Vec::new();
@@ -466,6 +484,24 @@ impl SpeechQueue {
             let mut i = 0;
             while i < self.waiting.len() {
                 if self.waiting[i].offer.key.as_deref() == Some(key.as_str()) {
+                    let old = self.waiting.remove(i);
+                    self.remember(now, &old, RecentWhat::Dropped(Dropped::Replaced));
+                    events.push(Event::Drop {
+                        ticket: old.ticket,
+                        why: Dropped::Replaced,
+                        fallback: false,
+                    });
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Some(trimmed) = dedup_text {
+            let mut i = 0;
+            while i < self.waiting.len() {
+                if matches!(self.waiting[i].offer.who, Who::Others { .. })
+                    && self.waiting[i].offer.text.trim() == trimmed
+                {
                     let old = self.waiting.remove(i);
                     self.remember(now, &old, RecentWhat::Dropped(Dropped::Replaced));
                     events.push(Event::Drop {

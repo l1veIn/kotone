@@ -51,8 +51,8 @@ test("the League page shows its risks and licenses once the first time it opens 
   await expect(client).toHaveAttribute("data-on", "true");
   await expect(client).toContainText("开着");
   const control = dialog.getByTestId("plugin-risk-lol-control");
-  await expect(control).toHaveAttribute("data-on", "false");
-  await expect(control).toContainText("关着");
+  await expect(control).toHaveAttribute("data-on", "true");
+  await expect(control).toContainText("开着");
   await expect(control.getByTestId("plugin-risk-lol-control-link")).toHaveText("github.com/LeagueAkari/LeagueAkari/issues/523");
   // Riot 关于海克斯胜率的规定照原文
   const stats = dialog.getByTestId("plugin-risk-lol-stats");
@@ -124,7 +124,9 @@ test("turning the plugin on (its risky switches with it) shows the dialog once; 
   const settings = page.getByTestId("plugin-settings");
   expect((await lolConfig(page)).riskSeen).toBe(1);
 
-  // 再打开一个有风险的开关（操作客户端）：看过了，不再弹；开关照样打开
+  // 再切换有风险的开关（操作客户端）：看过了，不再弹；开关照样关了再开
+  await settings.getByTestId("plugin-lol-source-control").click();
+  await expect(settings.getByTestId("plugin-lol-source-control")).toHaveAttribute("aria-checked", "false");
   await settings.getByTestId("plugin-lol-source-control").click();
   await expect(settings.getByTestId("plugin-lol-source-control")).toHaveAttribute("aria-checked", "true");
   await page.waitForTimeout(300);

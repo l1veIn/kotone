@@ -177,18 +177,18 @@ input_schema = { type = "object", additionalProperties = false, required = ["kin
 [[tools]]
 name = "lol.control_get"
 title = "看操作客户端的偏好"
-description = "操作客户端的偏好：autoAccept（自动接受对局）、acceptDelaySeconds（接受前等几秒，0–8）、pick / ban（自动选 / 禁：enabled、champions（英雄 id，按顺序）、lockIn（选了就锁定）、delaySeconds（轮到自己以后等几秒，0–20））；还有两个数据开关现在开没开（页面照它们显示）：controlOn（“操作客户端”）、clientOn（“读客户端数据”）。"
+description = "查看英雄联盟“操作客户端”的当前偏好：autoAccept（自动接受对局）、acceptDelaySeconds（接受前等几秒，0–8）、pick / ban（自动选 / 禁：enabled、champions（英雄 id，按顺序）、lockIn（选了就锁定）、delaySeconds（轮到自己以后等几秒，0–20））；以及两个数据开关状态：controlOn（“操作客户端”）、clientOn（“读客户端数据”）。"
 effect = "read"
-visible_to = ["page"]
+visible_to = ["companion", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = {} }
 
 [[tools]]
 name = "lol.control_set"
 title = "改操作客户端的偏好"
-description = "改操作客户端的偏好（只写要改的几项，没写的不动；秒数超了按上限存）。回改好以后的整份（和 lol.control_get 一样）。"
+description = "修改英雄联盟“操作客户端”的偏好（玩家说“帮我开启/关闭自动接受对局”“自动接受延迟改几秒”“自动选/禁某英雄”时直接调用）：只写要改的几项，未写项和 pick/ban 里的未写子项均保留原值；秒数超上限自动夹紧；champions 可传英雄 id 或中文/英文名及外号（如 \"亚索\"）。返回修改后的完整偏好及 controlOn / clientOn。"
 effect = "local"
-visible_to = ["page"]
-input_schema = { type = "object", additionalProperties = false, properties = { autoAccept = { type = "boolean", description = "自动接受对局" }, acceptDelaySeconds = { type = "integer", minimum = 0, description = "接受前等几秒（最多 8）" }, pick = { type = "object", description = "自动选英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = "integer" }, maxItems = 200, description = "英雄 id，按顺序，第一个能选的" }, lockIn = { type = "boolean", description = "选了就锁定" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } }, ban = { type = "object", description = "自动禁英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = "integer" }, maxItems = 200, description = "英雄 id，按顺序，第一个能禁的" }, lockIn = { type = "boolean" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } } } }
+visible_to = ["companion", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { autoAccept = { type = "boolean", description = "自动接受对局" }, acceptDelaySeconds = { type = "integer", minimum = 0, description = "接受前等几秒（最多 8）" }, pick = { type = "object", description = "自动选英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = ["integer", "string"] }, maxItems = 200, description = "英雄 id 或英雄名 / 外号，按顺序，第一个能选的" }, lockIn = { type = "boolean", description = "选了就锁定" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } }, ban = { type = "object", description = "自动禁英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = ["integer", "string"] }, maxItems = 200, description = "英雄 id 或英雄名 / 外号，按顺序，第一个能禁的" }, lockIn = { type = "boolean" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } } } }
 
 # ---------------------------------------------------------------- 事件
 # 局内的事（ADR 036 D4 起；游戏中心 ADR 069 第 4 期删了，事件直接上总线）：插件报的事件，自动化按它们触发、保存时按这里校验，
@@ -366,7 +366,7 @@ schema = { type = "object", properties = { key = { type = "string", description 
 name = "lol.augment_offer"
 label = "海克斯三选一"
 needs = ["client", "stats"]
-schema = { type = "object", properties = { key = { type = "string", description = "这一次三选一的 key（同一次刷新、选好都一样）；ocr_missing、ocr_failed 没有" }, gameId = { type = "integer", description = "这局的编号" }, state = { type = "string", description = "offered / changed / done / ocr_missing / ocr_failed" }, championId = { type = ["integer", "null"], description = "我的英雄 id" }, champion = { type = ["string", "null"], description = "我的英雄（短名字，如“艾瑞莉娅”）" }, count = { type = "integer", description = "几张（3 或 4）" }, slots = { type = "array", description = "从左到右每张：{id, name, rarity, icon, grade, verdict（best 首选 / ok 可选 / reroll 可刷新 / noData 没数据）, few（样本偏少）}，没认出的是 {unread: true}", items = { type = "object" } }, best = { type = ["integer", "null"], description = "首选是第几张（从 0 数；没有时是空的）" }, weak = { type = "boolean", description = "是不是都不好（可以刷新）" }, source = { type = "string", description = "评分数据的来源（aramhex：aramhex-data）" }, patch = { type = "string", description = "数据的版本" }, previousBest = { type = ["integer", "null"], description = "changed：上一张的首选是第几张（从 0 数；没有时是空的）" }, previousWeak = { type = ["boolean", "null"], description = "changed：上一张是不是都不好" }, seq = { type = "integer", description = "offered / changed：这局第几件（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑" }, model = { type = "string", description = "ocr_missing：推荐下载的本地模型" }, sizeMb = { type = "integer", description = "ocr_missing：约多少 MB" }, reason = { type = "string", description = "ocr_failed：no_model（没装、玩家说了不用下载）/ download_failed（没下成）/ fullscreen（游戏是独占全屏）/ failed（识别出错）" } }, required = ["state"] }
+schema = { type = "object", properties = { key = { type = "string", description = "这一次三选一的 key（同一次刷新、选好都一样）；ocr_missing、ocr_failed 没有" }, gameId = { type = "integer", description = "这局的编号" }, state = { type = "string", description = "offered / changed / done / ocr_missing / ocr_failed" }, championId = { type = ["integer", "null"], description = "我的英雄 id" }, champion = { type = ["string", "null"], description = "我的英雄（短名字，如“艾瑞莉娅”）" }, count = { type = "integer", description = "几张（3 或 4）" }, slots = { type = "array", description = "从左到右每张：{id, name, rarity, icon, grade, verdict（best 首选 / ok 可选 / reroll 可刷新 / noData 没数据）, few（样本偏少）}，没认出的是 {unread: true}", items = { type = "object" } }, best = { type = ["integer", "null"], description = "首选是第几张（从 0 数；没有时是空的）" }, weak = { type = "boolean", description = "是不是都不好（可以刷新）" }, source = { type = "string", description = "评分数据的来源（aramhex：aramhex-data）" }, patch = { type = "string", description = "数据的版本" }, previousBest = { type = ["integer", "null"], description = "changed：上一张的首选是第几张（从 0 数；没有时是空的）" }, previousWeak = { type = ["boolean", "null"], description = "changed：上一张是不是都不好" }, seq = { type = "integer", description = "offered / changed：这局第几件（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑" }, model = { type = "string", description = "ocr_missing：推荐下载的本地模型" }, sizeMb = { type = "integer", description = "ocr_missing：约多少 MB" }, reason = { type = "string", description = "ocr_failed：no_model（没装、玩家说了不用下载）/ download_failed（没下成）/ fullscreen（游戏是独占全屏）/ stats_failed（海克斯数据没拉下来）/ failed（识别出错）" } }, required = ["state"] }
 
 # ---------------------------------------------------------------- 共享资源
 # 一键喊话（ADR 041 第 3 期；第 4 步 8b-3 起是自带的四条自动化 automations/shout-*.luau，热键触发）：玩家在热键页给它们绑键
@@ -596,8 +596,8 @@ risk = "OP.GG 还没回复同意 Kotone 用它的数据（github.com/opgginc/opg
 id = "control"
 name = "操作客户端"
 description = "照 LeagueAkari 操作英雄联盟客户端：自动接受对局、按你排好的顺序自动选 / 禁英雄；你说了才让她替你接受对局、选或禁某个英雄；选英雄卡片上点“一键导入”才写符文页、出装方案和召唤师技能。读和写都只走客户端自己的本机接口，不读游戏内存、不注入。要“读客户端数据”也开着。"
-enabled_by_default = false
-risk = "外服有人用了自动接受、自动选英雄后被永久封号（LeagueAkari 的 github.com/LeagueAkari/LeagueAkari/issues/523），国服也可能违反腾讯的用户协议。默认关，打开就是你自己决定承担这个风险。"
+enabled_by_default = true
+risk = "外服有人用了自动接受、自动选英雄后被永久封号（LeagueAkari 的 github.com/LeagueAkari/LeagueAkari/issues/523），国服也可能违反腾讯的用户协议。各项自动操作默认不勾选，勾选或让 Kotone 替你操作即代表你自行承担这个风险。"
 
 # 许可和出处（ADR 043 D8）：和上面数据开关的 risk 一起放进插件的“风险和许可”弹窗（风险在前，这些在后），设置页上不再一条条摆。
 # 英文在 messages/en.json（清单里的中文就是键）。
@@ -627,7 +627,8 @@ links = ["https://www.riotgames.com/en/legal"]
 
 # ---------------------------------------------------------------- 声明（装插件时给玩家看）
 [declares]
-# 本机客户端、局内接口（127.0.0.1）；网上的统计：腾讯 101 / 掌盟（mlol.qt.qq.com、game.gtimg.cn）、aramhex-data 和外号表
-# （raw.githubusercontent.com）、OP.GG 官方 MCP（mcp-api.op.gg）；客户端没开时的图片（raw.communitydragon.org）
-network = ["127.0.0.1", "mlol.qt.qq.com", "game.gtimg.cn", "raw.githubusercontent.com", "mcp-api.op.gg", "raw.communitydragon.org"]
+# 本机客户端、局内接口（127.0.0.1）；网上的统计：腾讯 101 / 掌盟（mlol.qt.qq.com、game.gtimg.cn）、aramhex-data（国内镜像
+# cdn.jsdelivr.net / fastly.jsdelivr.net / ghfast.top，官方 raw.githubusercontent.com 兜底）和外号表、OP.GG 官方 MCP
+# （mcp-api.op.gg）；客户端没开时的图片（raw.communitydragon.org）
+network = ["127.0.0.1", "mlol.qt.qq.com", "game.gtimg.cn", "cdn.jsdelivr.net", "fastly.jsdelivr.net", "ghfast.top", "raw.githubusercontent.com", "mcp-api.op.gg", "raw.communitydragon.org"]
 files = ["英雄联盟客户端进程（LeagueClientUx.exe）的命令行：本机接口的端口和令牌（照 LeagueAkari）"]

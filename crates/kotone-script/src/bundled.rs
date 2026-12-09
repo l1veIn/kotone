@@ -83,6 +83,16 @@ pub struct Hotkey {
     pub default_key: Option<String>,
 }
 
+/// 一条插件自带自动化依赖的其他插件及其当前安装 / 启用状态（用于界面明确提示与一键联动开启）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDependency {
+    pub plugin: String,
+    pub name: String,
+    pub installed: bool,
+    pub enabled: bool,
+}
+
 /// 读好、查过的一条插件自带自动化（还没和事件目录对过：事件名由宿主按合并后的目录再查，[`crate::triggers::validate_trigger`]）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +110,12 @@ pub struct Bundled {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<Hotkey>,
     pub default_enabled: bool,
+    /// 显式声明依赖的其他插件 id（如 `requires = ["voice-input"]`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<String>,
+    /// 宿主按当前环境算好的依赖插件状态（合并显式 `requires` 与程序里跨插件工具调用）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PluginDependency>,
     /// 参数（键是 `automation.<插件>.<自动化>.<短名>`，ADR 073）。
     pub params: Vec<FieldSpec>,
     /// 运行的程序（说明后面那段）。
@@ -123,6 +139,8 @@ struct Header {
     hotkey: Option<Hotkey>,
     #[serde(default)]
     default_enabled: bool,
+    #[serde(default)]
+    requires: Vec<String>,
     #[serde(default)]
     params: Vec<ParamDecl>,
 }
@@ -371,6 +389,19 @@ pub fn parse(
             ));
         }
     }
+    let mut requires = Vec::new();
+    for dep in header.requires {
+        let dep = dep.trim().to_string();
+        if !valid_id(&dep) {
+            return Err(format!("requires 里的插件 id “{dep}” 不合法"));
+        }
+        if dep != plugin && !requires.contains(&dep) {
+            requires.push(dep);
+        }
+    }
+    if requires.len() > 8 {
+        return Err("requires 最多声明 8 个依赖插件".into());
+    }
     Ok(Bundled {
         id: header.id,
         name,
@@ -379,6 +410,8 @@ pub fn parse(
         schedule,
         hotkey: header.hotkey,
         default_enabled: header.default_enabled,
+        requires,
+        dependencies: Vec::new(),
         params,
         body,
         file: text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n"),
@@ -423,12 +456,10 @@ fn state_trigger(on: OnDecl) -> Result<StateTrigger, String> {
         || on.game.is_some()
         || !on.matches.is_empty()
         || on.for_seconds != 0
-        || on.mode != RunMode::default()
-        || on.once_per_match
-        || on.cooldown_seconds != 0;
+        || on.mode != RunMode::default();
     if event_fields {
         return Err(
-            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when，不和 event、game、match、for、mode、once_per_match、cooldown_seconds 混着写"
+            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when、once_per_match、cooldown_seconds，不和 event、game、match、for、mode 混着写"
                 .into(),
         );
     }
@@ -440,6 +471,8 @@ fn state_trigger(on: OnDecl) -> Result<StateTrigger, String> {
         when,
         for_secs: on.for_secs.unwrap_or(0),
         reset_when: on.reset_when,
+        once_per_match: on.once_per_match,
+        cooldown_seconds: on.cooldown_seconds,
         enabled: true,
     };
     validate_state_trigger(&trigger, &crate::when::LuauConditions::default())
@@ -789,6 +822,9 @@ pub struct InstanceView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<Hotkey>,
     pub default_enabled: bool,
+    /// 依赖的其他插件及其安装 / 开启状态（界面联动提示与一键开启用）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<PluginDependency>,
     /// 整个文件（说明 + 程序）；列表里不给。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,

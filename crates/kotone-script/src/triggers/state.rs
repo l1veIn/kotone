@@ -61,8 +61,12 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-/// `on.when`：哪个命名空间的什么条件刚成立时运行。JSON 里是 camelCase（`forSecs`、`resetWhen`），自动化开头说明（TOML）
-/// 和伙伴照 ADR 写的 `for_secs`、`reset_when` 也认。
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `on.when`：哪个命名空间的什么条件刚成立时运行。JSON 里是 camelCase（`forSecs`、`resetWhen`、`oncePerMatch`、`cooldownSeconds`），
+/// 自动化开头说明（TOML）和伙伴照 ADR 写的 `for_secs`、`reset_when`、`once_per_match`、`cooldown_seconds` 也认。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StateTrigger {
@@ -76,17 +80,25 @@ pub struct StateTrigger {
     /// 回差：触发以后要等这条成立才复位（不写 = 条件变假就复位）。
     #[serde(default, alias = "reset_when", skip_serializing_if = "Option::is_none")]
     pub reset_when: Option<String>,
+    /// 每局（或命名空间清空前）最多触发一次。
+    #[serde(default, alias = "once_per_match", skip_serializing_if = "is_false")]
+    pub once_per_match: bool,
+    /// 两次触发之间至少隔多少秒（0 = 不冷却）。
+    #[serde(default, alias = "cooldown_seconds", skip_serializing_if = "is_zero")]
+    pub cooldown_seconds: u32,
     #[serde(default = "yes")]
     pub enabled: bool,
 }
 
 impl StateTrigger {
-    /// 同一个触发（不看开没开）：改了命名空间、条件、秒数、回差的，边沿状态重来。
+    /// 同一个触发（不看开没开）：改了命名空间、条件、秒数、回差或冷却/每局一次的，边沿状态重来。
     fn same_rule(&self, other: &StateTrigger) -> bool {
         self.state == other.state
             && self.when == other.when
             && self.for_secs == other.for_secs
             && self.reset_when == other.reset_when
+            && self.once_per_match == other.once_per_match
+            && self.cooldown_seconds == other.cooldown_seconds
     }
 
     /// 给执行记录的“是哪个条件触发的”。
@@ -130,6 +142,12 @@ pub fn validate_state_trigger(
     }
     if out.for_secs > MAX_FOR_SECS {
         return Err(format!("on.for_secs 最多 {MAX_FOR_SECS} 秒"));
+    }
+    if out.cooldown_seconds > super::MAX_COOLDOWN_SECONDS {
+        return Err(format!(
+            "on.cooldown_seconds 最多 {} 秒",
+            super::MAX_COOLDOWN_SECONDS
+        ));
     }
     Ok(out)
 }
@@ -312,6 +330,10 @@ struct Edge {
     true_since: Option<u64>,
     /// 回差放开的那一刻条件还成立：要先看到它不成立，才能再触发（“先变假再变真”，不会放开那一下就接着响）。
     need_false: bool,
+    /// 本局（本次复位周期）是否已经触发过（给 `once_per_match` 用）。
+    fired_this_match: bool,
+    /// 上一次真正触发的时间（毫秒，给 `cooldown_seconds` 用）。
+    last_fired_at: Option<u64>,
     /// 连续几次算超时。
     overruns: u32,
     /// 连续超时 [`MAX_OVERRUNS`] 次先停掉了：为什么（再存一次、改了条件、关了再开都重新算）。
@@ -325,6 +347,8 @@ impl Edge {
             was_true,
             true_since: None,
             need_false: false,
+            fired_this_match: false,
+            last_fired_at: None,
             overruns: 0,
             paused: None,
         }
@@ -342,6 +366,8 @@ impl Edge {
         self.was_true = false;
         self.true_since = None;
         self.need_false = false;
+        self.fired_this_match = false;
+        self.last_fired_at = None;
     }
 }
 
@@ -692,6 +718,18 @@ fn step(edge: &mut Edge, cond: Option<bool>, reset: Option<Option<bool>>, now: u
             if now.saturating_sub(since) >= u64::from(edge.trigger.for_secs) * 1000 {
                 edge.was_true = true;
                 edge.true_since = None;
+                if edge.trigger.once_per_match && edge.fired_this_match {
+                    return false;
+                }
+                if edge.trigger.cooldown_seconds > 0
+                    && edge.last_fired_at.is_some_and(|at| {
+                        now.saturating_sub(at) < u64::from(edge.trigger.cooldown_seconds) * 1000
+                    })
+                {
+                    return false;
+                }
+                edge.fired_this_match = true;
+                edge.last_fired_at = Some(now);
                 return true;
             }
             false

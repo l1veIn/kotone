@@ -160,6 +160,7 @@ export function describeStateTrigger(on: StateTrigger): string {
   const parts = [m.game_event_state_trigger({ namespace: stateNamespaceName(on.state), when: on.when })];
   if (on.forSecs) parts.push(m.game_event_state_for({ seconds: on.forSecs }));
   if (on.resetWhen) parts.push(m.game_event_state_reset({ reset: on.resetWhen }));
+  if (on.oncePerMatch) parts.push(m.game_event_once_per_match());
   return parts.join(" · ");
 }
 

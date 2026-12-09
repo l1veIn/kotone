@@ -30,6 +30,8 @@ use sha2::{Digest, Sha256};
 const TTL_101: Duration = Duration::from_secs(6 * 3600);
 /// aramhex 的 `latest.json` 多久再看一次。
 const TTL_LATEST: Duration = Duration::from_secs(6 * 3600);
+/// aramhex 全部镜像都拉不到时冷却多久再试（避免三选一每 2 秒轮询一次就把镜像刷爆）。
+const TTL_ARAMHEX_FAIL: Duration = Duration::from_secs(60);
 /// 外号。
 const TTL_NICKNAMES: Duration = Duration::from_secs(24 * 3600);
 /// OP.GG：和 OP.GG 说好的 24 小时（issue #26）。
@@ -54,8 +56,10 @@ pub struct Stats {
     /// 同时最多 [`OPGG_CONCURRENCY`] 个 OP.GG 请求（握手也算一个）；多的排队等。
     opgg_slots: tokio::sync::Semaphore,
     opgg_endpoint: String,
+    aramhex_bases: Vec<String>,
     memory: Mutex<HashMap<String, (SystemTime, Value)>>,
     aramhex: Mutex<Option<(SystemTime, Arc<aramhex::Dataset>)>>,
+    aramhex_failed: Mutex<Option<(SystemTime, String)>>,
     nicknames: Mutex<Option<(SystemTime, Arc<nicknames::Nicknames>)>>,
     statics: Mutex<Option<(SystemTime, Arc<statics::Statics>)>>,
     /// 测试用（收尾小修 11f）：去网上要了几次（下载、OP.GG 调用；不管成没成）。
@@ -94,8 +98,10 @@ impl Stats {
             opgg: tokio::sync::Mutex::new(None),
             opgg_slots: tokio::sync::Semaphore::new(OPGG_CONCURRENCY),
             opgg_endpoint: opgg::ENDPOINT.to_string(),
+            aramhex_bases: aramhex::MIRRORS.iter().map(|s| (*s).to_string()).collect(),
             memory: Mutex::new(HashMap::new()),
             aramhex: Mutex::new(None),
+            aramhex_failed: Mutex::new(None),
             nicknames: Mutex::new(None),
             statics: Mutex::new(None),
             #[cfg(test)]
@@ -127,6 +133,13 @@ impl Stats {
     #[cfg(test)]
     fn with_opgg_endpoint(mut self, endpoint: &str) -> Self {
         self.opgg_endpoint = endpoint.to_string();
+        self
+    }
+
+    /// 测试用：aramhex-data 换成本地的测试镜像列表。
+    #[cfg(test)]
+    fn with_aramhex_bases(mut self, bases: &[&str]) -> Self {
+        self.aramhex_bases = bases.iter().map(|s| (*s).to_string()).collect();
         self
     }
 
@@ -364,28 +377,46 @@ impl Stats {
 
     // ---------- aramhex-data ----------
 
-    /// 海斗英雄 × 海克斯（文件按 SHA-256 存在磁盘上，内容对不上的不用）。
+    /// 海斗英雄 × 海克斯（多镜像容错；文件按 SHA-256 存在磁盘上，内容对不上的不用）。
     pub async fn aramhex(&self) -> Result<Arc<aramhex::Dataset>, String> {
         if let Some((at, d)) = self.aramhex.lock().unwrap().clone() {
             if fresh(at, TTL_LATEST) {
                 return Ok(d);
             }
         }
-        let latest = self
-            .json(&format!("{}/latest.json", aramhex::RAW), TTL_LATEST)
-            .await?;
-        let latest =
-            aramhex::parse_latest(&latest.value).ok_or("aramhex-data 的 latest.json 不对")?;
+        if let Some((at, err)) = self.aramhex_failed.lock().unwrap().clone() {
+            if fresh(at, TTL_ARAMHEX_FAIL) {
+                return Err(err);
+            }
+        }
+        match self.load_aramhex().await {
+            Ok(dataset) => {
+                *self.aramhex_failed.lock().unwrap() = None;
+                *self.aramhex.lock().unwrap() = Some((SystemTime::now(), dataset.clone()));
+                Ok(dataset)
+            }
+            Err(err) => {
+                *self.aramhex_failed.lock().unwrap() = Some((SystemTime::now(), err.clone()));
+                Err(err)
+            }
+        }
+    }
+
+    async fn load_aramhex(&self) -> Result<Arc<aramhex::Dataset>, String> {
+        let (latest, preferred_base) = self.aramhex_latest().await?;
         let mut files = Vec::new();
         for name in ["heroes.json", "augments.json", "hero_augments.json"] {
-            files.push(self.aramhex_file(&latest, name).await?);
+            files.push(
+                self.aramhex_file(&latest, name, preferred_base.as_deref())
+                    .await?,
+            );
         }
         let mut dataset = aramhex::Dataset::from_json(&latest, &files[0], &files[1], &files[2]);
         // 海斗出装和召唤师技能（可选的两个文件，16.22 起有；没列出、取不到时照旧只有海克斯）：选人卡片和一键导入用
         let mut optional = Vec::new();
         for name in ["core_builds.json", "hero_spells.json"] {
             optional.push(if latest.files.contains_key(name) {
-                self.aramhex_file(&latest, name)
+                self.aramhex_file(&latest, name, preferred_base.as_deref())
                     .await
                     .unwrap_or(Value::Null)
             } else {
@@ -397,11 +428,72 @@ impl Stats {
         if dataset.is_empty() {
             return Err("aramhex-data 的数据是空的".into());
         }
-        *self.aramhex.lock().unwrap() = Some((SystemTime::now(), dataset.clone()));
         Ok(dataset)
     }
 
-    async fn aramhex_file(&self, latest: &aramhex::Latest, name: &str) -> Result<Value, String> {
+    /// 读 `latest.json`（缓存键固定用官方 URL，网络拉取时按镜像列表依次尝试，失败时回退磁盘旧缓存）。
+    async fn aramhex_latest(&self) -> Result<(aramhex::Latest, Option<String>), String> {
+        let cache_key = format!("{}/latest.json", aramhex::RAW);
+        if let Some((at, v)) = self.memory.lock().unwrap().get(&cache_key).cloned() {
+            if fresh(at, TTL_LATEST) {
+                if let Some(latest) = aramhex::parse_latest(&v) {
+                    return Ok((latest, None));
+                }
+            }
+        }
+        let path = self.disk(&cache_key);
+        let on_disk = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| {
+                let text = std::fs::read_to_string(&path).ok()?;
+                let val = serde_json::from_str::<Value>(&text).ok()?;
+                let parsed = aramhex::parse_latest(&val)?;
+                Some((at, val, parsed))
+            });
+        if let Some((at, val, parsed)) = &on_disk {
+            if fresh(*at, TTL_LATEST) {
+                self.memory
+                    .lock()
+                    .unwrap()
+                    .insert(cache_key, (*at, val.clone()));
+                return Ok((parsed.clone(), None));
+            }
+        }
+        let mut errors = Vec::new();
+        for base in &self.aramhex_bases {
+            let url = format!("{base}/latest.json");
+            match self.download(&url).await {
+                Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                    Ok(value) => match aramhex::parse_latest(&value) {
+                        Some(parsed) => {
+                            let _ = std::fs::create_dir_all(&self.dir);
+                            let _ = std::fs::write(&path, &bytes);
+                            self.memory
+                                .lock()
+                                .unwrap()
+                                .insert(cache_key, (SystemTime::now(), value));
+                            return Ok((parsed, Some(base.clone())));
+                        }
+                        None => errors.push(format!("{}: latest.json 格式不对", host_of(&url))),
+                    },
+                    Err(_) => errors.push(format!("{} 返回的不是 JSON", host_of(&url))),
+                },
+                Err(e) => errors.push(e),
+            }
+        }
+        if let Some((_, _, parsed)) = on_disk {
+            return Ok((parsed, None));
+        }
+        Err(format!("拉不到 aramhex-data：{}", errors.join("；")))
+    }
+
+    async fn aramhex_file(
+        &self,
+        latest: &aramhex::Latest,
+        name: &str,
+        preferred_base: Option<&str>,
+    ) -> Result<Value, String> {
         let sha = latest
             .files
             .get(name)
@@ -412,15 +504,38 @@ impl Stats {
                 return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
             }
         }
-        let bytes = self
-            .download(&format!("{}/{}/{name}", aramhex::RAW, latest.path))
-            .await?;
-        if !aramhex::verify(latest, name, &bytes) {
-            return Err(format!("aramhex-data 的 {name} 校验没过（SHA-256 对不上）"));
+        let mut bases: Vec<&str> = Vec::with_capacity(self.aramhex_bases.len());
+        if let Some(pref) = preferred_base {
+            bases.push(pref);
         }
-        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&self.dir));
-        let _ = std::fs::write(&path, &bytes);
-        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+        for base in &self.aramhex_bases {
+            if Some(base.as_str()) != preferred_base {
+                bases.push(base.as_str());
+            }
+        }
+        let mut errors = Vec::new();
+        for base in bases {
+            let url = format!("{base}/{}/{name}", latest.path);
+            match self.download(&url).await {
+                Ok(bytes) => {
+                    if !aramhex::verify(latest, name, &bytes) {
+                        errors.push(format!(
+                            "{} 的 {name} 校验没过（SHA-256 对不上）",
+                            host_of(&url)
+                        ));
+                        continue;
+                    }
+                    let _ = std::fs::create_dir_all(path.parent().unwrap_or(&self.dir));
+                    let _ = std::fs::write(&path, &bytes);
+                    return serde_json::from_slice(&bytes).map_err(|e| e.to_string());
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        Err(format!(
+            "拉不到 aramhex-data 的 {name}：{}",
+            errors.join("；")
+        ))
     }
 
     // ---------- OP.GG（默认开，见 [`opgg`]） ----------
@@ -630,6 +745,96 @@ mod tests {
             .json("http://127.0.0.1:9/none.json", Duration::from_secs(0))
             .await;
         assert!(missing.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// aramhex 多镜像容错：前面的镜像返回 500 或 SHA-256 校验不过，会自动切下一个镜像拉取并落盘缓存。
+    #[tokio::test]
+    async fn aramhex_falls_back_to_next_mirror_on_error_and_sha_mismatch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let sha = |bytes: &[u8]| -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let heroes =
+            br#"{"157":{"games":1000,"wins":520,"win_rate":0.52,"pick_rate":0.1,"rank":1}}"#;
+        let augments = r#"{"101":{"name":"珠光护手","rarity":"prismatic"}}"#.as_bytes();
+        let cells = br#"{"157":{"101":{"games":400,"wins":240}}}"#;
+        let latest = serde_json::json!({
+            "path": "patches/16.23/regular",
+            "patch": "16.23",
+            "seq": 1,
+            "snapshot_at": "2026-12-09T00:00:00Z",
+            "matches": 10000,
+            "files": {
+                "heroes.json": { "sha256": sha(heroes) },
+                "augments.json": { "sha256": sha(augments) },
+                "hero_augments.json": { "sha256": sha(cells) },
+            }
+        })
+        .to_string()
+        .into_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let heroes_b = heroes.to_vec();
+        let augments_b = augments.to_vec();
+        let cells_b = cells.to_vec();
+        let latest_b = latest.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body): (&str, Vec<u8>) = match path {
+                    // m1：500 失败
+                    p if p.starts_with("/m1/") => ("500 Internal Server Error", b"boom".to_vec()),
+                    // m2：latest.json 正常，但 heroes.json 坏了（SHA-256 对不上）
+                    "/m2/latest.json" => ("200 OK", latest_b.clone()),
+                    "/m2/patches/16.23/regular/heroes.json" => {
+                        ("200 OK", br#"{"corrupted":true}"#.to_vec())
+                    }
+                    "/m2/patches/16.23/regular/augments.json" => ("200 OK", augments_b.clone()),
+                    "/m2/patches/16.23/regular/hero_augments.json" => ("200 OK", cells_b.clone()),
+                    // m3：完整正常
+                    "/m3/latest.json" => ("200 OK", latest_b.clone()),
+                    "/m3/patches/16.23/regular/heroes.json" => ("200 OK", heroes_b.clone()),
+                    "/m3/patches/16.23/regular/augments.json" => ("200 OK", augments_b.clone()),
+                    "/m3/patches/16.23/regular/hero_augments.json" => ("200 OK", cells_b.clone()),
+                    _ => ("404 Not Found", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("kotone-lol-aramhex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m1 = format!("http://{addr}/m1");
+        let m2 = format!("http://{addr}/m2");
+        let m3 = format!("http://{addr}/m3");
+        let stats = Stats::new(dir.clone()).with_aramhex_bases(&[&m1, &m2, &m3]);
+
+        let ds = stats.aramhex().await.unwrap();
+        assert_eq!(ds.patch, "16.23");
+        assert!(ds.heroes.contains_key(&157));
+        assert_eq!(ds.augments[&101].name, "珠光护手");
+        assert!(ds.cells.contains_key(&157));
+
+        server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

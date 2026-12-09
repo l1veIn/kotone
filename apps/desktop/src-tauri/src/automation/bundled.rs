@@ -145,11 +145,12 @@ fn bundles_noted(
         if files.is_empty() {
             continue;
         }
-        let automations = read_files(
+        let mut automations = read_files(
             &manifest,
             files.into_iter().map(|file| (file.stem, file.text)),
             events,
         );
+        attach_dependencies(&mut automations, &id, Some(host), settings);
         out.push(PluginBundle {
             plugin: id.clone(),
             name: manifest.name.clone(),
@@ -211,7 +212,7 @@ pub(crate) fn builtin_bridge_bundles(settings: &Settings) -> Vec<PluginBundle> {
         .filter(|b| !b.automations.is_empty())
         .filter_map(|b| {
             let manifest = kotone_plugin::Manifest::from_toml(b.manifest).ok()?;
-            let automations = read_files(
+            let mut automations = read_files(
                 &manifest,
                 // 编进来的文件名带 `.luau`（和交给宿主的同一份，[`PluginHost::embed_automations`]）
                 b.automations.iter().map(|(file, text)| {
@@ -220,6 +221,7 @@ pub(crate) fn builtin_bridge_bundles(settings: &Settings) -> Vec<PluginBundle> {
                 }),
                 &events,
             );
+            attach_dependencies(&mut automations, &manifest.id, None, settings);
             let on = settings.plugin_enabled(&manifest.id, b.enabled_by_default);
             Some(PluginBundle {
                 plugin: manifest.id.clone(),
@@ -251,6 +253,75 @@ pub(crate) fn bridge_events(settings: &Settings) -> EventCatalog {
         }
     }
     catalog
+}
+
+/// 填充每条自带自动化的跨插件依赖状态（合并显式 `requires` 与程序里调用的其他插件工具），供「自动化」页和插件页展示联动提示。
+fn attach_dependencies(
+    automations: &mut [kotone_script::bundled::Bundled],
+    own_plugin: &str,
+    host: Option<&PluginHost>,
+    settings: &Settings,
+) {
+    for bundled in automations {
+        let mut dep_ids: Vec<String> = bundled.requires.clone();
+        if let Ok(tools) = kotone_script::library::tools_called(&bundled.body) {
+            for tool in tools {
+                let Some((prefix, _)) = tool.split_once('.') else {
+                    continue;
+                };
+                if prefix == own_plugin || dep_ids.iter().any(|d| d == prefix) {
+                    continue;
+                }
+                if known_plugin(prefix, host).is_some() {
+                    dep_ids.push(prefix.to_string());
+                }
+            }
+        }
+        bundled.dependencies = dep_ids
+            .into_iter()
+            .filter(|id| id != own_plugin)
+            .map(|id| resolve_dependency(&id, host, settings))
+            .collect();
+    }
+}
+
+/// 查一个插件 ID 是否已注册（在插件宿主或内置插件表中），返回其展示名与默认开关。
+fn known_plugin(id: &str, host: Option<&PluginHost>) -> Option<(String, bool)> {
+    if let Some(h) = host {
+        if let Some(m) = h.manifest(id) {
+            let default_on = crate::plugins::host::builtin::enabled_by_default(id).unwrap_or(true);
+            return Some((m.name, default_on));
+        }
+    }
+    for b in crate::plugins::host::builtin::BUILTINS {
+        if let Ok(m) = kotone_plugin::Manifest::from_toml(b.manifest) {
+            if m.id == id {
+                return Some((m.name, b.enabled_by_default));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_dependency(
+    id: &str,
+    host: Option<&PluginHost>,
+    settings: &Settings,
+) -> kotone_script::bundled::PluginDependency {
+    match known_plugin(id, host) {
+        Some((name, default_on)) => kotone_script::bundled::PluginDependency {
+            plugin: id.to_string(),
+            name,
+            installed: true,
+            enabled: settings.plugin_enabled(id, default_on),
+        },
+        None => kotone_script::bundled::PluginDependency {
+            plugin: id.to_string(),
+            name: id.to_string(),
+            installed: false,
+            enabled: false,
+        },
+    }
 }
 
 /// 清单里声明的工具（ADR 067“内置的照清单里声明的”）：它自己 `[[tools]]` 里的，加上 `requires` / `uses` 里那些插件的

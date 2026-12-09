@@ -422,5 +422,10 @@
   "auto_editor_fork_note": "这是「{plugin}」带的自动化。改了程序会复制成一条你自己的自动化（不再跟着插件更新），原来这条会关掉；只想开关、调参数，在列表里改就行。",
   "auto_plugin_value": "{label}：{value}",
   "auto_editor_fork_unchanged": "程序没改。只想开关、调参数，在列表里改就行；改了程序才会复制成一条你自己的自动化。",
-  "auto_plugin_needs_confirm": "这条要先在权限里允许才会运行"
+  "auto_plugin_needs_confirm": "这条要先在权限里允许才会运行",
+  "auto_plugin_dep_label": "依赖插件：{plugins}",
+  "auto_plugin_dep_off": "需要开启「{plugin}」插件才能生效",
+  "auto_plugin_dep_missing": "需要先在插件市场安装「{plugin}」插件",
+  "auto_plugin_dep_enable": "开启「{plugin}」",
+  "auto_plugin_dep_enabled_toast": "已开启「{plugin}」插件"
 }

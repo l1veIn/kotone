@@ -422,5 +422,10 @@
   "auto_editor_fork_note": "This automation comes with {plugin}. Changing the program makes your own copy (it no longer follows plugin updates) and turns this one off; to just turn it on or off or adjust params, do it in the list.",
   "auto_plugin_value": "{label}: {value}",
   "auto_editor_fork_unchanged": "The program hasn't changed. To turn it on or off or adjust params, do it in the list; changing the program makes your own copy.",
-  "auto_plugin_needs_confirm": "This one runs only after you allow it under permissions"
+  "auto_plugin_needs_confirm": "This one runs only after you allow it under permissions",
+  "auto_plugin_dep_label": "Requires plugin: {plugins}",
+  "auto_plugin_dep_off": "Turn on the “{plugin}” plugin for this to work",
+  "auto_plugin_dep_missing": "Install the “{plugin}” plugin from the marketplace first",
+  "auto_plugin_dep_enable": "Enable “{plugin}”",
+  "auto_plugin_dep_enabled_toast": "Enabled the “{plugin}” plugin"
 }

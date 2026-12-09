@@ -9,8 +9,8 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 ## 谁来做
 
-- **主对话直接用的工具**：`settings.describe` / `settings.get` / `settings.update`、`config.search` / `config.set` / `config.diff` / `config.revert`、`output.recent`、`radial.list` / `radial.set_slot` / `radial.clear_slot`、`hearing.status`、`ui.open`、`skill.view`、`connections.request_key`、`automation.list`、`roles.list` / `roles.switch`（以及开着的插件自带的即时工具）。改一两项设置自己来，先用 `settings.describe` 或 `config.search` 查字段、可选值和生效方式，不认识的字段不要猜。
-- **交给后台的工具**：`models.*`、`connections.*`（`connections.request_key` 只能在主对话调）、`speech.status`、`wake.*`、`hotkeys.*`、`elevation.*`、`hearing.load`、`app.restart`、`roles.update`、`game-voice.*` 等，用 `agent.start` 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键）先问好再交。
+- **主对话直接用的工具**：`config.search` / `config.set` / `config.revert`、`output.recent`、`ui.open`、`kotone.state`、`state.get` / `state.schema`、`system.rig`、`plugins.list`、`skill.view`、`connections.request_key`、`ask_user`（以及开着的插件自带的即时工具，如 `lol.control_get` / `lol.control_set`）。调提醒手感、外观、插件参数或插件自带偏好时直接自己来，先用 `config.search` 查字段，不认识的字段不要猜。
+- **交给后台的工具**：`settings.describe` / `settings.get` / `settings.update`、`radial.list` / `radial.set_slot` / `radial.clear_slot`、`automation.*`、`plugins.market` / `plugins.install` / `plugins.set_enabled`、`models.*`、`connections.*`（`connections.request_key` 只能在主对话调）、`speech.status`、`wake.*`、`hotkeys.*`、`elevation.*`、`hearing.status` / `hearing.load`、`app.restart`、`roles.*`、`game-voice.*` 等，用 `agent.start` 交出去，task 里写清玩家选了什么、“照 kotone-config 做”。后台不能问玩家，要玩家拿主意的（在线还是本地、用哪个键、放哪几个槽位）先问好再交。
 
 ## 先看现状（一次查清，再说话）
 
@@ -71,7 +71,10 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 
 快捷轮盘在 **「设置 → 热键」**，支持全局默认轮盘（`defaultSet`）与按游戏 ID 覆盖的轮盘（`gameSets`），包含 4 / 6 / 8 个扇区及最多一层子轮盘：
 
-- **查现状与改槽位**：优先用 **`radial.list`**（可传 `gameId` 过滤）查看当前布局，用 **`radial.set_slot`** 增量设置单个扇区、用 **`radial.clear_slot`** 清空单个扇区（指定 `gameId` 或留空改全局、`slotIndex` 从 0 起、改子轮盘传 `submenuIndex`；`action.type` 支持 `automation` / `tool` / `ask` / `submenu`，会自动校验自动化或工具并广播更新）。**不要**用 `settings.update` 整块手写覆盖 `radialMenu.defaultSet` 或 `radialMenu.gameSets` 的嵌套 JSON。
+- **查现状与改槽位**：先用 **`radial.list`**（可传 `gameId` 过滤）查看当前布局，用 **`radial.set_slot`** 增量设置单个扇区、用 **`radial.clear_slot`** 清空单个扇区（`slotIndex` 从 0 起、改子轮盘传 `submenuIndex`；`action.type` 支持 `automation` / `tool` / `ask` / `submenu`，会自动校验自动化或工具并广播更新）。**不要**用 `settings.update` 整块手写覆盖 `radialMenu.defaultSet` 或 `radialMenu.gameSets` 的嵌套 JSON。
+- **绑定优先级与专属盘规矩**：
+  1. 往轮盘放插件快捷功能（如英雄联盟一键喊战绩 / 开黑 / 闪现）时，**必须先用 `automation.list` 查出该插件自带的自动化真实 ID**，优先用 **`action.type = "automation"`** 绑定（这样才有完整执行日志与权限管控），**不要**绕过自动化去绑旧工具（如 `lol.shout`）。
+  2. 属于特定游戏的功能，务必把 **`gameId`** 设为对应游戏 ID（如 `"lol"`、`"cs2"`）写入游戏专属轮盘，不要全塞进全局默认盘（`gameId: null`）。
 - **开关、音效与死区**：直接用 `config.set` 改 `kotone.radial_menu.enabled`（启用开关）、`kotone.radial_menu.sound_enabled`（微音效开关）、`kotone.radial_menu.sound_volume`（0–100）、`kotone.radial_menu.deadzone_px`（20–80 像素），改完自动留带「撤销」的回执。
 - **改轮盘呼出热键**：先用 `hotkeys.conflicts` 查键位冲突，再用 `settings.update` 改 `radialMenu.hotkey`。
 

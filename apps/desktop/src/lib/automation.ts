@@ -103,6 +103,10 @@ export interface StateTrigger {
   forSecs?: number;
   /** 触发以后要等它成立才能再触发 */
   resetWhen?: string | null;
+  /** 每局（或命名空间清空前）最多触发一次 */
+  oncePerMatch?: boolean;
+  /** 两次触发之间至少间隔多少秒 */
+  cooldownSeconds?: number;
   enabled: boolean;
 }
 
@@ -152,6 +156,14 @@ export interface Automation {
 /** 插件带的自动化现在为什么不跑：插件关着 / 第三方插件要等权限里允许（ADR 067 第 3 期）。 */
 export type InstanceBlocked = "pluginOff" | "needsPermission";
 
+/** 插件自带自动化依赖的其他插件及其当前状态。 */
+export interface AutomationDependency {
+  plugin: string;
+  name: string;
+  installed: boolean;
+  enabled: boolean;
+}
+
 /** 插件带的自动化（实例，后端 `kotone_script::bundled::InstanceView`）：源码在插件里，这里只有开关和参数。 */
 export interface AutomationInstance {
   plugin: string;
@@ -170,6 +182,8 @@ export interface AutomationInstance {
   notice?: { version: string; params: string[] } | null;
   hotkey?: { press: "tap" | "hold" } | null;
   defaultEnabled: boolean;
+  /** 依赖的其他插件及其安装 / 开启状态。 */
+  dependencies?: AutomationDependency[];
   /** 整个 .luau 文件（说明 + 程序）：只在 getAutomation 里有。 */
   file?: string;
 }

@@ -427,7 +427,7 @@ impl LolPlugin {
     }
 
     /// 英雄名 → id：先用客户端的资料（这时客户端一定开着），再用网上的外号表。
-    async fn champion_id_for_client(&self, host: &dyn Host, query: &str) -> Option<i64> {
+    pub(crate) async fn champion_id_for_client(&self, host: &dyn Host, query: &str) -> Option<i64> {
         if let Some(data) = self.loaded_data() {
             let hits: Vec<i64> = data
                 .champions

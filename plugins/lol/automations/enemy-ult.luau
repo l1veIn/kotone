@@ -2,7 +2,7 @@
 id = "enemy-ult"
 name = "对面大招好了"
 description = "你、双方有全图或远距离大招的英雄（卡牌、梦魇、潘森、慎、死歌、寒冰、EZ……）或峡谷里你的对线对手到 6 级，双方的卡萨丁、天使、蒙多到 16 级、船长到 13 级时，她说一句“我方卡牌 6 级了”“对面卡萨丁 16 级了”，显示一行。不想要就关掉。"
-on = { event = ["lol.level"], game = "lol" }
+on = { event = ["lol.level"], game = "lol", match = { spike = ["ult", "power"] } }
 default_enabled = true
 
 [[params]]

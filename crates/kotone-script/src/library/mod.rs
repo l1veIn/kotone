@@ -710,6 +710,7 @@ fn materialize(bundle: &PluginBundle, bundled: &Bundled, instance: &Instance) ->
             notice: instance.notice.clone(),
             hotkey: bundled.hotkey.clone(),
             default_enabled: bundled.default_enabled,
+            dependencies: bundled.dependencies.clone(),
             file: Some(bundled.file.clone()),
         }),
     }

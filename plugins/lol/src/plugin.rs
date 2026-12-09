@@ -145,6 +145,49 @@ impl Bridged {
         self.host.get().cloned()
     }
 
+    /// 把 `pick.champions` / `ban.champions` 里的英雄名（字符串）解析成英雄 id；数字 id 原样保留。
+    async fn resolve_control_champions(
+        &self,
+        host: &dyn Host,
+        args: &Value,
+    ) -> Result<Value, String> {
+        let Some(obj) = args.as_object() else {
+            return Ok(args.clone());
+        };
+        let mut out = obj.clone();
+        for section in ["pick", "ban"] {
+            let Some(sec_obj) = out.get_mut(section).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let Some(list) = sec_obj.get("champions").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut ids = Vec::with_capacity(list.len());
+            for item in list {
+                if let Some(id) = item.as_i64() {
+                    if id > 0 {
+                        ids.push(json!(id));
+                    }
+                } else if let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Ok(id) = name.parse::<i64>() {
+                        if id > 0 {
+                            ids.push(json!(id));
+                            continue;
+                        }
+                    }
+                    let id = self
+                        .plugin
+                        .champion_id_for_client(host, name)
+                        .await
+                        .ok_or_else(|| format!("不知道“{name}”是哪个英雄"))?;
+                    ids.push(json!(id));
+                }
+            }
+            sec_obj.insert("champions".into(), Value::Array(ids));
+        }
+        Ok(Value::Object(out))
+    }
+
     async fn call(&self, ctx: Context, name: &str, args: Value) -> Result<ToolOutput, ToolError> {
         let host = self.host(ctx.bridge()).await;
         match name {
@@ -155,10 +198,16 @@ impl Bridged {
                 prefs["clientOn"] = json!(host.source_enabled(crate::SOURCE_CLIENT));
                 Ok(ToolOutput::json(prefs))
             }
-            TOOL_CONTROL_SET => host
-                .set_control_prefs(&args)
-                .map(ToolOutput::json)
-                .map_err(ToolError::new),
+            TOOL_CONTROL_SET => {
+                let resolved = self
+                    .resolve_control_champions(host.as_ref(), &args)
+                    .await
+                    .map_err(ToolError::new)?;
+                let mut prefs = host.set_control_prefs(&resolved).map_err(ToolError::new)?;
+                prefs["controlOn"] = json!(host.source_enabled(crate::SOURCE_CONTROL));
+                prefs["clientOn"] = json!(host.source_enabled(crate::SOURCE_CLIENT));
+                Ok(ToolOutput::json(prefs))
+            }
             _ => {
                 if name == TOOL_AUGMENT_OCR {
                     // 卡片上的按钮要看模型现在的样子
@@ -468,7 +517,7 @@ impl BridgeHost {
         control_value(&ControlSettings::from_plugin_settings(&control))
     }
 
-    /// 改操作客户端的偏好（`lol.control_set`）：只改写了的几项，整理过再存，回整份。
+    /// 改操作客户端的偏好（`lol.control_set`）：只改写了的几项（`pick` / `ban` 按子字段合并，不覆盖未传字段），整理过再存，回整份。
     pub(crate) fn set_control_prefs(&self, args: &Value) -> Result<Value, String> {
         let patch = args.as_object().ok_or("参数要是一个对象")?;
         if let Some(key) = patch.keys().find(|k| !CONTROL_KEYS.contains(&k.as_str())) {
@@ -478,6 +527,19 @@ impl BridgeHost {
         let mut cache = self.cache();
         let control = self.change_file(CONTROL_FILE, |control| {
             for (key, value) in patch {
+                if matches!(key.as_str(), "pick" | "ban") {
+                    if let Some(sub_patch) = value.as_object() {
+                        let entry = control
+                            .entry(key.clone())
+                            .or_insert_with(|| Value::Object(Map::new()));
+                        if let Some(existing) = entry.as_object_mut() {
+                            for (sk, sv) in sub_patch {
+                                existing.insert(sk.clone(), sv.clone());
+                            }
+                            continue;
+                        }
+                    }
+                }
                 control.insert(key.clone(), value.clone());
             }
             let tidy = control_value(&ControlSettings::from_plugin_settings(&Value::Object(

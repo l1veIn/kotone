@@ -315,6 +315,9 @@ fn the_manifest_is_valid_and_matches_the_tables() {
                 Audience::Automation,
                 Audience::External,
             ][..],
+            TOOL_CONTROL_GET | TOOL_CONTROL_SET => {
+                &[Audience::Companion, Audience::External, Audience::Page][..]
+            }
             n if BACKGROUND_ONLY.contains(&n) => &[Audience::Page][..],
             _ => &everyone[..],
         };
@@ -399,7 +402,7 @@ fn the_manifest_is_valid_and_matches_the_tables() {
             ("client", true),
             ("stats", true),
             ("opgg", true),
-            ("control", false),
+            ("control", true),
         ]
     );
     let notices: Vec<&str> = m.notices.iter().map(|n| n.id.as_str()).collect();
@@ -453,6 +456,7 @@ fn every_effect_follows_its_side_effects() {
         ("downloads-model", Effect::Local),
         ("speaks-to-teammates", Effect::External),
         ("writes-settings", Effect::Local),
+        ("writes-config", Effect::Local),
     ];
     let before = |name: &str| match name {
         TOOL_CLIENT | TOOL_IMPORT => Some(Effect::Game),
@@ -761,6 +765,18 @@ async fn old_settings_migrate_and_land_in_the_right_places() {
     assert_eq!(set["ban"]["delaySeconds"], 20);
     assert_eq!(set["pick"]["champions"], json!([157]), "没写的照旧");
     assert_eq!(
+        (&set["controlOn"], &set["clientOn"]),
+        (&json!(true), &json!(true))
+    );
+    // pick / ban 按子字段合并：只改 enabled 时不冲掉已配好的 champions 顺序
+    let partial = fake
+        .call_tool(TOOL_CONTROL_SET, json!({"pick": {"enabled": true}}))
+        .await
+        .unwrap();
+    let partial = partial.structured.unwrap();
+    assert_eq!(partial["pick"]["enabled"], true);
+    assert_eq!(partial["pick"]["champions"], json!([157]));
+    assert_eq!(
         Value::Object(crate::upgrade::read_object(&data.join(CONTROL_FILE)))["ban"]["champions"],
         json!([238])
     );
@@ -1042,12 +1058,16 @@ async fn preference_files_keep_every_change_and_never_overwrite_a_broken_one() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
 
-/// 数据开关照清单的默认值时“操作客户端”关着：偏好里写了自动接受，后台照样不接受对局；开关开着时才接受（同一个假客户端）。
+/// 数据开关照清单的默认值时“操作客户端”默认开，但各项自动操作偏好默认关；手动关掉“操作客户端”开关时即使偏好开了自动接受也不接受，开着时才接受。
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_client_control_is_off_by_default() {
+async fn the_client_control_is_on_by_default_with_actions_off() {
     let defaults = default_switch();
-    assert!(!defaults(crate::SOURCE_CONTROL), "操作客户端默认关");
+    assert!(defaults(crate::SOURCE_CONTROL), "操作客户端默认开");
     assert!(defaults(crate::SOURCE_CLIENT));
+    let default_prefs = crate::control::ControlSettings::default();
+    assert!(!default_prefs.auto_accept);
+    assert!(!default_prefs.pick.enabled);
+    assert!(!default_prefs.ban.enabled);
     for control_on in [false, true] {
         let (lcu, seen) = serve_with(FakeClient {
             phase: "ReadyCheck",

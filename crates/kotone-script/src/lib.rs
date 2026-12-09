@@ -290,6 +290,9 @@ pub struct RunReport {
     pub duration_ms: u64,
     /// `log()` 输出与暂停记录（最多 200 条）。
     pub log: Vec<String>,
+    /// 本次运行是否产生了实际动作（按键 / 鼠标 / 说话 / 弹幕 / 卡片 / 发聊天 / 叫她 / 标注 / 调工具 / log）。
+    /// 事件触发的条件过滤型脚本提前 `return` 时为 false，宿主据此不往「最近活动」写入空跑刷屏记录。
+    pub acted: bool,
 }
 
 const STOP: &str = "__kotone_script_stop__";
@@ -302,6 +305,7 @@ struct State {
     cancel: Cancel,
     started: u64,
     keys: AtomicU64,
+    acted: std::sync::atomic::AtomicBool,
     last_key: Mutex<Option<u64>>,
     last_card: Mutex<Option<u64>>,
     last_tool: Mutex<std::collections::HashMap<String, u64>>,
@@ -317,12 +321,17 @@ impl State {
             limits,
             cancel,
             keys: AtomicU64::new(0),
+            acted: std::sync::atomic::AtomicBool::new(false),
             last_key: Mutex::new(None),
             last_card: Mutex::new(None),
             last_tool: Mutex::new(std::collections::HashMap::new()),
             log: Mutex::new(Vec::new()),
             images: Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    fn mark_acted(&self) {
+        self.acted.store(true, Ordering::Relaxed);
     }
 
     /// 宿主的结果交回脚本。宿主报错时若已经停下，记成“已取消”（停下时正在说的话、正在等她的 `ask`
@@ -895,6 +904,7 @@ impl State {
     /// 放一张卡片：两次之间至少隔 [`MIN_CARD_INTERVAL_MS`]（太快自动等）。
     fn post_card(&self, card: &Card) -> mlua::Result<()> {
         self.before_card()?;
+        self.mark_acted();
         let result = self.host_result(self.host.card(card));
         *self.last_card.lock().unwrap() = Some(self.host.now_ms());
         result
@@ -987,6 +997,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             } else {
                 s.before_input()?;
             }
+            s.mark_acted();
             let receipt = match s.host.chat_receipt(&text, channel.as_deref()) {
                 Err(reason) if raise == Some(false) && !s.cancel.is_cancelled() => {
                     // 被拒的（以 PERMISSION_DENIED 开头）：`reason` 只放后面给人看的那一句（喊话会把它念出来），代号另放 `code`
@@ -1367,6 +1378,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             }
             let danmaku = opt::<bool>(&opts, "danmaku")?.unwrap_or(false);
             s.deadline_check()?;
+            s.mark_acted();
             s.host_result(s.host.say(&say, danmaku))
         })?,
     )?;
@@ -1375,6 +1387,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         "danmaku",
         lua.create_function(move |_, text: String| {
             let text = words(&text, MAX_SAY_CHARS, "弹幕内容")?;
+            s.mark_acted();
             s.host_result(s.host.danmaku(&text))
         })?,
     )?;
@@ -1513,6 +1526,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 ),
             };
             s.deadline_check()?;
+            s.mark_acted();
             let answer = s.host_result(s.host.ask_player(&AskPlayer {
                 text,
                 choices,
@@ -1531,6 +1545,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         lua.create_function(move |_, text: String| {
             let text = words(&text, MAX_ASK_CHARS, "交给她的话")?;
             s.deadline_check()?;
+            s.mark_acted();
             Ok(match s.host_result(s.host.ask_checked(&text))? {
                 Asked::Sent => (true, None),
                 Asked::NotSent => (false, None),
@@ -1564,6 +1579,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                 .or_insert_with(|| serde_json::json!("game"));
             kotone_core::overlay::draw::parse(&args).map_err(mlua::Error::runtime)?;
             s.deadline_check()?;
+            s.mark_acted();
             match s.host.draw(&args) {
                 Ok(result) => {
                     let key = result
@@ -1584,6 +1600,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         "clear",
         lua.create_function(move |_, key: Option<String>| {
             let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+            s.mark_acted();
             s.host_result(s.host.clear_drawing(key.as_deref()))
         })?,
     )?;
@@ -1637,6 +1654,7 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             let args = tool_args_for(&name, &args)?;
             s.before_tool(&name)?;
             s.deadline_check()?;
+            s.mark_acted();
             let reply = s.host_result(s.host.tool(&name, &args));
             s.last_tool.lock().unwrap().insert(name.clone(), s.host.now_ms());
             let reply = reply?;
@@ -1927,13 +1945,16 @@ pub fn run_with_args(
         Ok(()) => Outcome::Finished,
         Err(error) => classify(&error),
     };
-    let report = RunReport {
+    let keys = state.keys.load(Ordering::SeqCst);
+    let log = state.log.lock().unwrap().clone();
+    let acted = state.acted.load(Ordering::Relaxed) || keys > 0 || !log.is_empty();
+    RunReport {
         outcome,
-        keys: state.keys.load(Ordering::SeqCst),
+        keys,
         duration_ms: host.now_ms().saturating_sub(started),
-        log: state.log.lock().unwrap().clone(),
-    };
-    report
+        log,
+        acted,
+    }
 }
 
 /// 只检查语法（保存脚本、大模型写完后立即校验），不执行。

@@ -602,6 +602,37 @@ impl AutomationScheduler {
         Ok(())
     }
 
+    /// 丢弃事件 / 状态条件触发的“空跑”记录（提前 `return`、没有任何输出/工具/按键/日志）：
+    /// 避免高频事件过滤器（如“对面大招好了”“对面倒了一片”）把「最近活动」刷满无意义记录。
+    /// 非事件触发（手动、热键、定时）不丢弃，返回 `Ok(false)` 交由 [`Self::finish_program`] 正常记录。
+    pub fn discard_if_event_noop(&self, id: &str) -> Result<bool, String> {
+        let discarded = {
+            let mut state = self.state.lock().unwrap();
+            let Some(pos) = state
+                .stored
+                .runs
+                .iter()
+                .position(|r| r.id == id && r.status == RunStatus::Running)
+            else {
+                return Ok(false);
+            };
+            let RunAction::Program(action) = &state.stored.runs[pos].action;
+            let is_event_or_when = action.event.is_some() || action.when.is_some();
+            if !is_event_or_when {
+                return Ok(false);
+            }
+            let mut next = state.stored.clone();
+            next.runs.remove(pos);
+            self.persist(&next)?;
+            state.stored = next;
+            true
+        };
+        if discarded {
+            self.notify_changed();
+        }
+        Ok(discarded)
+    }
+
     /// 取消等待中的执行，或停止运行中的执行。返回是否找到。
     pub fn cancel(&self, id: &str) -> Result<bool, String> {
         self.cancel_with_reason(id, "用户取消")

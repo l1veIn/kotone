@@ -33,7 +33,7 @@ pub const TOOL_AUGMENT_OCR: &str = "lol.augment_ocr";
 pub const TOOL_IMPORT: &str = "lol.import";
 /// 四张大卡片的数据（只读，只给自动化和页面，ADR 068 第 8a 期）。
 pub const TOOL_CARD: &str = "lol.card";
-/// 只给页面：“操作客户端”的偏好（存插件数据目录的 `control.json`，第 4 步 8d-2a）。
+/// “操作客户端”的偏好（存插件数据目录的 `control.json`，页面、伙伴和外部 Agent 均可读写）。
 pub const TOOL_CONTROL_GET: &str = "lol.control_get";
 pub const TOOL_CONTROL_SET: &str = "lol.control_set";
 
@@ -97,8 +97,8 @@ pub const SIDE_EFFECTS: &[(&str, &[&str])] = &[
     // 第 4 步 8d-2a 审查后：0.2 清单的 effect 要等于照这些标记算出来的档位（外壳内置插件表查）。
     // 下载本地文字识别模型（动本机；旧插件表里没标，算只读）
     (TOOL_AUGMENT_OCR, &["downloads-model"]),
-    // 改操作客户端的偏好（动本机：玩家的偏好）
-    (TOOL_CONTROL_SET, &["writes-settings"]),
+    // 改操作客户端的偏好（动本机：玩家的偏好，和 config.set 同档，不打扰标准权限下的明确请求）
+    (TOOL_CONTROL_SET, &["writes-config"]),
 ];
 
 /// 不马上返回的：只给后台（ADR 029；给她的都马上返回，主会话也有）。
@@ -110,8 +110,6 @@ pub const BACKGROUND_ONLY: &[&str] = &[
     TOOL_AUGMENT_OCR,
     TOOL_IMPORT,
     TOOL_CARD,
-    TOOL_CONTROL_GET,
-    TOOL_CONTROL_SET,
 ];
 
 /// 这个工具要的数据开关（[`TOOL_NEEDS`]）。

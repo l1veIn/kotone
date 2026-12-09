@@ -116,6 +116,7 @@ fn run(config: SpeechQueueConfig, steps: Vec<Step>) -> (Vec<String>, SpeechQueue
                 }
                 Err(Refused::PlayerTalking) => log.push(format!("refuse {name}: talking")),
                 Err(Refused::Busy) => log.push(format!("refuse {name}: busy")),
+                Err(Refused::Duplicate) => log.push(format!("refuse {name}: duplicate")),
             },
             Poll(ms) => {
                 talking = false;
@@ -967,4 +968,36 @@ fn changed_settings_take_effect_on_the_running_queue() {
         &queue.poll(at(2_700), false)[..],
         [Event::Start { .. }]
     ));
+}
+
+/// 别人的话同文防复读：正在念的一模一样时拒收（Duplicate）；还在排队的同文直接替换旧条目，不连着念很多遍。
+#[test]
+fn identical_others_text_is_deduped_while_speaking_and_waiting() {
+    let (log, _) = run(
+        SpeechQueueConfig::default(),
+        vec![
+            Say(0, "一", automation("没发出去").mergeable(false)),
+            Poll(0),
+            // 正在念同一句：拒收
+            Say(100, "二", automation("没发出去").mergeable(false)),
+            // 正在念别的话时连来三条同文：队列里只保留最新一条
+            Say(200, "三", automation("不在游戏里").mergeable(false)),
+            Say(250, "四", automation("不在游戏里").mergeable(false)),
+            Say(300, "五", automation("不在游戏里").mergeable(false)),
+            Done(1_000, "一"),
+            Poll(1_000),
+            Done(2_000, "五"),
+            Poll(2_000),
+        ],
+    );
+    assert_eq!(
+        log,
+        vec![
+            "start 一",
+            "refuse 二: duplicate",
+            "drop 三 replaced",
+            "drop 四 replaced",
+            "start 五",
+        ]
+    );
 }

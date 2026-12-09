@@ -910,8 +910,9 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
                 state_to_availability(super::hotkey_bind::state(&settings, &catalog, &binding));
             if !available {
                 let reason = blocked.unwrap_or_else(|| "当前权限或插件状态不允许运行".into());
-                crate::companion::companion::tell(
+                crate::companion::companion::tell_keyed(
                     app,
+                    "radial:error",
                     format!("快捷轮盘运行自动化「{id}」没成：{reason}"),
                 );
                 return;
@@ -932,8 +933,9 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
                         kotone_core::log::log(&format!(
                             "radial menu: automation {id} failed: {err}"
                         ));
-                        crate::companion::companion::tell(
+                        crate::companion::companion::tell_keyed(
                             &app,
+                            "radial:error",
                             format!("快捷轮盘运行自动化「{id}」没成：{err}"),
                         );
                     }
@@ -950,15 +952,17 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
                     state_to_availability(super::hotkey_bind::state(&settings, &catalog, &binding));
                 if !available {
                     let reason = blocked.unwrap_or_else(|| "当前权限或插件状态不允许调用".into());
-                    crate::companion::companion::tell(
+                    crate::companion::companion::tell_keyed(
                         &app,
+                        "radial:error",
                         format!("快捷轮盘调用「{name}」没成：{reason}"),
                     );
                     return;
                 }
                 let Some(entry) = catalog.get(&name) else {
-                    crate::companion::companion::tell(
+                    crate::companion::companion::tell_keyed(
                         &app,
+                        "radial:error",
                         format!("快捷轮盘调用「{name}」没成：找不到工具 {name}"),
                     );
                     return;
@@ -978,8 +982,9 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
                     }
                     Err(err) => {
                         kotone_core::log::log(&format!("radial menu: tool {name} failed: {err}"));
-                        crate::companion::companion::tell(
+                        crate::companion::companion::tell_keyed(
                             &app,
+                            "radial:error",
                             format!("快捷轮盘调用「{name}」没成：{err}"),
                         );
                     }
@@ -1005,7 +1010,11 @@ fn bindable_tools_from(settings: &Settings, catalog: &Catalog) -> Vec<RadialBind
     let mut out: Vec<RadialBindableTool> = catalog
         .entries()
         .iter()
-        .filter(|entry| entry.bindable())
+        .filter(|entry| {
+            entry.bindable()
+                && !crate::plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS
+                    .contains(&entry.name.as_str())
+        })
         .map(|entry| {
             let state =
                 super::hotkey_bind::state(settings, catalog, &Binding(json!({"tool": entry.name})));
@@ -1210,6 +1219,12 @@ fn resolve_leaf_spec(
                     "找不到工具「{trimmed_name}」"
                 )));
             };
+            if crate::plugins::host::builtin::KEPT_FOR_OLD_HOTKEYS.contains(&trimmed_name.as_str())
+            {
+                return Err(HostError::InvalidArguments(format!(
+                    "工具「{trimmed_name}」仅保留用于兼容旧热键，不能绑定到快捷轮盘；请先用 automation.list 查找对应自带自动化（如「喊对面战绩」「喊我方战绩」「喊开黑情况」「喊对面闪现」），按 action.type = \"automation\" 绑定"
+                )));
+            }
             if entry.not_for_programs || !entry.bindable() {
                 return Err(HostError::InvalidArguments(format!(
                     "工具「{trimmed_name}」不能绑定到快捷轮盘"
@@ -1672,6 +1687,35 @@ mod tests {
         let chat = tools.iter().find(|t| t.name == "game_chat.send").unwrap();
         assert_eq!(chat.state, "blocked");
         assert!(chat.reason.is_some());
+    }
+
+    #[test]
+    fn legacy_hotkey_only_tools_like_lol_shout_cannot_bind_to_radial_menu() {
+        let mut settings = Settings::default();
+        settings.plugins.entry("lol".into()).or_default().enabled = Some(true);
+        let catalog = super::super::hotkey_bind::catalog(&settings);
+        let tools = bindable_tools_from(&settings, &catalog);
+        assert!(
+            !tools.iter().any(|t| t.name == "lol.shout"),
+            "lol.shout 不应出现在轮盘可绑定工具列表中"
+        );
+        let mut cfg = settings.radial_menu.clone();
+        let err = apply_set_slot(
+            &mut cfg,
+            json!({
+                "slotIndex": 0,
+                "action": { "type": "tool", "name": "lol.shout", "args": { "what": "records", "side": "enemy" } }
+            }),
+            &settings,
+            &catalog,
+            &|_| None,
+        )
+        .unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(
+            msg.contains("automation.list") && msg.contains("automation"),
+            "应提示改用自带自动化绑定：{msg}"
+        );
     }
 
     #[test]

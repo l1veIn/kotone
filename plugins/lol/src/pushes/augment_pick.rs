@@ -495,6 +495,8 @@ pub enum Reason {
     DownloadFailed,
     /// 游戏是独占全屏。
     Fullscreen,
+    /// 海克斯评分数据（aramhex-data）没拉下来。
+    StatsFailed,
     /// 识别出错。
     Failed,
 }
@@ -537,6 +539,12 @@ pub(crate) struct PickState {
     black: u32,
     /// 识别出错已经记过日志（这次启动）。
     logged: bool,
+    /// 本局已记录过 aramhex 数据/英雄表缺失日志。
+    stats_logged: Option<i64>,
+    /// 本局已记录过一次 OCR 读到字但未匹配到三选一的诊断日志。
+    ocr_diag_logged: Option<i64>,
+    /// 本局已记录过一次成功识别到三选一的日志。
+    matched_logged: Option<i64>,
     /// 最后报出去的那张三选一卡片（key、数据）：结束时标上“选好了”报 done。
     last_card: Option<(String, Value)>,
     /// 最后报出去的那张卡片是哪一局的（`lol.augment_offer` 的 `gameId`）。
@@ -611,6 +619,7 @@ pub(crate) fn reason_code(reason: Reason) -> &'static str {
         Reason::NoModel => "no_model",
         Reason::DownloadFailed => "download_failed",
         Reason::Fullscreen => "fullscreen",
+        Reason::StatsFailed => "stats_failed",
         Reason::Failed => "failed",
     }
 }
@@ -714,7 +723,10 @@ impl LolPlugin {
         let frame = match host.screen_text(GAME_EXE, NAME_STRIP, true).await {
             Ok(lines) => {
                 self.pushes.lock().unwrap().pick.black = 0;
-                match self.offer_view(host.as_ref(), &lines, &live.alias).await {
+                match self
+                    .offer_view(host.as_ref(), live.game_id, &lines, &live.alias)
+                    .await
+                {
                     Some((view, hex, champion)) => {
                         seen = Some((hex, champion));
                         Frame::Cards(Box::new(view))
@@ -760,6 +772,11 @@ impl LolPlugin {
                     } else {
                         "offered"
                     };
+                    self.log_match_once(
+                        live.game_id,
+                        champion["short"].as_str().unwrap_or(""),
+                        card["count"].as_u64().unwrap_or(0),
+                    );
                     let data = offer_data(
                         &key,
                         live.game_id,
@@ -784,14 +801,88 @@ impl LolPlugin {
     async fn offer_view(
         &self,
         host: &dyn Host,
+        game: i64,
         lines: &[ScreenText],
         alias: &str,
     ) -> Option<(View, Arc<aramhex::Dataset>, Value)> {
-        let hex = self.stats_for(host).aramhex().await.ok()?;
-        let data = self.loaded_data()?;
-        let hero = data.champion_by_alias(alias)?;
-        let view = view_of(lines, &hex, hero.id)?;
-        Some((view, hex, json!({"id": hero.id, "short": hero.short()})))
+        let hex = match self.stats_for(host).aramhex().await {
+            Ok(d) => d,
+            Err(e) => {
+                if self.should_log_stats(game) {
+                    log::log(&format!("lol: 海克斯评分拉不到 aramhex-data：{e}"));
+                }
+                self.reason_line(host, game, Reason::StatsFailed);
+                return None;
+            }
+        };
+        let Some(data) = self.loaded_data() else {
+            if self.should_log_stats(game) {
+                log::log("lol: 海克斯评分等待英雄资料表加载（loaded_data 为空）");
+            }
+            return None;
+        };
+        let Some(hero) = data.champion_by_alias(alias) else {
+            if !alias.is_empty() && self.should_log_stats(game) {
+                log::log(&format!("lol: 海克斯评分认不出当前英雄 alias={alias}"));
+            }
+            return None;
+        };
+        match view_of(lines, &hex, hero.id) {
+            Some(view) => Some((view, hex, json!({"id": hero.id, "short": hero.short()}))),
+            None => {
+                if lines.len() >= 2 && self.should_log_ocr_diag(game) {
+                    let sample: Vec<String> = lines
+                        .iter()
+                        .take(6)
+                        .map(|l| l.text.trim().to_string())
+                        .collect();
+                    let matched = match_augments(lines, &hex).len();
+                    log::log(&format!(
+                        "lol: 海克斯 OCR 读到 {} 行（命中 {} 个海克斯）但未成三选一（hero={}，样本：{}）",
+                        lines.len(),
+                        matched,
+                        hero.short(),
+                        sample.join(" / ")
+                    ));
+                }
+                None
+            }
+        }
+    }
+
+    fn should_log_stats(&self, game: i64) -> bool {
+        let mut p = self.pushes.lock().unwrap();
+        if p.pick.stats_logged == Some(game) {
+            return false;
+        }
+        p.pick.stats_logged = Some(game);
+        true
+    }
+
+    fn should_log_ocr_diag(&self, game: i64) -> bool {
+        let mut p = self.pushes.lock().unwrap();
+        if p.pick.ocr_diag_logged == Some(game) {
+            return false;
+        }
+        p.pick.ocr_diag_logged = Some(game);
+        true
+    }
+
+    fn log_match_once(&self, game: i64, hero: &str, count: u64) {
+        let first = {
+            let mut p = self.pushes.lock().unwrap();
+            if p.pick.matched_logged == Some(game) {
+                false
+            } else {
+                p.pick.matched_logged = Some(game);
+                true
+            }
+        };
+        if first {
+            log::log(&format!(
+                "lol: 海克斯三选一已识别（hero={hero}, count={count}）"
+            ));
+        }
     }
 
     /// 本地识别能不能用；不能用时照情况报 ocr_missing（问一句要不要下载）、或者 ocr_failed（原因，每局最多一次）。

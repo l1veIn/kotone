@@ -47,6 +47,7 @@ if args.state == "ocr_failed" then
     no_model = "没有本地文字识别模型",
     download_failed = "识别模型没下成",
     fullscreen = "游戏要改成无边框",
+    stats_failed = "海克斯数据没拉下来（检查网络）",
     failed = "文字识别出错",
   }
   -- 一行字的颜色（和以前推送的一格一样）：用不了是 bad

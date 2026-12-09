@@ -8,9 +8,9 @@
   import { Switch } from "$lib/components/ui/switch";
   import HelpTip from "$lib/components/settings/HelpTip.svelte";
   import PluginSettingsForm from "$lib/components/plugins/PluginSettingsForm.svelte";
-  import { getAutomation, setPluginAutomation, type Automation, type AutomationInstance } from "$lib/automation";
+  import { getAutomation, setPluginAutomation, type Automation, type AutomationDependency, type AutomationInstance } from "$lib/automation";
   import { describeTrigger, eventCatalog } from "$lib/automationTriggers";
-  import { pluginsStore } from "$lib/plugins";
+  import { pluginEnabled, pluginsStore, setPluginEnabled } from "$lib/plugins";
   import { localizeSettingsForm, pluginMessagesOf, thirdPartyText } from "$lib/pluginI18n";
   import type { SettingsChange, SettingsForm } from "$lib/pluginSettings";
   import { companionName } from "$lib/stores/companion";
@@ -32,9 +32,33 @@
   const name = $derived(tr(item.name));
   const catalog = $derived(eventCatalog($pluginsStore, $settingsStore));
   let busy = $state(false);
+  let enablingDep = $state<string | null>(null);
   let paramsOpen = $state(false);
   let sourceOpen = $state(false);
   let file = $state<string | null>(null);
+
+  /** 结合实时 settingsStore 算每项跨插件依赖的当前开启状态，点一键开启后立刻消掉告警。 */
+  const deps = $derived((view.dependencies ?? []).map((dep: AutomationDependency) => {
+    const entry = $pluginsStore.find((p) => p.manifest.id === dep.plugin);
+    const installed = entry ? true : dep.installed;
+    const enabled = entry && $settingsStore ? pluginEnabled($settingsStore, entry.manifest) : dep.enabled;
+    return { ...dep, name: entry ? tr(entry.manifest.name) : dep.name, installed, enabled };
+  }));
+  const missingDeps = $derived(deps.filter((d) => !d.installed || !d.enabled));
+
+  async function enableDependency(dep: AutomationDependency) {
+    if (enablingDep) return;
+    enablingDep = dep.plugin;
+    try {
+      await setPluginEnabled(dep.plugin, true);
+      toast(true, m.auto_plugin_dep_enabled_toast({ plugin: dep.name }));
+      onChanged();
+    } catch (error) {
+      toast(false, m.auto_plugin_change_failed({ error: errText(error) }));
+    } finally {
+      enablingDep = null;
+    }
+  }
 
   /** 参数照插件设置的表单画（同一个字段定义），字换成界面语言的。 */
   function formOf(automation: Automation): SettingsForm {
@@ -105,6 +129,9 @@
       </div>
       <p class="m-0 mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
         {#if item.on}<span class="flex items-center gap-1" data-testid="plugin-automation-trigger"><Gamepad2 class="size-3" />{describeTrigger(item.on, catalog)}</span>{/if}
+        {#if deps.length && !missingDeps.length}
+          <span data-testid="plugin-automation-deps-ok">{m.auto_plugin_dep_label({ plugins: deps.map((d) => d.name).join(listSeparator()) })}</span>
+        {/if}
         {#if view.fields.length}<span data-testid="plugin-automation-values">{form.fields.map((f) => {
           const short = f.key.split(".").pop() ?? f.key;
           const value = view.values[short];
@@ -113,6 +140,21 @@
       </p>
       {#if view.blocked}
         <p class="m-0 mt-1 text-xs text-warning" data-testid="plugin-automation-blocked">{blockedText(view)}</p>
+      {/if}
+      {#if missingDeps.length && !view.blocked}
+        <div class="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg border border-warning/35 bg-warning/8 px-2.5 py-1.5 text-xs text-warning"
+          data-testid="plugin-automation-deps">
+          {#each missingDeps as dep (dep.plugin)}
+            <span class="flex flex-wrap items-center gap-2" data-testid="plugin-automation-dep-item" data-dep={dep.plugin}>
+              <span>{dep.installed ? m.auto_plugin_dep_off({ plugin: dep.name }) : m.auto_plugin_dep_missing({ plugin: dep.name })}</span>
+              {#if dep.installed && !dep.enabled}
+                <Button size="sm" variant="outline" class="h-6 border-warning/40 px-2 text-[11px] text-warning hover:bg-warning/15"
+                  disabled={enablingDep === dep.plugin} data-testid="plugin-automation-enable-dep"
+                  onclick={() => void enableDependency(dep)}>{m.auto_plugin_dep_enable({ plugin: dep.name })}</Button>
+              {/if}
+            </span>
+          {/each}
+        </div>
       {/if}
       {#if item.needsConfirm}
         <!-- 程序里调了要你允许的工具（ADR 046）：真正的“允许”在 ADR 067 第 3 期 -->

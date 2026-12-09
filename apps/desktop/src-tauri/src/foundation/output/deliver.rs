@@ -36,18 +36,32 @@ pub enum By {
         urgency: u8,
         expires: Option<Duration>,
         fallback: bool,
+        key: Option<String>,
     },
 }
 
 impl By {
-    /// Kotone 自己的提示（“自动化没能运行”、热键的结果）：和以前一样不过期。
+    /// Kotone 自己的瞬时提示（“自动化没能运行”、热键 / 轮盘的结果）：8 秒未轮到自动过期，避免连按堆积成复读机。
     pub fn kotone() -> Self {
         By::Others {
             caller: Caller::Kotone,
             source: "Kotone".into(),
             urgency: DEFAULT_URGENCY,
-            expires: None,
+            expires: Some(Duration::from_secs(8)),
             fallback: true,
+            key: None,
+        }
+    }
+
+    /// 带替换 key 的 Kotone 瞬时提示（同类新提示直接替换队列里未播的旧提示，如快捷轮盘报错）。
+    pub fn kotone_keyed(key: impl Into<String>) -> Self {
+        By::Others {
+            caller: Caller::Kotone,
+            source: "Kotone".into(),
+            urgency: DEFAULT_URGENCY,
+            expires: Some(Duration::from_secs(8)),
+            fallback: true,
+            key: Some(key.into()),
         }
     }
 
@@ -59,6 +73,7 @@ impl By {
             urgency: say.urgency,
             expires: Some(say.expires),
             fallback: say.fallback,
+            key: None,
         }
     }
 
@@ -85,10 +100,17 @@ impl By {
                 urgency,
                 expires,
                 fallback,
-            } => Offer::others(caller.clone(), source.clone(), text, *urgency)
-                .expires(*expires)
-                .fallback(*fallback)
-                .mergeable(mergeable),
+                key,
+            } => {
+                let offer = Offer::others(caller.clone(), source.clone(), text, *urgency)
+                    .expires(*expires)
+                    .fallback(*fallback)
+                    .mergeable(mergeable);
+                match key {
+                    Some(k) => offer.key(k.clone()),
+                    None => offer,
+                }
+            }
         }
     }
 }
@@ -292,6 +314,8 @@ async fn speak_and_show(
     };
     match granted {
         Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
+        Err(Unspoken::Refused(kotone_core::output::Refused::Duplicate))
+        | Err(Unspoken::Dropped(kotone_core::output::Dropped::Replaced)) => return Ok(()),
         Err(unspoken) => {
             errors.push(format!("语音未完成：{}", unspoken.reason()));
             if slot.is_some() {

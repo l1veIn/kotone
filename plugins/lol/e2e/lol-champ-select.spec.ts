@@ -211,7 +211,7 @@ test("import with “Control the client” off: no tool call, the button says wh
   const app = await appFrame(page);
   const imp = app.getByTestId("lol-cs-import");
   await expect(imp).toHaveAttribute("data-control", "off");
-  await expect(imp).toContainText("要先在插件设置里打开“操作客户端”（默认关）");
+  await expect(imp).toContainText("要先在插件设置里打开“操作客户端”");
   await narrow(app);
   await screenshot(page, { path: shot(testInfo, "champ-select-import-off-narrow") });
   await app.getByTestId("lol-cs-import-button").click();

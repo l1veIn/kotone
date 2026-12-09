@@ -431,6 +431,8 @@ pub struct AutomationHeader {
     #[serde(default)]
     pub default_enabled: bool,
     #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
     pub params: Vec<FieldSpec>,
     /// 其余的键（`on`、`schedule`、`hotkey`……）。
     #[serde(flatten)]
@@ -443,6 +445,12 @@ pub const AUTOMATION_HEADER_OPEN: &str = "--[[kotone";
 /// 自动化说明里认识的触发键（其余的键报 ✗：和清单一样，写错的键不悄悄忽略）。
 pub const AUTOMATION_TRIGGER_KEYS: [&str; 3] = ["on", "schedule", "hotkey"];
 
+/// `on` 里属于事件触发专用的键（不能和 `on.when` 混写）。
+const AUTOMATION_EVENT_ONLY_KEYS: [&str; 5] = ["event", "game", "match", "for", "mode"];
+
+/// `on` 里属于 ADR 075 状态边沿触发（`on.when`）专用的键（用于判定是否是 `on.when`，不能和事件专用键混写）。
+const AUTOMATION_WHEN_ONLY_KEYS: [&str; 4] = ["state", "when", "for_secs", "reset_when"];
+
 /// `on` 里认识的键（事件触发，照 Kotone 自动化的 `on`）。
 pub const AUTOMATION_ON_KEYS: [&str; 7] = [
     "event",
@@ -454,9 +462,16 @@ pub const AUTOMATION_ON_KEYS: [&str; 7] = [
     "cooldown_seconds",
 ];
 
-/// `on` 里属于 ADR 075 状态边沿触发（`on.when`，第 3 期起能用）的键：`state`、`when` 必写，`for_secs`、`reset_when` 可选，
-/// 不和事件触发的键混着写。这里只查写法（条件是不是合法的只读表达式由 Kotone 装上时用求值器查）。
-pub const AUTOMATION_WHEN_KEYS: [&str; 4] = ["state", "when", "for_secs", "reset_when"];
+/// `on` 里属于 ADR 075 状态边沿触发（`on.when`，第 3 期起能用）允许的键：`state`、`when` 必写，`for_secs`、`reset_when`、
+/// `once_per_match`、`cooldown_seconds` 可选，不和事件触发专用的键混着写。这里只查写法（条件是不是合法的只读表达式由 Kotone 装上时用求值器查）。
+pub const AUTOMATION_WHEN_KEYS: [&str; 6] = [
+    "state",
+    "when",
+    "for_secs",
+    "reset_when",
+    "once_per_match",
+    "cooldown_seconds",
+];
 
 /// 自动化的触发写法有什么不对（`on`、`schedule`、`hotkey`），一条一句。
 fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
@@ -470,10 +485,10 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
         match on.as_object() {
             None => out.push("on 要是一张表，例如 on = { event = [\"farm.ripe\"] }".into()),
             Some(on) => {
-                if on
+                let has_when = on
                     .keys()
-                    .any(|k| AUTOMATION_WHEN_KEYS.contains(&k.as_str()))
-                {
+                    .any(|k| AUTOMATION_WHEN_ONLY_KEYS.contains(&k.as_str()));
+                if has_when {
                     out.extend(when_problems(on));
                 }
                 for key in on.keys() {
@@ -488,9 +503,6 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
                     Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).collect(),
                     _ => Vec::new(),
                 };
-                let has_when = on
-                    .keys()
-                    .any(|k| AUTOMATION_WHEN_KEYS.contains(&k.as_str()));
                 if events.iter().all(|e| e.trim().is_empty()) && !has_when {
                     out.push("on.event 至少要写一种事件".into());
                 }
@@ -531,9 +543,12 @@ fn trigger_problems(rest: &BTreeMap<String, Value>) -> Vec<String> {
 /// 状态条件触发（`on.when`，ADR 075 第 3 期）的写法。
 fn when_problems(on: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut out = Vec::new();
-    if on.keys().any(|k| AUTOMATION_ON_KEYS.contains(&k.as_str())) {
+    if on
+        .keys()
+        .any(|k| AUTOMATION_EVENT_ONLY_KEYS.contains(&k.as_str()))
+    {
         out.push(
-            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when，不和 event、game、match、for、mode、once_per_match、cooldown_seconds 混着写"
+            "on.when（按状态条件触发）只写 state、when、for_secs、reset_when、once_per_match、cooldown_seconds，不和 event、game、match、for、mode 混着写"
                 .into(),
         );
     }
@@ -559,6 +574,18 @@ fn when_problems(on: &serde_json::Map<String, Value>) -> Vec<String> {
     if let Some(secs) = on.get("for_secs") {
         if !secs.as_u64().is_some_and(|s| s <= 3600) {
             out.push("on.for_secs 要写 0 到 3600 的整数（条件要连续成立几秒）".into());
+        }
+    }
+    if let Some(once) = on.get("once_per_match") {
+        if !once.is_boolean() {
+            out.push("on.once_per_match 要写 true 或 false".into());
+        }
+    }
+    if let Some(cd) = on.get("cooldown_seconds") {
+        if !cd.as_u64().is_some_and(|s| s <= 86400) {
+            out.push(
+                "on.cooldown_seconds 要写 0 到 86400 的整数（两次触发之间至少间隔几秒）".into(),
+            );
         }
     }
     out

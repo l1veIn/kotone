@@ -75,23 +75,40 @@ async function lolConfig(page: Page): Promise<LolSettings> {
 }
 
 // 风险提示（LeagueAkari #523）不在开关下面，在插件的“风险和许可”弹窗里（ADR 043 D8，e2e/plugin-risk.spec.ts）
-test("操作客户端 is off by default; the page only shows the preferences when it is on", async ({ page }) => {
+test("操作客户端 is on by default with actions unchecked; turning it off hides preferences until re-enabled", async ({ page }) => {
   const pluginPage = await settings(page);
   const toggle = pluginPage.getByTestId("plugin-lol-source-control");
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(pluginPage.getByTestId("plugin-lol-source-control-risk")).toHaveCount(0);
   // 设置里那一节只剩去那一页的一行（以前的偏好控件不在设置里了）
   await expect(pluginPage.locator(ENTRY)).toContainText("操作客户端");
   await expect(pluginPage.getByTestId("lol-control-auto-accept")).toHaveCount(0);
 
+  // 默认开着“操作客户端”，点进去直接看到偏好，且各项自动操作默认都不勾选
   let app = await openControl(page);
+  await expect(app.getByTestId("lol-control")).toBeVisible();
+  await expect(app.getByTestId("lol-control-off")).toHaveCount(0);
+  await expect(app.getByTestId("lol-control-needs-client")).toHaveCount(0);
+  await expect(app.getByTestId("lol-control-auto-accept")).toHaveAttribute("aria-checked", "false");
+  await expect(app.getByTestId("lol-control-accept-delay")).toBeDisabled();
+  await expect(app.getByTestId("lol-control-pick-champions-search")).toBeDisabled();
+  await expect(app.getByTestId("lol-control-note")).toContainText("LeagueAkari");
+
+  // 手动关掉“操作客户端”数据开关后，页面只写关着、给“去设置”，不显示偏好
+  await page.getByTestId("plugin-settings-button").click();
+  await expect(page.getByTestId("plugin-settings")).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  expect((await lolConfig(page)).sources?.control).toBe(false);
+
+  app = await openControl(page);
   await expect(app.getByTestId("lol-control-off")).toBeVisible();
-  // 页面上面没有开关：说清是数据开关关着、点“去设置”打开（8d-3 审查：以前写的是旧设置那一节的“先打开上面的”）
   await expect(app.getByTestId("lol-control-off")).toContainText("数据开关“操作客户端”关着：点“去设置”打开它，这里的偏好才会生效。");
   await expect(app.getByTestId("lol-control-off")).not.toContainText("上面");
   await expect(app.getByTestId("lol-control-off")).not.toContainText("风险");
   await expect(app.getByTestId("lol-control")).toHaveCount(0);
-  // “去设置”回到插件页的设置，打开开关
+
+  // “去设置”回到插件页的设置，重新打开开关
   await app.getByTestId("lol-control-open-settings").click();
   await expect(page.getByTestId("plugin-settings")).toBeVisible();
   await toggle.click();
@@ -101,17 +118,10 @@ test("操作客户端 is off by default; the page only shows the preferences whe
   app = await openControl(page);
   await expect(app.getByTestId("lol-control")).toBeVisible();
   await expect(app.getByTestId("lol-control-off")).toHaveCount(0);
-  await expect(app.getByTestId("lol-control-needs-client")).toHaveCount(0);
-  // 偏好都还是关的：列表、锁定、等几秒都灰着
-  await expect(app.getByTestId("lol-control-auto-accept")).toHaveAttribute("aria-checked", "false");
-  await expect(app.getByTestId("lol-control-accept-delay")).toBeDisabled();
-  await expect(app.getByTestId("lol-control-pick-champions-search")).toBeDisabled();
-  await expect(app.getByTestId("lol-control-note")).toContainText("LeagueAkari");
 });
 
 test("auto-accept, an ordered pick list with lock-in, and a ban list are saved through lol.control_set", async ({ page }, testInfo) => {
-  const pluginPage = await settings(page);
-  await pluginPage.getByTestId("plugin-lol-source-control").click();
+  await settings(page);
   const app = await openControl(page);
   await expect(app.getByTestId("lol-control")).toBeVisible();
 
@@ -176,8 +186,7 @@ test("auto-accept, an ordered pick list with lock-in, and a ban list are saved t
 // 8d-3 审查：插件回得慢时连点上移 / 删除 / 上移，每一下都照上一下改完的样子算、一个一个排着存，一下都不丢（以前每一下都照还没回的
 // 旧样子算，后发的盖掉先发的：这里会存成 [39, 157, 238]）。
 test("rapid reorder and remove clicks while saves are slow are all kept", async ({ page }) => {
-  const pluginPage = await settings(page);
-  await pluginPage.getByTestId("plugin-lol-source-control").click();
+  await settings(page);
   const app = await openControl(page);
   const pick = app.getByTestId("lol-control-pick");
   await app.getByTestId("lol-control-pick-enabled").click();
@@ -209,8 +218,7 @@ test("rapid reorder and remove clicks while saves are slow are all kept", async 
 // 8d-2b 审查：插件关着时插件不在，lol.control_get 拿不到存着的偏好——设置那一节只写“插件关着”、不给打开（页面打不开），不当成
 // 默认值显示全关、也不让改（不然一改就把存着的盖掉）；插件再打开，那一页照存着的显示。
 test("with the plugin off the client-control section says so and the stored preferences come back", async ({ page }) => {
-  const pluginPage = await settings(page);
-  await pluginPage.getByTestId("plugin-lol-source-control").click();
+  await settings(page);
   let app = await openControl(page);
   await app.getByTestId("lol-control-auto-accept").click();
   await expect.poll(async () => (await lolConfig(page)).settings?.autoAccept).toBe(true);
@@ -233,7 +241,6 @@ test("with the plugin off the client-control section says so and the stored pref
 // 8d-2b 的另外两种：读不到存着的偏好时只写一句为什么、不显示（不让改）；“读客户端数据”关着时上面提醒一句、照样能改
 test("unreadable preferences are not shown as defaults, and a missing client source is pointed out", async ({ page }) => {
   const pluginPage = await settings(page);
-  await pluginPage.getByTestId("plugin-lol-source-control").click();
   await page.evaluate(() => { (window as unknown as { __kotoneLolControlFails?: boolean }).__kotoneLolControlFails = true; });
   let app = await openControl(page);
   await expect(app.getByTestId("lol-control-unavailable")).toBeVisible();

@@ -113,6 +113,42 @@ pub(crate) fn tell(app: &AppHandle, text: String) {
     });
 }
 
+/// 按 key 折叠的瞬时失败提示（例如快捷轮盘连按报错）：取消同 key 尚未播出的前一条待播任务，并带 8s 过期与队列替换键，
+/// 避免连按多次把弹幕槽与语音队列堆成几分钟复读机。
+pub(crate) fn tell_keyed(app: &AppHandle, key: impl Into<String>, text: String) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static IN_FLIGHT: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
+    let key = key.into();
+    let cancel = CancellationToken::default();
+    {
+        let mut map = IN_FLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = map.insert(key.clone(), cancel.clone()) {
+            prev.cancel();
+        }
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let res = crate::foundation::output::deliver::deliver_with(
+            &app,
+            text,
+            Vec::new(),
+            crate::foundation::output::deliver::By::kotone_keyed(key.clone()),
+            cancel.clone(),
+        )
+        .await;
+        if let Err(error) = res {
+            if !cancel.is_cancelled() {
+                kotone_core::log::log(&format!("companion: 提示未能播出：{error}"));
+            }
+        }
+    });
+}
+
 /// 快捷指令（自己加的热键“跟她说一句”，ADR 040 第 3 期）：等于替玩家说了这句话（不经过语音识别），交给她；
 /// 按下热键的那一路在 [`crate::foundation::hotkey_run`]。`assistant.route = agent`（转交外部 Agent）时和呼叫一样原文转交。
 /// 失败如实播出。

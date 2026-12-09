@@ -351,9 +351,17 @@ fn launch(app: &AppHandle, run: &Run) -> Result<(), String> {
                 log: report.log,
             };
             if let Ok(scheduler) = scheduler(&thread_app) {
-                if let Err(e) = scheduler.finish_program(&thread_id, status, message, Some(summary))
-                {
-                    kotone_core::log::log(&format!("automation {thread_id}: record failed: {e}"));
+                let discarded = status == RunStatus::Finished
+                    && !report.acted
+                    && scheduler.discard_if_event_noop(&thread_id).unwrap_or(false);
+                if !discarded {
+                    if let Err(e) =
+                        scheduler.finish_program(&thread_id, status, message, Some(summary))
+                    {
+                        kotone_core::log::log(&format!(
+                            "automation {thread_id}: record failed: {e}"
+                        ));
+                    }
                 }
             }
         });

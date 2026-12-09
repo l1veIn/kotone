@@ -32,6 +32,8 @@ fn when(state: &str, condition: &str) -> StateTrigger {
         when: condition.into(),
         for_secs: 0,
         reset_when: None,
+        once_per_match: false,
+        cooldown_seconds: 0,
         enabled: true,
     }
 }
@@ -443,12 +445,16 @@ fn saving_checks_the_state_trigger() {
         when: " me.gold >= 3000 ".into(),
         for_secs: 3,
         reset_when: Some("  ".into()),
+        once_per_match: true,
+        cooldown_seconds: 60,
         enabled: true,
     })
     .unwrap();
     assert_eq!(ok.state, "farm");
     assert_eq!(ok.when, "me.gold >= 3000");
     assert_eq!(ok.reset_when, None);
+    assert!(ok.once_per_match);
+    assert_eq!(ok.cooldown_seconds, 60);
     let error = |t: StateTrigger| check(t).unwrap_err();
     assert!(error(when("Farm!", "x")).contains("命名空间"));
     assert!(error(when("", "x")).contains("命名空间"));
@@ -800,4 +806,58 @@ fn asks_are_counted_per_match_or_per_hour() {
     );
     asks.reset("kotone");
     assert!(asks.take("a", "kotone", false, hour + 2).is_ok());
+}
+
+/// `on.when` 的 `once_per_match`：同一个对局周期内即使条件反复变假再变真也只触发一次；
+/// 命名空间清空或换局复位后才能再次触发。
+#[test]
+fn once_per_match_fires_once_until_reset() {
+    let mut trigger = when("farm", "me.gold >= 3000");
+    trigger.once_per_match = true;
+    let mut bench = Bench::new(&[("rich-once", trigger)]);
+
+    bench.gold(0, 3100);
+    assert_eq!(bench.fired(), 1, "首次成立触发");
+
+    // 反复跌破再回到阈值：同一局不再触发
+    bench.gold(1, 1000);
+    bench.gold(2, 3200);
+    bench.gold(3, 500);
+    bench.gold(4, 3500);
+    assert_eq!(bench.fired(), 1, "同一局内不再重复触发");
+
+    // 换局 / 命名空间复位后恢复触发
+    bench.edges.reset("farm");
+    bench.gold(5, 3600);
+    assert_eq!(bench.fired(), 2, "复位后下一局重新触发");
+}
+
+/// `on.when` 的 `cooldown_seconds`：在冷却时间内即使条件变假再变真（且满足 `for_secs`）也不触发；
+/// 超过冷却时间且再次出现上升沿时才触发，并且校验拒绝超过 86400 秒的冷却值。
+#[test]
+fn cooldown_seconds_throttles_retriggers_and_validates_range() {
+    let mut bad = when("farm", "me.gold >= 3000");
+    bad.cooldown_seconds = 86401;
+    assert!(
+        validate_state_trigger(&bad, &LuauConditions::default()).is_err(),
+        "超过 86400 秒的冷却应被拒绝"
+    );
+
+    let mut trigger = when("farm", "me.gold >= 3000");
+    trigger.cooldown_seconds = 60;
+    let mut bench = Bench::new(&[("rich-cd", trigger)]);
+
+    // t=0s 首次触发
+    bench.gold(0, 3100);
+    assert_eq!(bench.fired(), 1);
+
+    // t=10s 变假，t=20s 变真（仍在 60s 冷却内）-> 抑制
+    bench.gold(10, 1000);
+    bench.gold(20, 3200);
+    assert_eq!(bench.fired(), 1, "冷却期内再次成立不应触发");
+
+    // t=50s 变假，t=61s 变真（超过 60s 冷却）-> 再次触发
+    bench.gold(50, 1000);
+    bench.gold(61, 3300);
+    assert_eq!(bench.fired(), 2, "冷却结束后新的上升沿应正常触发");
 }
