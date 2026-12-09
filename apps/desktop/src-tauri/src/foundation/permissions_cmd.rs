@@ -524,20 +524,29 @@ mod overview_tests {
         assert!(external.scoped >= 1, "browser.open 按网站：{external:?}");
         let game = cell(&rows, "companion", "game");
         assert!(game.scoped >= 1, "game.act 按游戏：{game:?}");
-        // 真调用：全部允许 + 新网站 → 先问；同意过的 → 允许
+        // 真调用：全部允许 + 新网站 → 直接允许（不再降级弹窗）；手动设为先问 → 先问；同意过的 → 允许
         let background = Caller::Companion { background: true };
         let open = Request::named(kotone_agent::browser::TOOL_OPEN, &["browses-web"]);
         let table = Table::with_companion(settings.agent.permissions.clone())
             .with_sites(["music.163.com".to_string()])
             .with_games(&[]);
-        assert!(matches!(
+        assert_eq!(
             table.decide(&background, &open, Some(&Scope::site("example.com"))),
-            Decision::Ask { .. }
-        ));
+            Decision::Allow
+        );
         assert_eq!(
             table.decide(&background, &open, Some(&Scope::site("music.163.com"))),
             Decision::Allow
         );
+        let mut ask_open = settings.agent.permissions.clone();
+        ask_open
+            .rules
+            .insert(kotone_agent::browser::TOOL_OPEN.into(), Rule::Ask);
+        let ask_table = Table::with_companion(ask_open).with_games(&[]);
+        assert!(matches!(
+            ask_table.decide(&background, &open, Some(&Scope::site("example.com"))),
+            Decision::Ask { .. }
+        ));
         // 真调用：全部允许 + 英雄联盟“不许操作” → 禁止；默认的游戏 → 允许
         let act = Request::named(GAME_ACT, &["sends-game-input"]);
         let table = table.with_game(
