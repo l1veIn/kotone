@@ -1,7 +1,7 @@
 {
   "name": "kotone-desktop",
   "private": true,
-  "version": "0.2.0-rc.30",
+  "version": "0.2.0-rc.31",
   "description": "Kotone（琴音）— 开源游戏 Agent（Open Gaming Agent）",
   "type": "module",
   "scripts": {
