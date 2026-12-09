@@ -158,11 +158,14 @@ pub fn check_dir(dir: &Path) -> Result<Manifest, String> {
 }
 
 pub fn staging_dir(plugins: &Path) -> Result<PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let dir = plugins.join(format!(".installing-{}-{nanos}", std::process::id()));
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = plugins.join(format!(".installing-{}-{nanos}-{seq}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("建不了 {}：{e}", dir.display()))?;
     Ok(dir)
 }

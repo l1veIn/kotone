@@ -95,7 +95,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
                                 "properties": {
                                     "event": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "maxLength": 64}, "description": "游戏事件类型（各插件在清单里登记的），或某个插件的前缀如 <插件 id>.*"},
                                     "game": {"type": "string", "maxLength": 64, "description": "只在这个游戏配置上触发；不写 = 任何游戏"},
-                                    "match": {"type": "object", "description": "对事件 data 的子集匹配，数组表示“或”，如 {\"team\": \"enemy\"}、{\"spike\": [\"ult\", \"power\"]}；能写进来的条件优先写进来"},
+                                    "match": {"type": "object", "description": "对事件 data 的子集匹配，数组表示“或”，如 {\"team\": \"enemy\"}、{\"spike\": [\"ult\", \"power\"]}；能写进来的条件优先写进来（放程序里 return 的那次也算触发）"},
                                     "mode": {"enum": ["single", "restart", "queued"]},
                                     "oncePerMatch": {"type": "boolean"},
                                     "cooldownSeconds": {"type": "integer", "minimum": 0, "maximum": 86400},

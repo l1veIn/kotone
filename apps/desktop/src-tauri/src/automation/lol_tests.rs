@@ -1106,11 +1106,11 @@ fn enemy_ult_params_change_who_is_reported() {
     let no_power = rig.with(ULT, json!({"opponent": true, "power_spikes": false}));
     assert!(LolHost::on(&no_power, &power).unwrap().is_empty());
     assert_eq!(lines(&LolHost::on(&no_power, &lane).unwrap()).len(), 1);
-    // 不是关键等级的那几级：触发了也什么都不做
+    // 不是关键等级的那几级：在 on.match 阶段直接拦掉，不再启动程序
     let plain = first(&events, "mayhem-replay", &kind("level"), |d| {
         d["spike"] == ""
     });
-    assert!(LolHost::on(&defaults, &plain).unwrap().is_empty());
+    assert!(LolHost::on(&defaults, &plain).is_none());
 }
 
 /// 资源快刷了的提前量（`lead_seconds`）：60 = 一报就说，10 = 等到还剩 10 秒；说的话一样。

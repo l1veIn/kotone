@@ -201,12 +201,17 @@ mod tests {
         ] {
             assert!(save.description.contains(text), "{text}");
         }
-        assert!(
-            save.input["properties"]["on"]["properties"]["match"]["description"]
-                .as_str()
-                .unwrap()
-                .contains("也算触发")
-        );
+        let on_variants = save.input["properties"]["on"]["oneOf"]
+            .as_array()
+            .expect("on should be a oneOf schema");
+        assert!(on_variants[0]["properties"]["match"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("也算触发"));
+        assert!(on_variants[1]["properties"]
+            .get("cooldownSeconds")
+            .is_some());
+        assert!(on_variants[1]["properties"].get("oncePerMatch").is_some());
         let stop = def(super::TOOL_AUTOMATION_STOP);
         assert!(stop
             .description
