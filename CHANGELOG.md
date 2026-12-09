@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.0-rc.29 — 2026-12-09
+
 首次见面主动把脉引导、主会话上下文瘦身与 v0.2.0 品牌主页刷新：
 
 - **首次见面主动把脉与结构化选择卡片**：新增纯用户态硬件快照 `system.rig`、主会话插件管理工具（`plugins.list` / `plugins.market` / `plugins.install` / `plugins.set_enabled`）、对话内结构化选择卡片工具 `ask_user` 与内置引导技能 `kotone-first-meet`；移除旧静态 `ReadyChecklist`，填完 DeepSeek Key 进入聊天页后自动触发琴音查硬件/刷新率/游戏并一站式按需配齐插件、热键与模型。
