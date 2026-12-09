@@ -61,12 +61,12 @@ impl Default for ServiceLimits {
             max_concurrent_calls: 4,
             max_connections: 16,
             default_timeout_ms: 5_000,
-            max_timeout_ms: 30_000,
+            max_timeout_ms: 120_000,
             header_read_timeout: Duration::from_secs(5),
             body_read_timeout: Duration::from_secs(10),
             connection_lifetime: Duration::from_secs(120),
-            // 体读取 10s + 问玩家 60s（ADR 059）+ 最长工具期限 30s + 写出余量
-            connection_grace: Duration::from_secs(120),
+            // 体读取 10s + 问玩家 60s（ADR 059）+ 最长工具期限 120s + 写出余量
+            connection_grace: Duration::from_secs(200),
             maintenance_interval: Duration::from_secs(5),
             default_ttl_ms: 300_000,
             min_ttl_ms: 1_000,

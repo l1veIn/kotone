@@ -8,7 +8,8 @@
   import { Check, ChevronRight, Circle, CircleAlert, LoaderCircle, ShieldAlert, Wrench, Zap } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { m } from "$lib/paraglide/messages.js";
-  import { toolCallLabel, type AgentAsk, type Answer } from "../agent";
+  import { agentSetPermissions, toolCallLabel, type AgentAsk, type Answer } from "../agent";
+  import { errText, settingsStore, toast } from "../stores/ui";
   import type { ToolView } from "./timeline";
   import { formatToolJson, toolPresentation } from "./toolPresentation";
   import { changedLocations, openLocation } from "../stores/navigation";
@@ -28,8 +29,9 @@
   } = $props();
 
   let open = $state(false);
-  let answering = $state<Answer | null>(null);
+  let answering = $state<Answer | "allow-all" | null>(null);
   let answerError = $state("");
+  const isAllowAll = $derived(($settingsStore?.agent?.permissions?.mode ?? "default") === "allow-all");
   const presentation = $derived(toolPresentation(tool.status, runActive));
   const title = $derived(pluginToolLabel(tool.call.name) ?? toolCallLabel(tool.call.name, tool.call.arguments));
   const saved = $derived(tool.call.name.startsWith("saved."));
@@ -80,6 +82,23 @@
     try { await onAnswer(ask.askId, value); }
     catch (error) { answerError = error instanceof Error ? error.message : String(error); }
     finally { answering = null; }
+  }
+
+  async function switchAllowAllAndContinue() {
+    if (!ask || !onAnswer || answering) return;
+    answering = "allow-all";
+    answerError = "";
+    try {
+      const current = $settingsStore?.agent?.permissions ?? { mode: "default" as const, rules: {} };
+      const saved = await agentSetPermissions({ ...current, mode: "allow-all" });
+      settingsStore.update((s) => s && { ...s, agent: { hiddenAutomations: [], ...s.agent, permissions: saved } });
+      toast(true, m.chat_permission_mode({ mode: m.chat_permission_allow_all_name() }));
+      await onAnswer(ask.askId, "allow-once");
+    } catch (error) {
+      answerError = errText(error);
+    } finally {
+      answering = null;
+    }
   }
 </script>
 
@@ -152,6 +171,9 @@
         <div class="mt-3 flex flex-wrap gap-2">
           <Button size="sm" data-testid="agent-ask-allow-once" disabled={!!answering} onclick={() => void answer("allow-once")}>{m.chat_ask_allow_once()}</Button>
           <Button size="sm" variant="outline" data-testid="agent-ask-allow-conversation" disabled={!!answering} onclick={() => void answer("allow-for-conversation")}>{m.chat_ask_allow_conversation()}</Button>
+          {#if !isAllowAll}
+            <Button size="sm" variant="outline" data-testid="agent-ask-switch-allow-all" disabled={!!answering} onclick={() => void switchAllowAllAndContinue()}>{m.chat_ask_switch_allow_all()}</Button>
+          {/if}
           <!-- 第三方插件的工具（MCP 方案第 2 期）：多一个“总是允许这个工具”或“信任这个插件” -->
           <ThirdPartyAskActions tool={tool.call.name} disabled={!!answering} onAnswer={answer} />
           <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10 hover:text-destructive" data-testid="agent-ask-deny" disabled={!!answering} onclick={() => void answer("deny")}>{m.chat_ask_deny()}</Button>

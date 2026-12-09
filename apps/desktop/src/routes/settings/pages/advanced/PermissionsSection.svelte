@@ -186,35 +186,6 @@
 </script>
 
 <div class="space-y-6" data-testid="permissions-page">
-  <SettingsSection title={m.system_permissions_title()} description={m.system_permissions_description()} id="permissions-overview-title">
-    {#if loadError}<p role="alert" class="my-3 text-xs text-destructive">{loadError}</p>{/if}
-    <div class="overflow-x-auto py-2">
-      <table class="w-full min-w-[34rem] border-collapse text-left text-[13px]" data-testid="permissions-overview">
-        <thead>
-          <tr class="text-xs text-muted-foreground">
-            <th class="py-1.5 pr-3 font-medium">{m.system_permissions_col_caller()}</th>
-            {#each EFFECTS as effect (effect)}<th class="px-2 py-1.5 font-medium">{effectNames[effect]}</th>{/each}
-          </tr>
-        </thead>
-        <tbody>
-          {#each rows as row (row.caller)}
-            <tr class="border-t border-hairline" data-testid={`permissions-row-${row.caller}`}>
-              <th scope="row" class="py-2 pr-3 font-medium text-foreground">{callerName(row.caller)}</th>
-              {#each EFFECTS as effect (effect)}
-                {@const c = cell(row.effects[effect], row.note === "saved", row.note === "plugin")}
-                <td class="px-2 py-2" data-testid={`permissions-cell-${row.caller}-${effect}`} data-kind={c.kind}
-                  title={m.system_permissions_cell_counts({ allow: row.effects[effect].allow, ask: row.effects[effect].ask, deny: row.effects[effect].deny, scoped: row.effects[effect].scoped ?? 0 })}>
-                  <span class={c.kind === "deny" ? "text-destructive" : c.kind === "allow" ? "text-foreground" : "text-muted-foreground"}>{c.text}</span>
-                </td>
-              {/each}
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
-    <p class="mt-1 mb-2 text-[11px] leading-relaxed text-muted-foreground">{m.system_permissions_overview_note({ name })}</p>
-  </SettingsSection>
-
   {#if permissions}
     {@const current = permissions}
     <SettingsSection title={m.system_permissions_companion_title({ name })} description={m.system_permissions_companion_desc({ name })} id="permissions-companion">
@@ -271,6 +242,35 @@
       </div>
     </SettingsSection>
   {/if}
+
+  <SettingsSection title={m.system_permissions_title()} description={m.system_permissions_description()} id="permissions-overview-title">
+    {#if loadError}<p role="alert" class="my-3 text-xs text-destructive">{loadError}</p>{/if}
+    <div class="overflow-x-auto py-2">
+      <table class="w-full min-w-[34rem] border-collapse text-left text-[13px]" data-testid="permissions-overview">
+        <thead>
+          <tr class="text-xs text-muted-foreground">
+            <th class="py-1.5 pr-3 font-medium">{m.system_permissions_col_caller()}</th>
+            {#each EFFECTS as effect (effect)}<th class="px-2 py-1.5 font-medium">{effectNames[effect]}</th>{/each}
+          </tr>
+        </thead>
+        <tbody>
+          {#each rows as row (row.caller)}
+            <tr class="border-t border-hairline" data-testid={`permissions-row-${row.caller}`}>
+              <th scope="row" class="py-2 pr-3 font-medium text-foreground">{callerName(row.caller)}</th>
+              {#each EFFECTS as effect (effect)}
+                {@const c = cell(row.effects[effect], row.note === "saved", row.note === "plugin")}
+                <td class="px-2 py-2" data-testid={`permissions-cell-${row.caller}-${effect}`} data-kind={c.kind}
+                  title={m.system_permissions_cell_counts({ allow: row.effects[effect].allow, ask: row.effects[effect].ask, deny: row.effects[effect].deny, scoped: row.effects[effect].scoped ?? 0 })}>
+                  <span class={c.kind === "deny" ? "text-destructive" : c.kind === "allow" ? "text-foreground" : "text-muted-foreground"}>{c.text}</span>
+                </td>
+              {/each}
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+    <p class="mt-1 mb-2 text-[11px] leading-relaxed text-muted-foreground">{m.system_permissions_overview_note({ name })}</p>
+  </SettingsSection>
 
   <SettingsSection title={m.system_permissions_games_title()} description={m.system_permissions_games_desc({ name })} id="permissions-games">
     {#each games as game (game.id)}

@@ -130,10 +130,11 @@
       }
       // 这里点过“用推荐的”或录过键 = 玩家自己定的呼叫键
       if (callKeyTouched && callKey) settingsStore.set(await updateSettings({ ui: { callKeyChosen: true } }));
-      // 首次填完 Key 进入聊天页：自动触发琴音主动把脉与配置引导（读取内置技能 kotone-first-meet）
+      // 首次填完 Key 进入聊天页：自动触发琴音主动把脉与配置引导（读取内置技能 kotone-first-meet，允许短句 TTS 破冰）
       onDone({
         text: m.shell_onboarding_first_prompt(),
         autoSend: true,
+        source: "onboarding",
       });
     } catch (error) {
       toast(false, m.shell_onboarding_save_call_key_failed({ error: errText(error) }));

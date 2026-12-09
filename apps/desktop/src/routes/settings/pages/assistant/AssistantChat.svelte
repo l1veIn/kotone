@@ -15,7 +15,7 @@
   import { CircleAlert, Eye } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import { isTauri } from "../../../../lib/ipc";
-  import { starterPrompts, usageConversation, type ConversationCosts } from "../../../../lib/agent";
+  import { agentSetPermissions, agentSubagentAnswer, starterPrompts, usageConversation, type ConversationCosts } from "../../../../lib/agent";
   import { useAgentChat } from "../../../../lib/agentChat/context";
   import { buildTurns, withCosts } from "../../../../lib/agentChat/timeline";
   import ChatTranscript from "../../../../lib/agentChat/ChatTranscript.svelte";
@@ -115,12 +115,44 @@
   const strayAsks = $derived(chat.asks.filter((ask) => !ask.external && (
     ask.conversationId !== chat.conversation?.id
     || !turns.some((turn) => turn.blocks.some((b) => b.kind === "tool" && b.tool.call.id === ask.request.callId)))));
+  /** 后台子代理正在等确认时，置顶渲染在输入框上方，避免右侧栏折叠时看起来像卡死。 */
+  const waitingSubagents = $derived((chat.conversation?.subagents ?? []).filter((s) => s.status === "waiting"));
+  const isAllowAll = $derived(($settingsStore?.agent?.permissions?.mode ?? "default") === "allow-all");
 
-  async function submit(text: string): Promise<boolean> {
+  async function enableAllowAll(): Promise<boolean> {
+    try {
+      const current = $settingsStore?.agent?.permissions ?? { mode: "default" as const, rules: {} };
+      const saved = await agentSetPermissions({ ...current, mode: "allow-all" });
+      settingsStore.update((s) => s && { ...s, agent: { hiddenAutomations: [], ...s.agent, permissions: saved } });
+      toast(true, m.chat_permission_mode({ mode: m.chat_permission_allow_all_name() }));
+      return true;
+    } catch (error) {
+      toast(false, m.chat_permission_save_failed({ error: errText(error) }));
+      return false;
+    }
+  }
+
+  async function answerStrayWithAllowAll(askId: string) {
+    if (await enableAllowAll()) await chat.answer(askId, "allow-once");
+  }
+
+  async function answerSubagent(name: string, choice: "allow-once" | "deny", upgrade = false) {
+    const id = chat.conversation?.id;
+    if (!id) return;
+    if (upgrade && !(await enableAllowAll())) return;
+    try {
+      await agentSubagentAnswer(id, name, choice);
+      await chat.refresh().catch(() => {});
+    } catch (error) {
+      toast(false, errText(error));
+    }
+  }
+
+  async function submit(text: string, source?: "chat" | "onboarding"): Promise<boolean> {
     sendError = "";
     sendNotice = "";
     try {
-      const status = await chat.send(text);
+      const status = await chat.send(text, undefined, source);
       if (status === "steered") sendNotice = m.chat_send_steered();
       return true;
     } catch (error) {
@@ -137,14 +169,18 @@
   }
 
   // 引导结束后自动触发首次见面把脉引导（autoSend = true），其余场景只预填进输入框。
+  // 等会话加载完且 ready/非 notReady 再发出，避免和首屏 chat.refresh() 撞车丢消息。
   $effect(() => {
     const pending = $pendingPrompt;
-    if (!pending || !ready) return;
+    if (!pending || !ready || chat.loading || notReady) return;
     pendingPrompt.set(null);
     const text = typeof pending === "string" ? pending : pending.text;
     const autoSend = typeof pending !== "string" && !!pending.autoSend;
+    const source = typeof pending !== "string" ? pending.source : undefined;
     if (autoSend && isTauri && !inputBusy) {
-      void submit(text);
+      void submit(text, source).then((ok) => {
+        if (!ok && !draft) draft = text;
+      });
       return;
     }
     draft = text;
@@ -178,6 +214,20 @@
     {#each chat.askQuotas as request (request.id)}
       <AskQuotaCard {request} onDecide={(id, decision) => chat.decideAskQuota(id, decision)} />
     {/each}
+    {#if waitingSubagents.length}
+      <div class="space-y-2" data-testid="agent-subagent-waiting-asks">
+        {#each waitingSubagents as task (task.name)}
+          <div class="flex flex-wrap items-center gap-2 rounded-2xl border border-warning/45 bg-composer px-4 py-2.5 text-[13px]" data-testid="agent-subagent-ask" data-task-name={task.name}>
+            <span class="min-w-0 flex-1">{m.chat_ask_subagent_waiting({ label: task.label, question: task.question || task.label })}</span>
+            <Button size="sm" data-testid="agent-subagent-ask-allow" onclick={() => void answerSubagent(task.name, "allow-once")}>{m.chat_ask_allow_once()}</Button>
+            {#if !isAllowAll}
+              <Button size="sm" variant="outline" data-testid="agent-subagent-ask-allow-all" onclick={() => void answerSubagent(task.name, "allow-once", true)}>{m.chat_ask_switch_allow_all()}</Button>
+            {/if}
+            <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10" data-testid="agent-subagent-ask-deny" onclick={() => void answerSubagent(task.name, "deny")}>{m.chat_ask_deny()}</Button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if strayAsks.length}
       <div class="space-y-2" data-testid="agent-stray-asks">
         {#each strayAsks as ask (ask.askId)}
@@ -185,6 +235,9 @@
             <span class="min-w-0 flex-1">{m.chat_ask_confirm_prefix()}<strong class="font-medium">{ask.request.title}</strong>{#if ask.request.reason}<span class="text-muted-foreground"> · {ask.request.reason}</span>{/if}</span>
             <Button size="sm" data-testid="agent-ask-allow-once" onclick={() => void chat.answer(ask.askId, "allow-once")}>{m.chat_ask_allow_once()}</Button>
             <Button size="sm" variant="outline" data-testid="agent-ask-allow-conversation" onclick={() => void chat.answer(ask.askId, "allow-for-conversation")}>{m.chat_ask_allow_conversation()}</Button>
+            {#if !isAllowAll}
+              <Button size="sm" variant="outline" data-testid="agent-ask-switch-allow-all" onclick={() => void answerStrayWithAllowAll(ask.askId)}>{m.chat_ask_switch_allow_all()}</Button>
+            {/if}
             <Button size="sm" variant="ghost" class="text-destructive hover:bg-destructive/10" data-testid="agent-ask-deny" onclick={() => void chat.answer(ask.askId, "deny")}>{m.chat_ask_deny()}</Button>
           </div>
         {/each}

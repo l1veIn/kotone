@@ -72,12 +72,9 @@ pub const SERVICE_MAIN: &[&str] = &[
     "kotone.state",
     "state.get",
     "state.schema",
-    // 电脑基础硬件快照与插件清单/市场/安装/开关（首次引导与日常推荐装插件直达）
+    // 电脑基础硬件快照与本地已装插件清单（纯内存/本地快速只读；市场/安装/开关走后台子代理，避免 5s 超时）
     "system.rig",
     "plugins.list",
-    "plugins.market",
-    "plugins.install",
-    "plugins.set_enabled",
 ];
 
 /// 子代理不能用的工具（其余全部能用）。照 Codex：`request_user_input` 只有主线程能用、子代理不能再派

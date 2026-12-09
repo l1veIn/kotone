@@ -2,9 +2,14 @@
 
 use super::*;
 
-/// 停下她（停止按钮、通话里“退下”、操作游戏时按 Esc）：正在 `game.act` 的那一批、她这一轮一起停。
+/// 停下她（停止按钮、通话里“退下”、操作游戏时按 Esc）：正在 `game.act` 的那一批、正在播的语音、她这一轮一起停。
 pub fn stop(app: &AppHandle) -> Result<bool, String> {
     crate::foundation::computer::stop_all(app, "手动停止");
+    crate::companion::voice_reply::interrupt();
+    let app_silence = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::foundation::output::voice::silence(&app_silence);
+    });
     // （以前还给老插件表里的插件调 `stop` 钩子，表空了，ADR 068 收尾删了；插件的“停下”在完整的停下里，`plugins::stop_plugin_methods`）
     stop_turn(app)
 }
@@ -148,15 +153,20 @@ pub fn agent_send(
     app: AppHandle,
     text: String,
     conversation_id: Option<String>,
+    source: Option<String>,
 ) -> Result<Value, String> {
     if let Some(id) = conversation_id {
         return super::turn::send_text_to(&app, text, &id);
     }
+    let source = match source.as_deref() {
+        Some("onboarding") => "onboarding".to_string(),
+        _ => "chat".to_string(),
+    };
     send(
         &app,
         Outgoing {
             text,
-            source: "chat".into(),
+            source,
             attachments: Vec::new(),
         },
     )
@@ -223,6 +233,7 @@ pub fn agent_set_permissions(
             next.agent.permissions = permissions;
             Ok(())
         })?;
+    kotone_core::permissions::store::sync_companion(&updated.agent.permissions);
     crate::foundation::host_tools::notify_settings_changed(&app);
     Ok(updated.agent.permissions)
 }

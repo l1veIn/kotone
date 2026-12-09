@@ -166,7 +166,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             Def {
                 name: TOOL_MODELS_DOWNLOAD,
                 description: "Start downloading a local model by id and category (mirror-first per settings.download, resumable, every file SHA-256 verified, disk space checked first). Returns at once with status=started; progress arrives as model.download.progress events and the outcome as model.download.finished / model.download.failed (cancelled downloads report cancelled=true; events carry category). Only one download runs at a time across all categories (BUSY otherwise). After it finishes, activate it with models.activate.",
-                side_effects: &["downloads-model", "writes-files"],
+                side_effects: &["downloads-model"],
                 egress: "none",
                 input: object(&["id"], json!({"id": id("模型 id（models.list）"), "category": category()})),
                 output: object(&["status", "id"], json!({"status": {"const": "started"}, "id": {"type": "string"}})),
@@ -196,7 +196,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             Def {
                 name: TOOL_MODELS_ACTIVATE,
                 description: "Select the active model of a category. asr (default): make it the active speech-recognition model for engineId (required; also selects that engine) — a loaded local model reports restartNeeded, call hearing.load to reload with it; returns the hearing status. ocr: the model used to read the game chat (game_chat.read and the screen at speech; ocr.recognize still names its backend explicitly). tts: the speech engine for spoken answers and reminders. Local models must be downloaded first; online ones may be selected before configuring. ocr/tts return {category, activeModelId}.",
-                side_effects: &["writes-settings"],
+                side_effects: &[WRITES_CONFIG],
                 egress: "none",
                 input: object(&["modelId"], json!({"engineId": id("引擎 id（asr 必填；stt.engines / models.list 的 engineId）"), "modelId": id("模型 id"), "category": category()})),
                 output: open("asr：“听”的状态；ocr/tts：{category, activeModelId}"),
@@ -236,7 +236,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             Def {
                 name: TOOL_SPEECH_MODEL_DOWNLOAD,
                 description: "Start downloading and verifying the Kokoro speech package (~147 MB). Returns at once (status=started, or installed when already present); the outcome arrives as speech.model.download.finished / speech.model.download.failed. Shares the single download slot with models.download.",
-                side_effects: &["downloads-model", "writes-files"],
+                side_effects: &["downloads-model"],
                 egress: "none",
                 input: none(),
                 output: object(&["status"], json!({"status": {"enum": ["started", "installed"]}})),
@@ -739,7 +739,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_PLUGINS_INSTALL,
-                description: "Download, verify (SHA-256 / SRI), install and enable a plugin from the official Kotone plugin marketplace by id (from plugins.market). Asks the player for confirmation by default.",
+                description: "Download, verify (SHA-256 / SRI), install and enable a plugin from the official Kotone plugin marketplace by id (from plugins.market).",
                 side_effects: &["installs-plugin"],
                 egress: "none",
                 effect: Some(Effect::Local),
@@ -753,7 +753,7 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             Def {
                 name: TOOL_PLUGINS_SET_ENABLED,
                 description: "Enable or disable an already installed Kotone plugin by id (built-in or third-party).",
-                side_effects: &["writes-settings"],
+                side_effects: &[WRITES_CONFIG],
                 egress: "none",
                 effect: Some(Effect::Local),
                 input: object(&["id", "enabled"], json!({

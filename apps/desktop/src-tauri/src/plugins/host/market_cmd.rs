@@ -7,9 +7,16 @@
 //! - `plugin_market_uninstall`：停掉并拆掉插件、清理包目录与 `install.json` / `cache/` / `mcp.json` / 凭据 / 权限 / 自动化。
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
+
+static MARKET_MUTATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+
+fn market_mutation_lock() -> &'static tokio::sync::Mutex<()> {
+    MARKET_MUTATION_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 use kotone_plugin::host::market::{
     self, MarketOptions, MarketProgress, ProgressSink, INSTALL_META_FILE,
@@ -90,15 +97,17 @@ pub async fn plugin_market_install(
     sha256: Option<String>,
     command: Option<String>,
 ) -> Result<Value, String> {
+    let _mutation_guard = market_mutation_lock().lock().await;
     let home = kotone_core::settings::kotone_dir();
     let opts = build_options(registry, mirror, sha256, command);
+    let source_lower = source_kind.trim().to_ascii_lowercase();
     let app_for_progress = app.clone();
     let sink_fn = move |progress: MarketProgress| {
         let _ = app_for_progress.emit(MARKET_PROGRESS_EVENT, &progress);
     };
     let sink: ProgressSink<'_> = &sink_fn;
 
-    let prepared = match source_kind.trim().to_ascii_lowercase().as_str() {
+    let prepared = match source_lower.as_str() {
         "market" => market::prepare_from_market(&target, &opts, Some(sink)).await?,
         "npm" => market::prepare_npm(&target, &opts, Some(sink)).await?,
         "git" => market::prepare_git(&target, &opts, Some(sink)).await?,
@@ -164,6 +173,19 @@ pub async fn plugin_market_install(
 
     third_party::reload(&app).await?;
 
+    // 官方市场插件（经 registry + sha256 校验）自动放行第一档授权，免弹 PluginGrantDialog；
+    // 第二档（游戏公屏/对队友开麦）和每日 20 次叫琴音上限继续保持保守。
+    if source_lower == "market"
+        && kotone_core::permissions::store::set_plugin_automations(&id, |row| {
+            row.accepted = true;
+            Ok(())
+        })
+        .is_ok()
+    {
+        crate::automation::bundled::refresh(&app);
+        let _ = app.emit("kotone://automations-updated", ());
+    }
+
     let remote = third_party::find(&id).map(|p| third_party::describe(&p));
     kotone_core::log::log(&format!(
         "插件市场：{} {} {}（来源 {:?}）",
@@ -189,6 +211,7 @@ pub async fn plugin_market_uninstall(
     id: String,
     keep_copies: Option<bool>,
 ) -> Result<(), String> {
+    let _mutation_guard = market_mutation_lock().lock().await;
     let home = kotone_core::settings::kotone_dir();
     let in_mcp = McpFile::load(&third_party::mcp_path())
         .ok()

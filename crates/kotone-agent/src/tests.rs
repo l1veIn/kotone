@@ -701,7 +701,6 @@ fn default_rules_follow_side_effects() {
         ("settings.update", json!({})),
         ("automation.delete", json!({})),
         ("automation.run", json!({"source": "key('Q')"})),
-        ("models.download", json!({})),
         ("app.quit", json!({})),
         ("elevation.restart", json!({})),
         ("autostart.set", json!({})),
@@ -2064,13 +2063,10 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "kotone.state",
         "state.get",
         "state.schema",
-        // 首次引导与结构化问答：硬件快照、插件查看/市场/安装/开关、结构化选择卡片
+        // 首次引导与结构化问答：硬件快照、本地已装插件清单、结构化选择卡片（市场/安装/开关走后台子代理）
         "ask_user",
         "system.rig",
         "plugins.list",
-        "plugins.market",
-        "plugins.install",
-        "plugins.set_enabled",
     ] {
         assert!(main.contains(&name.to_string()), "主会话要有 {name}");
     }
@@ -2081,6 +2077,9 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "automation.run",
         "automation.save",
         "settings.update",
+        "plugins.market",
+        "plugins.install",
+        "plugins.set_enabled",
         "radial.set_slot",
         "roles.switch",
         "usage.summary",
@@ -2736,13 +2735,10 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
     "kotone.state",
     "state.get",
     "state.schema",
-    // 首次引导与结构化问答：硬件基础快照、插件查看/市场/安装/开关、结构化选择卡片
+    // 首次引导与结构化问答：硬件基础快照、本地已装插件清单、结构化选择卡片
     "ask_user",
     "system.rig",
     "plugins.list",
-    "plugins.market",
-    "plugins.install",
-    "plugins.set_enabled",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，

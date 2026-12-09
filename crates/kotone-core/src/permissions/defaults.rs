@@ -58,6 +58,11 @@ const ALLOWED_EFFECTS: &[&str] = &[
     // ADR 073“玩家定的”第一条（2026-11-30）：她经配置目录改非敏感配置（config.set / config.revert）默认直接改，每次都在当前会话
     // 留一张带「撤销」的回执；凭据、权限表、提权开关经它一律改不了（`config::ops::refusal`）。玩家设成先问 / 禁止照常生效。
     crate::catalog::host::WRITES_CONFIG,
+    // 引导与日常收敛：官方市场校验插件安装、官方清单模型下载、本地识别模型装卸均为官方可逆操作，标准模式直接放行。
+    "installs-plugin",
+    "downloads-model",
+    "loads-local-model",
+    "unloads-local-model",
 ];
 
 /// 她运行已保存的自动化（`saved.<id>`）时，程序里玩家在「自动化」页允许过的工具，默认要问的那些副作用换成这一个
@@ -80,13 +85,10 @@ const ASK_EFFECTS: &[(&str, &str)] = &[
     ("deletes-history", "会删除历史记录"),
     ("writes-files", "会写入文件"),
     ("moves-files", "会移动文件"),
-    ("downloads-model", "会下载模型（可能很大）"),
     ("writes-registry", "会修改开机自启"),
     ("quits-application", "会退出 Kotone"),
     ("restarts-application", "会重启 Kotone"),
     ("shows-uac-prompt", "会请求管理员权限"),
-    ("loads-local-model", "会加载本地识别"),
-    ("unloads-local-model", "会卸下本地识别"),
     ("may-register-hotkeys", "可能改动热键"),
     ("llm-request", "会调用付费的 AI 接口"),
     ("launches-program", "会打开游戏"),
@@ -100,7 +102,6 @@ const ASK_EFFECTS: &[(&str, &str)] = &[
     ("speaks-to-teammates", "会用麦克风对游戏里的队友说话"),
     ("writes-skills", "会修改技能"),
     ("writes-soul", "会修改琴音的人格（SOUL.md）"),
-    ("installs-plugin", "会从官方插件市场下载并安装插件"),
     // ADR 038 第 3.5 步：照 LeagueAkari 操作英雄联盟客户端（有封号风险，LeagueAkari #523）
     (
         "controls-game-client",

@@ -105,12 +105,16 @@ pub(super) async fn exec_tool(
     let cfg = exec_config();
     let mut taint = subagent_taint(app, &spec);
     let before = taint.clone();
-    let outcome = kotone_agent::subagents::run_exec(
+    let perms = settings(app).agent.permissions;
+    let skip_taint = perms.mode == kotone_core::permissions::Mode::AllowAll
+        && perms.rules.get(tool) != Some(&kotone_core::permissions::Rule::Ask);
+    let outcome = kotone_agent::subagents::run_exec_with_options(
         &cfg,
         &mut taint,
         tool,
         arguments,
         confirm,
+        skip_taint,
         cancel,
         |question| {
             log::log(&format!("agent: {} asks before {tool}", spec.name));

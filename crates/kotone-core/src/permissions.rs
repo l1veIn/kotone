@@ -917,6 +917,14 @@ impl Table {
                 }
             }
             Scope::Site(site) if self.site_approved(site) => Some(Decision::Allow),
+            // 完全权限模式下，伙伴打开公开网站不再因首次访问而降级为弹窗（仍受 SSRF 与显式规则约束）
+            Scope::Site(_)
+                if matches!(caller, Caller::Companion { .. })
+                    && self.companion.mode == Mode::AllowAll
+                    && self.companion.rules.get(request.name) != Some(&Rule::Ask) =>
+            {
+                Some(Decision::Allow)
+            }
             Scope::Site(site) => Some(Decision::Ask {
                 reason: format!("第一次打开 {site}"),
             }),

@@ -229,6 +229,9 @@ fn apply_update(
     fillers::refresh(&app);
     // 引擎/模型/模式可能经 patch 变更 → restartNeeded 推导依赖最新配置，推送全量状态
     runtime::snapshot_and_emit(&app, None);
+    if old.agent.permissions != updated.agent.permissions {
+        kotone_core::permissions::store::sync_companion(&updated.agent.permissions);
+    }
     // 统一广播设置变更（前端 patchSettings / settings.update / config.set / config.revert 都走这里），
     // 确保主窗口与悬浮窗都能及时同步最新配置（如小窗卡片显示模式、轻流水收纳方式）。
     {

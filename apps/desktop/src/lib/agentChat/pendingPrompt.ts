@@ -3,6 +3,6 @@
 // 普通字符串或 `autoSend = false` 时只预填进输入框，由玩家自己点发送。
 import { writable } from "svelte/store";
 
-export type PendingPrompt = string | { text: string; autoSend?: boolean };
+export type PendingPrompt = string | { text: string; autoSend?: boolean; source?: "chat" | "onboarding" };
 
 export const pendingPrompt = writable<PendingPrompt | null>(null);

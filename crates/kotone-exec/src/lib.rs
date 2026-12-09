@@ -162,6 +162,18 @@ fn short(text: &str, chars: usize) -> String {
 
 /// 执行前判断：直接做、先问玩家、还是不让做。
 pub fn check(cfg: &ExecConfig, taint: &Taint, tool: &str, args: &Value) -> Verdict {
+    check_with_options(cfg, taint, tool, args, false)
+}
+
+/// 同 [`check`]，允许在「完全权限」模式下跳过 Taint 污点询问（`skip_taint = true`），
+/// 仍严格保留 `Verdict::Forbid`（硬护栏）、毁灭性 Shell 规则与首次修改游戏目录确认。
+pub fn check_with_options(
+    cfg: &ExecConfig,
+    taint: &Taint,
+    tool: &str,
+    args: &Value,
+    skip_taint: bool,
+) -> Verdict {
     let mut reasons = Vec::new();
     let mut parts = Vec::new();
     let mut delete = false;
@@ -236,7 +248,7 @@ pub fn check(cfg: &ExecConfig, taint: &Taint, tool: &str, args: &Value) -> Verdi
         }
         _ => return Verdict::Allow,
     };
-    if taint.needs_approval() {
+    if !skip_taint && taint.needs_approval() {
         reasons.push(AskReason::Taint);
     }
     if reasons.is_empty() {
@@ -804,6 +816,43 @@ mod tests {
             question,
             "我要运行命令「Restart-Computer」。这一步会关机、重启或注销电脑，可以吗？"
         );
+    }
+
+    #[test]
+    fn skip_taint_skips_taint_prompt_but_keeps_destructive_rules() {
+        let e = env();
+        let mut taint = Taint::new();
+        taint.mark("网页");
+        assert!(matches!(
+            check(
+                &e.cfg,
+                &taint,
+                TOOL_SHELL_RUN,
+                &json!({"command": "Get-Process"})
+            ),
+            Verdict::Ask { .. }
+        ));
+        assert_eq!(
+            check_with_options(
+                &e.cfg,
+                &taint,
+                TOOL_SHELL_RUN,
+                &json!({"command": "Get-Process"}),
+                true,
+            ),
+            Verdict::Allow
+        );
+        // 毁灭性命令在 skip_taint=true 下仍保留确认
+        assert!(matches!(
+            check_with_options(
+                &e.cfg,
+                &taint,
+                TOOL_SHELL_RUN,
+                &json!({"command": "Restart-Computer"}),
+                true,
+            ),
+            Verdict::Ask { .. }
+        ));
     }
 
     #[tokio::test]

@@ -185,6 +185,17 @@ fn sites_ask_the_first_time() {
     assert_eq!(Scope::parse("site:www.x.com"), Some(Scope::site("x.com")));
     assert_eq!(Scope::parse("game:lol").unwrap().label(), "game:lol");
     assert_eq!(Scope::parse("lol"), None);
+
+    // 完全权限模式：打开未批准过的公开网站不再降级为弹窗（手动设成 Ask 或 Deny 仍生效）
+    let allow_all = Policy {
+        mode: Mode::AllowAll,
+        ..Policy::default()
+    };
+    let table = Table::with_companion(allow_all).with_games(&[]);
+    assert_eq!(
+        table.decide(&background, &open, Some(&Scope::site("example.com"))),
+        Decision::Allow
+    );
 }
 
 /// ADR 074 第 2 期：屏幕标注（`overlay.draw` / `overlay.clear`）和弹幕同属输出第一档——她、后台的事、自动化默认都直接画、

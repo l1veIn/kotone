@@ -61,6 +61,7 @@ pub const TASK_SOURCE: &str = "agent-task";
 /// 不含 `tool`（外部 Agent 经工具服务提交）、`automation`、`heard`、`agent-report` 等。
 pub const PLAYER_SOURCES: &[&str] = &[
     "chat",
+    "onboarding",
     "assistant-text",
     "voice",
     "wake-voice",
@@ -340,8 +341,27 @@ where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Answer>,
 {
+    run_exec_with_options(cfg, taint, tool, arguments, confirm, false, cancel, ask).await
+}
+
+/// 同 [`run_exec`]，在「完全权限」模式下通过 `skip_taint = true` 跳过污点确认（仍保留硬护栏与毁灭性 Shell 规则确认）。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_exec_with_options<F, Fut>(
+    cfg: &crate::exec::ExecConfig,
+    taint: &mut Taint,
+    tool: &str,
+    arguments: &Value,
+    confirm: bool,
+    skip_taint: bool,
+    cancel: &CancellationToken,
+    ask: F,
+) -> ToolOutcome
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Answer>,
+{
     use crate::exec::{self, Verdict};
-    let mut verdict = exec::check(cfg, taint, tool, arguments);
+    let mut verdict = exec::check_with_options(cfg, taint, tool, arguments, skip_taint);
     if confirm && verdict == Verdict::Allow {
         verdict = Verdict::Ask {
             question: exec_confirm_question(tool, arguments),

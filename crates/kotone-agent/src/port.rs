@@ -104,6 +104,12 @@ pub trait BuiltinHost: Send + Sync {
         async move { Err(message) }
     }
 
+    /// 实时读取伙伴当前的权限策略（用户在中途切换「完全权限 / 标准 / 只读」时对当前回合与子代理立即生效）。
+    /// 返回 `None` 时沿用构造 `KotonePort` 时传入的静态表（用于测试）。
+    fn companion_policy(&self) -> Option<permissions::Policy> {
+        None
+    }
+
     /// 这次调用落在哪个范围里（权限表的 `game:<id>` / `site:<域名>`，ADR 059）：例如 `game.act` 落在最近一次 `game.look`
     /// 的那个游戏里，那个游戏的规则（“让她操作”一直允许 / 不许）就管它。没有范围时只照她那一行判。
     fn scope(&self, _tool: &str, _arguments: &Value) -> Option<permissions::Scope> {
@@ -142,11 +148,15 @@ pub trait BuiltinHost: Send + Sync {
     }
 }
 
-/// 工具服务调用的期限（毫秒）：多数用服务的默认值，一边看一边操作的要更久。
+/// 工具服务调用的期限（毫秒）：多数用服务的默认值（5s），视觉、插件市场/安装与模型下载等慢操作放宽。
 fn service_timeout_ms(tool: &str) -> Option<u64> {
     match tool {
         "game.look" => Some(20_000),
         "game.act" => Some(30_000),
+        "plugins.market" => Some(20_000),
+        "plugins.install" => Some(120_000),
+        "plugins.set_enabled" => Some(15_000),
+        "wake.model.download" => Some(60_000),
         _ => None,
     }
 }
@@ -228,6 +238,8 @@ pub struct KotonePort<H, A> {
 /// 这一轮结束了它还接着跑（[`crate::background::Timed`]）。
 struct Runner<H> {
     scope: Scope,
+    /// 允许在聊天窗口（`Scope::Full`）里调用 `say` 播报短句（如初次见面破冰试音）。
+    allow_say: bool,
     /// 调工具服务时报的自己（ADR 059 第 1 期：宿主据此分清她和外部 Agent）：主会话是她，子会话是她的后台的事。
     caller: kotone_core::catalog::Caller,
     /// 琴音的工作区（记忆、Skill、人格）；没有时这些工具报不可用。
@@ -240,6 +252,7 @@ impl<H> Clone for Runner<H> {
     fn clone(&self) -> Self {
         Self {
             scope: self.scope,
+            allow_say: self.allow_say,
             caller: self.caller.clone(),
             workspace: self.workspace.clone(),
             service: self.service.clone(),
@@ -265,6 +278,7 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
             asker,
             run: Runner {
                 scope: Scope::Full,
+                allow_say: false,
                 caller: kotone_core::catalog::Caller::companion(),
                 workspace: None,
                 service,
@@ -276,6 +290,12 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
 
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.run.scope = scope;
+        self
+    }
+
+    /// 聊天窗口的特定回合（如初次见面破冰）放行短句 `say`，不触发语音回合的抢断/跟听副作用。
+    pub fn with_allow_say(mut self, allow: bool) -> Self {
+        self.run.allow_say = allow;
         self
     }
 
@@ -469,8 +489,8 @@ impl<H: BuiltinHost> Runner<H> {
             TOOL_SAY | TOOL_DANMAKU if text.is_empty() || text.chars().count() > 300 => {
                 return ToolOutcome::error("text 为空或超过 300 字");
             }
-            // 玩家在打字：不念（ADR 029 第八节）
-            TOOL_SAY if self.scope != Scope::Game => Ok(json!({
+            // 玩家在打字：普通对话不念（ADR 029 第八节）；仅明确放行（如初次见面破冰）允许短句开麦。
+            TOOL_SAY if self.scope != Scope::Game && !self.allow_say => Ok(json!({
                 "spoken": false,
                 "note": "这一轮是玩家打字的，不念出来；直接写在回复里"
             })),
@@ -773,17 +793,25 @@ impl<H: BuiltinHost + 'static, A: Asker> ToolPort for KotonePort<H, A> {
         if let Err(reason) = self.run.host.allow_tool(entry, &arguments) {
             return ToolOutcome::error(format!("没有执行：{reason}"));
         }
-        // 只有一处判断：权限表（ADR 059）。后台的事是另一行（这一期规则和她一样）；落在某个游戏 / 网站里的换上那里的规则
+        // 只有一处判断：权限表（ADR 059）。每次调用实时取当前伙伴策略，确保中途切「完全权限 / 标准 / 只读」立刻生效。
         let caller = self.run.caller.clone();
+        let live_table = match self.run.host.companion_policy() {
+            Some(policy) => {
+                let mut t = self.table.clone();
+                t.companion = policy;
+                t
+            }
+            None => self.table.clone(),
+        };
         let request = permissions::request(entry, &arguments);
         let decision = match self.run.host.scope(&entry.name, &arguments) {
             Some(scope) => {
                 self.run
                     .host
-                    .scoped_table(&self.table)
+                    .scoped_table(&live_table)
                     .decide(&caller, &request, Some(&scope))
             }
-            None => self.table.decide(&caller, &request),
+            None => live_table.decide(&caller, &request),
         };
         let decision = permissions::granted(decision, &self.session.grants, entry, &arguments);
         // 执行命令、读写文件（ADR 030）：什么时候先问由桌面端按 kotone-exec 的规则定，不走下面的

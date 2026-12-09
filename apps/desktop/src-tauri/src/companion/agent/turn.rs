@@ -719,6 +719,14 @@ async fn turn_with_channel_share(
     let turn_taint: TurnTaint = Arc::default();
     // 语音入口的主会话：交给后台（派活、慢的工具转走）这一步没说话时，Kotone 替她说“交给我”（一步最多一次）。
     let voice_main = entry == Entry::Call && child.is_none();
+    // 初次见面引导对话（首个用户消息来自 onboarding）：保持聊天窗口语义，但放行短句 TTS 开麦破冰。
+    let onboarding_say = entry == Entry::Chat
+        && child.is_none()
+        && (matches!(&user, Message::User { source, .. } if source == "onboarding")
+            || conversation
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User { source, .. } if source == "onboarding")));
     let handoff: Arc<Mutex<kotone_agent::background::HandoffLine>> = Arc::default();
     let port = KotonePort::new(
         service,
@@ -750,6 +758,7 @@ async fn turn_with_channel_share(
     } else {
         Scope::Full
     })
+    .with_allow_say(onboarding_say)
     .with_workspace(ws.clone())
     .with_tool_filter(offered);
     // 主会话里任何工具执行超过 3 秒没回来就转到后台（ADR 029 §一，MCP 方案第 1.5 期）；后台本来就在后台。
