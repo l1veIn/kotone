@@ -146,11 +146,9 @@ impl Rig {
     /// `many`：英雄联盟旁边再挂一条 11 个参数的替身（`lol.many`，[`many_params_file`]）。
     fn with_many(many: bool) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let mut initial = Settings::default();
-        initial.plugins.entry("lol".into()).or_default().enabled = Some(true);
         let shell = Arc::new(Shell {
             repo: SettingsRepository::new_at(
-                Arc::new(RwLock::new(initial)),
+                Arc::new(RwLock::new(Settings::default())),
                 home.path().join("config.json"),
             ),
             secrets: Mutex::default(),
@@ -201,7 +199,13 @@ impl Rig {
     /// 插件带的自动化交给自动化库（外壳的 `refresh_bundles`）：hello 的 + 英雄联盟的（有“出装提醒”；8d-2b 起都在宿主里）
     /// +（`many` 时）11 个参数的替身。
     fn sync(&self) {
-        let settings = self.shell.repo.snapshot();
+        let mut settings = self.shell.repo.snapshot();
+        // 英雄联盟 v0.2 起默认关；同步其自带自动化时显式视为开启，避免污染 repo 里的默认配置对比（config.diff）
+        settings
+            .plugins
+            .entry(kotone_plugin_lol::ID.into())
+            .or_default()
+            .enabled = Some(true);
         let events = events(&self.host, &settings);
         let mut bundles = crate::automation::bundled::bundles_with(
             &self.host,
