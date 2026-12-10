@@ -385,6 +385,9 @@ pub fn run() {
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
             create_startup_windows(app.handle());
             foundation::overlay::attach(app.handle());
+            foundation::screen::set_capture_shield(|| {
+                Box::new(foundation::overlay::suspend_for_self_capture())
+            });
             for label in ["main", foundation::overlay::PASSTHROUGH] {
                 if let Some(win) = app.get_webview_window(label) {
                     harden_webview(&win);

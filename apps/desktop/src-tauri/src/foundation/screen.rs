@@ -41,6 +41,15 @@ pub(crate) trait FrameSource: Send + Sync {
     fn capture(&self, identity: &WindowIdentity) -> Result<ViewCapture, String>;
 }
 
+/// 可选截屏护盾钩子：应用启动时由 `lib.rs` 注入覆盖层临时屏蔽逻辑，避免 `kotone_lib` 单测链接 `tauri::WebviewWindow` / `comctl32 v6`。
+type CaptureShieldFn = fn() -> Box<dyn Send>;
+static CAPTURE_SHIELD: OnceLock<CaptureShieldFn> = OnceLock::new();
+
+/// 启动时登记截屏前临时屏蔽覆盖层的钩子。
+pub fn set_capture_shield(f: CaptureShieldFn) {
+    let _ = CAPTURE_SHIELD.set(f);
+}
+
 /// 真的截图。
 struct Gdi;
 
@@ -52,7 +61,7 @@ impl FrameSource for Gdi {
     }
 
     fn capture(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
-        let _shield = crate::foundation::overlay::suspend_for_self_capture();
+        let _shield = CAPTURE_SHIELD.get().map(|f| f());
         GdiForegroundCapturer
             .capture_foreground_view(identity, MAX_CAPTURE_PIXELS)
             .map_err(|e| format!("截图失败：{e}"))

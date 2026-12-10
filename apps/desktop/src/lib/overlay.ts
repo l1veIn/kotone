@@ -70,5 +70,6 @@ export async function listOverlayMonitors(): Promise<OverlayMonitorInfo[]> {
     ];
     // i18n-ignore-end
   }
-  return invoke<OverlayMonitorInfo[]>("list_overlay_monitors");
+  const result = await invoke<OverlayMonitorInfo[] | null>("list_overlay_monitors");
+  return Array.isArray(result) ? result : [];
 }

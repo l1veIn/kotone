@@ -23,7 +23,7 @@
     const base = [
       { value: "", label: m.companion_overlay_monitor_auto() },
       { value: "primary", label: m.companion_overlay_monitor_primary() },
-      ...monitors.map((mon) => ({ value: mon.id, label: mon.name })),
+      ...(Array.isArray(monitors) ? monitors : []).map((mon) => ({ value: mon.id, label: mon.name })),
     ];
     if (
       currentMonitor &&
