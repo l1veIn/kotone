@@ -161,7 +161,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Kotone ${{ github.ref_name }}"
           releaseBody: |
-            面向 Windows 游戏玩家的本地语音输入工具。
+            开源游戏 Agent（Open Gaming Agent）——真正能帮到游戏玩家的 Agent！
 
             完整变更与安装说明见仓库中的 CHANGELOG 与 README。
           releaseDraft: true

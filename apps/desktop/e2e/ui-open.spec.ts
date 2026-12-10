@@ -26,6 +26,7 @@ async function open(page: Page) {
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto("/#/settings?onboarding=never");
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
+  await page.getByTestId("right-sidebar-toggle").click();
   await expect(page.getByTestId("right-sidebar")).toHaveAttribute("data-tab", "cards");
 }
 
