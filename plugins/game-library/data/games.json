@@ -3,5 +3,6 @@
   { "id": "dota2", "name": "Dota 2", "processNames": ["dota2.exe"], "icon": "dota2-kotone.webp", "needsElevatedInput": true, "exclusiveFullscreen": true },
   { "id": "cs2", "name": "Counter-Strike 2", "processNames": ["cs2.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true },
   { "id": "genshin", "name": "原神", "processNames": ["YuanShen.exe", "GenshinImpact.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true },
-  { "id": "zzz", "name": "绝区零", "processNames": ["ZenlessZoneZero.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true }
+  { "id": "zzz", "name": "绝区零", "processNames": ["ZenlessZoneZero.exe"], "needsElevatedInput": true, "exclusiveFullscreen": true },
+  { "id": "delta-force", "name": "三角洲行动", "processNames": ["DeltaForceClient-Win64-Shipping.exe"], "needsElevatedInput": false, "exclusiveFullscreen": true }
 ]

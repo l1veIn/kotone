@@ -284,6 +284,7 @@ pub fn builtin_hotwords(id: &str) -> Vec<String> {
         "cs2" => include_str!("../data/hotwords/cs2.txt"),
         "genshin" => include_str!("../data/hotwords/genshin.txt"),
         "zzz" => include_str!("../data/hotwords/zzz.txt"),
+        "delta-force" => include_str!("../data/hotwords/delta-force.txt"),
         _ => "",
     };
     text.lines()
@@ -1185,7 +1186,10 @@ mod tests {
     fn builtin_profiles_and_hotwords_are_valid() {
         let builtins = builtin_profiles();
         let ids: Vec<&str> = builtins.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["*", "lol", "dota2", "cs2", "genshin", "zzz"]);
+        assert_eq!(
+            ids,
+            ["*", "lol", "dota2", "cs2", "genshin", "zzz", "delta-force"]
+        );
         for p in &builtins {
             assert!(p.builtin && !p.customized);
             if p.id != GENERIC_ID {

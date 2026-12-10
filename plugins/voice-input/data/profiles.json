@@ -79,5 +79,17 @@
     "preSendMs": 150,
     "preferClipboardPaste": false,
     "channels": []
+  },
+  {
+    "id": "delta-force",
+    "name": "三角洲行动",
+    "processNames": ["DeltaForceClient-Win64-Shipping.exe"],
+    "openKey": "Enter",
+    "sendKey": "Enter",
+    "preOpenMs": 30,
+    "prePasteMs": 30,
+    "preSendMs": 100,
+    "preferClipboardPaste": false,
+    "channels": []
   }
 ]
