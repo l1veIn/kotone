@@ -152,6 +152,7 @@ Generated from Kotone's capability catalog (the tools an external Agent gets, in
 | `card` | local | false |
 | `overlay.draw` | local | false |
 | `overlay.clear` | local | false |
+| `overlay.list` | read | true |
 | `assistant.submit` | external | false |
 | `settings.get` | read | true |
 | `settings.update` | local | false |

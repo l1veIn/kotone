@@ -166,6 +166,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `card` | 动本机 | 伙伴 | 地基 |
 | `overlay.draw` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
 | `overlay.clear` | 动本机 | 伙伴、插件桥（ADR 065） | 地基 |
+| `overlay.list` | 只读 | 伙伴、插件桥（ADR 065） | 地基 |
 | `assistant.submit` | 对外 | — | 地基 |
 | `settings.get` | 只读 | 伙伴、自动化 `tool()` | 地基 |
 | `settings.update` | 动本机 | 伙伴、自动化 `tool()` | 地基 |

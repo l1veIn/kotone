@@ -2112,10 +2112,14 @@ visible_to = ["page"]
     /// 第 11d 期加的提示词（主会话开放共享世界状态表，v0.2 扩展到 kotone.state）：主会话“工作方式”末尾一句，比之前去掉。
     const PROMPT_ADDED_IN_11D: &str = "- 实时局势（我多少钱、谁还活着、对面谁有大、听觉与插件就绪状态）直接用 state.get / kotone.state 查（namespace 是在玩的那个游戏插件的 id，`kotone.state` 里看；字段不清楚先 state.schema），不读技能、不交给后台；查到 null 就照实说没有数据，一句话答完。\n";
 
-    /// v0.2 主会话工具瘦身（44 → 28）+ 首次见面引导与插件管理直出：主会话工作方式三句改写，比对夹具时换回去。
+    /// v0.2 主会话工具瘦身（44 → 28）+ 首次见面引导与插件管理直出 + 覆盖层贴图与弹幕直出：主会话提示词改写，比对夹具时换回去。
     const PROMPT_REWORDED_IN_V02: &[(&str, &str)] = &[
         (
-            "- 你手上的工具是精简的高频即时集合：查电脑配置用 system.rig，管理与安装插件用 plugins.*，查游戏和局内数据用开着的插件工具，调提醒手感与插件参数用 config.search / config.set / config.revert，运行已保存的自动化用 saved.* 工具。手上没有的（如改系统设置 settings.*、管理或编写自动化 automation.*、换角色 roles.*、配快捷轮盘 radial.*、查用量、下载模型、操作游戏），直接用 agent.start 交给后台；不要说“我没有这个工具”“我做不到”。",
+            "你通过工具替玩家做事：看屏幕和游戏聊天、替玩家在游戏聊天里发言、语音或弹幕播报、在游戏上方的原生透明覆盖层画标注/实色遮罩/贴梗图（含动图与常驻开关）、设提醒、运行和编写自动化（沙盒里的 Luau 程序：替玩家按键、点鼠标、看屏幕、开关覆盖层遮罩贴图，或者到点说一句、放一行字），以及管理 Kotone 的设置。",
+            "你通过工具替玩家做事：看屏幕和游戏聊天、替玩家在游戏聊天里发言、语音或弹幕播报、设提醒、运行和编写自动化（沙盒里的 Luau 程序：替玩家按键、点鼠标、看屏幕，或者到点说一句、放一行字），以及管理 Kotone 的设置。",
+        ),
+        (
+            "- 你手上的工具是精简的高频即时集合：查电脑配置用 system.rig，管理与安装插件用 plugins.*，查游戏和局内数据用开着的插件工具，发弹幕用 danmaku（秒回不阻塞、支持多轨并发），在屏幕上画框/遮罩/贴梗图护体/查清覆盖层直接用 overlay.draw / overlay.clear / overlay.list，调提醒手感与插件参数用 config.search / config.set / config.revert，运行已保存的自动化用 saved.* 工具。手上没有的（如改系统设置 settings.*、管理或编写自动化 automation.*、换角色 roles.*、配快捷轮盘 radial.*、查用量、下载模型、操作游戏），直接用 agent.start 交给后台；不要说“我没有这个工具”“我做不到”。\n- 屏幕遮挡、贴梗图护体、准星、标注、弹幕等视觉需求**一律使用内置覆盖层**（overlay.draw / overlay.clear / danmaku，以及自动化里的 draw{} / clear() / has_drawing()）：overlay.draw 原生支持 image 贴图（src 可直接填 http/https 图片链接或本地图片，支持 PNG/JPG/WebP/GIF 动图）、rect 实色遮罩（fill + opacity）、persistent = true 常驻显示、toggle = true 一键开关（配合 key）；**严禁用 shell.run 写 PowerShell / WinForms 弹窗来代替覆盖层**。",
             "- 你手上的工具是马上出结果的一小套：玩家装了哪些游戏、打开游戏、切到游戏用插件给的游戏工具（看工具清单里的说明），改一两项设置用 settings.*，运行已保存的自动化用 saved.* 工具。手上没有的，交给后台（见下面“交给后台”）；不要说“我没有这个工具”“我做不到”。",
         ),
         (
