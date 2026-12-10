@@ -1385,14 +1385,18 @@ async fn builtins_validate_then_reach_the_host() {
     )
     .await;
     assert!(!out.is_error);
-    // 打字的一轮（不是语音入口）：say 不念、不交给桌面（ADR 029 第八节）
+    // 打字的一轮（不是语音入口）：默认 say 不念、不交给桌面（ADR 029 第八节）
     let out = call(&f.port, "say", json!({"text": "好"})).await;
     assert!(!out.is_error);
     assert!(out.content.contains("不念"), "{}", out.content);
     let out = call(&f.port, "say", json!({"text": ""})).await;
     assert!(out.is_error);
+    // 明确开启纯发声模式（例如初次见面引导）：聊天入口也能调 say 交给桌面播报
+    let open_say = f.port.with_allow_say(true);
+    let out = call(&open_say, "say", json!({"text": "喂喂能听到吗"})).await;
+    assert!(!out.is_error, "{}", out.content);
     let calls = f.builtin.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert_eq!(
         calls[0],
         (
@@ -1401,6 +1405,8 @@ async fn builtins_validate_then_reach_the_host() {
         )
     );
     assert_eq!(calls[1].1["delay"], 300);
+    assert_eq!(calls[2].0, "say");
+    assert_eq!(calls[2].1["text"], "喂喂能听到吗");
 }
 
 #[tokio::test]

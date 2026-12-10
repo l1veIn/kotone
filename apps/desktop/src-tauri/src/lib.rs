@@ -69,7 +69,12 @@ pub fn run() {
     // 隔离实例（设了 KOTONE_HOME：开发、测试、外部 Agent 的独立实例）不参与单实例：
     // 否则正式安装在运行时，隔离实例一启动就把正式实例的窗口唤到前台然后退出。
     // 隔离实例的配置要自己关掉热键，免得和正式实例抢按键（见 scripts/manual-e2e/README.md）。
-    let mut builder = tauri::Builder::default();
+    //
+    // Windows（tauri-apps/wry#1761）：tao 0.35 默认 DeviceEventFilter::Unfocused 会给主线程隐藏窗口
+    // 注册键鼠 Raw Input（RIDEV_DEVNOTIFY），导致本应用 WebView2 窗口在前台时同进程的 WH_KEYBOARD_LL
+    // 全局热键回调静默收不到按键；Always 对应 RIDEV_REMOVE，移除未使用的 Raw Input 注册，不影响 WebView2 正常输入。
+    let mut builder =
+        tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     if std::env::var_os("KOTONE_HOME").is_none() {
         builder = builder
             // 单实例：第二实例启动时唤起已有实例的设置窗口并退出自身，

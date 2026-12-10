@@ -399,6 +399,38 @@ impl BuiltinHost for DesktopBuiltins {
 
     async fn say(&self, call_id: &str, text: String) -> Result<Value, String> {
         LAST_SAY_MS.store(now_ms(), std::sync::atomic::Ordering::SeqCst);
+        // 聊天窗口里的纯说话模式（例如初次见面引导）：经地基唯一说话队列异步播报，不阻塞、不走系统机械音、不结束本轮。
+        if !self.voice {
+            if crate::foundation::output::voice::engine(&self.app)
+                == kotone_core::assistant::TtsEngine::System
+            {
+                return Ok(json!({
+                    "spoken": false,
+                    "note": "当前仅系统机械音，已跳过语音播报；本轮不会结束，请继续文字回复或提问"
+                }));
+            }
+            let app = self.app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::foundation::output::deliver::deliver(
+                    &app,
+                    text,
+                    vec![DeliveryKind::Voice],
+                    crate::foundation::output::deliver::By::Others {
+                        caller: Caller::companion(),
+                        source: "Kotone".into(),
+                        urgency: kotone_core::output::DEFAULT_URGENCY,
+                        expires: Some(std::time::Duration::from_secs(12)),
+                        fallback: false,
+                        key: Some("chat:say".into()),
+                    },
+                )
+                .await;
+            });
+            return Ok(json!({
+                "spoken": true,
+                "note": "已开始后台播报，本轮不会结束，请继续文字回复或提问"
+            }));
+        }
         // 合成费用记到这一轮。
         let owner = kotone_core::usage::current_turn()
             .filter(|t| t.conversation == self.conversation_id())
