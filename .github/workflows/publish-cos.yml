@@ -293,7 +293,7 @@ jobs:
           $expected = $env:RELEASE_TAG.TrimStart('v')
           foreach ($manifestKey in $targetManifests) {
             $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            $manifest = Invoke-RestMethod -Uri "$env:COS_PUBLIC_BASE/$manifestKey?verify=$stamp"
+            $manifest = Invoke-RestMethod -Uri "$env:COS_PUBLIC_BASE/${manifestKey}?verify=$stamp"
             if ($manifest.version -ne $expected) {
               throw "COS $manifestKey reports $($manifest.version), expected $expected"
             }
