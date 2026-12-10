@@ -7,14 +7,24 @@ on:
         description: "Stable release tag produced by the caller"
         required: true
         type: string
+      promote_legacy_0_1:
+        description: "Wave 2: also promote this v0.2+ release to legacy releases/latest.json for v0.1.x clients"
+        required: false
+        type: boolean
+        default: false
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published stable release tag, for example v0.1.8"
+        description: "Published stable release tag, for example v0.2.0"
         required: true
         type: string
+      promote_legacy_0_1:
+        description: "Wave 2: also promote this v0.2+ release to legacy releases/latest.json (triggers v0.1.x auto-update)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +40,7 @@ jobs:
     timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      PROMOTE_LEGACY_0_1: ${{ inputs.promote_legacy_0_1 == true }}
       COS_BUCKET: kotone-1258931230
       COS_ENDPOINT: cos.ap-guangzhou.myqcloud.com
       COS_PUBLIC_BASE: https://kotone-1258931230.cos.ap-guangzhou.myqcloud.com/releases
@@ -40,9 +51,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # 0.1.13 没有分桶。始终保留一条只发送 0.1.x 的固定地址。
-          if ($env:RELEASE_TAG -notmatch '^v0\.1\.\d+$') {
-            throw "Legacy COS channel only accepts stable v0.1.x tags: $env:RELEASE_TAG"
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "COS stable channel only accepts stable semver tags (vX.Y.Z): $env:RELEASE_TAG"
           }
           $release = gh release view $env:RELEASE_TAG `
             --repo $env:GITHUB_REPOSITORY `
@@ -210,22 +220,42 @@ jobs:
             Assert-SameFile $source $probe $relativePath
           }
 
-          # 先做稳定版本单调性检查，旧 tag 不能把 latest.json 回退。
-          $remoteLatest = Join-Path $env:RUNNER_TEMP "remote-latest.json"
-          $promoteLatest = $true
-          if (Get-PublicObject 'latest.json' $remoteLatest) {
-            $online = Get-Content -LiteralPath $remoteLatest -Encoding utf8 -Raw | ConvertFrom-Json
-            if ($online.version -notmatch '^\d+\.\d+\.\d+$') {
-              throw "Online latest.json has an invalid stable version: $($online.version)"
+          # 按双通道策略决定本次要推进的 COS 顶层清单：
+          # - v0.1.x：只推进 releases/latest.json（旧通道）
+          # - v0.2.x+：默认只推进 releases/latest-0.2.json（第一波灰度，不触发 v0.1.x 自动弹窗）；
+          #   仅当手动 workflow_dispatch 显式勾选 promote_legacy_0_1=true 时，才同步推进 releases/latest.json（第二波全量放量）。
+          if ($env:RELEASE_TAG -match '^v0\.1\.\d+$') {
+            $targetManifests = @('latest.json')
+          } else {
+            $targetManifests = @('latest-0.2.json')
+            if ($env:PROMOTE_LEGACY_0_1 -eq 'true') {
+              $targetManifests += 'latest.json'
             }
-            $onlineVersion = [version]$online.version
-            $candidateVersion = [version]$expectedVersion
-            if ($onlineVersion -gt $candidateVersion) {
-              throw "Refusing to downgrade COS latest.json from $onlineVersion to $candidateVersion."
+          }
+          Write-Host ("Target COS manifests for {0}: {1}" -f $env:RELEASE_TAG, ($targetManifests -join ', '))
+
+          # 先对每个目标顶层清单做稳定版本单调性检查，旧 tag 不能把线上清单回退。
+          $promoteList = @()
+          foreach ($manifestKey in $targetManifests) {
+            $remoteLatest = Join-Path $env:RUNNER_TEMP ("remote-" + $manifestKey)
+            $shouldPromote = $true
+            if (Get-PublicObject $manifestKey $remoteLatest) {
+              $online = Get-Content -LiteralPath $remoteLatest -Encoding utf8 -Raw | ConvertFrom-Json
+              if ($online.version -notmatch '^\d+\.\d+\.\d+$') {
+                throw "Online $manifestKey has an invalid stable version: $($online.version)"
+              }
+              $onlineVersion = [version]$online.version
+              $candidateVersion = [version]$expectedVersion
+              if ($onlineVersion -gt $candidateVersion) {
+                throw "Refusing to downgrade COS $manifestKey from $onlineVersion to $candidateVersion."
+              }
+              if ($onlineVersion -eq $candidateVersion) {
+                Assert-SameFile $manifest.FullName $remoteLatest "releases/$manifestKey"
+                $shouldPromote = $false
+              }
             }
-            if ($onlineVersion -eq $candidateVersion) {
-              Assert-SameFile $manifest.FullName $remoteLatest 'releases/latest.json'
-              $promoteLatest = $false
+            if ($shouldPromote) {
+              $promoteList += $manifestKey
             }
           }
 
@@ -236,28 +266,40 @@ jobs:
           Publish-Immutable $checksums.FullName "$prefix/$($checksums.Name)" $immutable
           Publish-Immutable $manifest.FullName "$prefix/latest.json" "$immutable#Content-Type:application/json"
 
-          # latest.json 最后更新：版本资源已验证公开可读后，客户端才会发现新版。
-          if ($promoteLatest) {
-            Send-CosObject $manifest.FullName "releases/latest.json" `
+          # 顶层清单最后更新：版本资源已验证公开可读后，客户端才会发现新版。
+          foreach ($manifestKey in $promoteList) {
+            Send-CosObject $manifest.FullName "releases/$manifestKey" `
               "Cache-Control:no-store,no-cache,must-revalidate#Content-Type:application/json"
           }
-          $publishedLatest = Join-Path $env:RUNNER_TEMP "published-latest.json"
-          if (-not (Get-PublicObject 'latest.json' $publishedLatest)) {
-            throw "COS latest.json is not publicly readable."
+          foreach ($manifestKey in $targetManifests) {
+            $publishedLatest = Join-Path $env:RUNNER_TEMP ("published-" + $manifestKey)
+            if (-not (Get-PublicObject $manifestKey $publishedLatest)) {
+              throw "COS $manifestKey is not publicly readable."
+            }
+            Assert-SameFile $manifest.FullName $publishedLatest "releases/$manifestKey"
           }
-          Assert-SameFile $manifest.FullName $publishedLatest 'releases/latest.json'
 
       - name: Verify public updater manifest
         shell: pwsh
         run: |
-          $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-          $manifest = Invoke-RestMethod -Uri "$env:COS_PUBLIC_BASE/latest.json?verify=$stamp"
+          if ($env:RELEASE_TAG -match '^v0\.1\.\d+$') {
+            $targetManifests = @('latest.json')
+          } else {
+            $targetManifests = @('latest-0.2.json')
+            if ($env:PROMOTE_LEGACY_0_1 -eq 'true') {
+              $targetManifests += 'latest.json'
+            }
+          }
           $expected = $env:RELEASE_TAG.TrimStart('v')
-          if ($manifest.version -ne $expected) {
-            throw "COS latest.json reports $($manifest.version), expected $expected"
+          foreach ($manifestKey in $targetManifests) {
+            $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $manifest = Invoke-RestMethod -Uri "$env:COS_PUBLIC_BASE/$manifestKey?verify=$stamp"
+            if ($manifest.version -ne $expected) {
+              throw "COS $manifestKey reports $($manifest.version), expected $expected"
+            }
+            $installerUrl = $manifest.platforms.'windows-x86_64-nsis'.url
+            if (-not $installerUrl.StartsWith("$env:COS_PUBLIC_BASE/$env:RELEASE_TAG/")) {
+              throw "COS $manifestKey has an unexpected installer URL."
+            }
+            Write-Host "Tencent COS updater manifest $manifestKey is live for $env:RELEASE_TAG."
           }
-          $installerUrl = $manifest.platforms.'windows-x86_64-nsis'.url
-          if (-not $installerUrl.StartsWith("$env:COS_PUBLIC_BASE/$env:RELEASE_TAG/")) {
-            throw "COS latest.json has an unexpected installer URL."
-          }
-          Write-Host "Tencent COS updater manifest is live for $env:RELEASE_TAG."
