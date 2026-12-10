@@ -14,6 +14,142 @@ pub struct Monitor {
     pub scale: f64,
 }
 
+/// 给设置页展示的显示器信息（供用户选择覆盖层锁定的显示器）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    /// 系统设备标识（如 `\\.\DISPLAY1`）。
+    pub id: String,
+    /// 面向玩家的展示名（如 `显示器 1（2560×1440 · 主屏）`）。
+    pub name: String,
+    pub width: i32,
+    pub height: i32,
+    pub scale: f64,
+    pub is_primary: bool,
+}
+
+/// 主显示器。
+#[cfg(windows)]
+pub fn primary() -> Option<Monitor> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    // SAFETY: 只读主显示器信息
+    monitor(unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) })
+}
+
+#[cfg(not(windows))]
+pub fn primary() -> Option<Monitor> {
+    None
+}
+
+/// 枚举当前所有已连接的显示器（主屏排前面，其余按左上角坐标排序）。
+#[cfg(windows)]
+pub fn list() -> Vec<MonitorInfo> {
+    enumerate()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (id, mon, is_primary))| {
+            let w = mon.rect.width();
+            let h = mon.rect.height();
+            let suffix = if is_primary { " · 主屏" } else { "" };
+            MonitorInfo {
+                id,
+                name: format!("显示器 {}（{w}×{h}{suffix}）", idx + 1),
+                width: w,
+                height: h,
+                scale: mon.scale,
+                is_primary,
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn list() -> Vec<MonitorInfo> {
+    Vec::new()
+}
+
+/// 根据设置 `output.overlay.monitor` 选定覆盖层目标显示器：
+/// - 空或 `"auto"`：跟随前台窗口（默认）；
+/// - `"primary"`：始终固定主显示器；
+/// - 具体设备 ID（如 `\\.\DISPLAY1`）：固定到对应显示器（若该显示器已断开则回退主屏）。
+pub fn resolve(target: &str) -> Option<Monitor> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return foreground_nearest();
+    }
+    if trimmed.eq_ignore_ascii_case("primary") {
+        return primary().or_else(foreground_nearest);
+    }
+    #[cfg(windows)]
+    {
+        for (id, mon, _) in enumerate() {
+            if id.eq_ignore_ascii_case(trimmed) {
+                return Some(mon);
+            }
+        }
+    }
+    primary().or_else(foreground_nearest)
+}
+
+#[cfg(windows)]
+fn enumerate() -> Vec<(String, Monitor, bool)> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    };
+
+    const MONITORINFOF_PRIMARY: u32 = 1;
+
+    unsafe extern "system" fn callback(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let out = &mut *(lparam.0 as *mut Vec<(String, Monitor, bool)>);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut _).as_bool() {
+            if let Some(mon) = monitor(hmon) {
+                let len = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                let id = String::from_utf16_lossy(&info.szDevice[..len]);
+                let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                out.push((id, mon, is_primary));
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut out: Vec<(String, Monitor, bool)> = Vec::new();
+    // SAFETY: 只读系统显示器列表，回调指针在调用期间有效。
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(callback),
+            LPARAM(&mut out as *mut _ as isize),
+        );
+    }
+    out.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.1.rect.left.cmp(&b.1.rect.left))
+            .then_with(|| a.1.rect.top.cmp(&b.1.rect.top))
+    });
+    out
+}
+
+/// 设置页命令：枚举本机可用显示器列表。
+#[tauri::command]
+pub fn list_overlay_monitors() -> Vec<MonitorInfo> {
+    list()
+}
+
 /// 前台窗口（游戏）所在的显示器：角落的小窗出现在玩家正在用的那块屏上（没有前台窗口时给主屏）。
 #[cfg(windows)]
 pub fn foreground() -> Option<Monitor> {

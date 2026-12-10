@@ -171,6 +171,11 @@ pub trait ScriptHost: Send + Sync {
         let _ = key;
         Ok(0)
     }
+    /// 检查这段程序画的某个 `key` 当前是否在屏（`has_drawing(key)`）。默认 false。
+    fn has_drawing(&self, key: &str) -> Result<bool, String> {
+        let _ = key;
+        Ok(false)
+    }
     /// 交给她（主会话，≤500 字）：阻塞到交出去为止；交出去返回 true，没交出去（她一直忙、过时了）false。
     /// “只在保存的自动化里能用”“话里不能带从游戏事件填进来的参数值”由宿主查（
     /// [`runs::ProgramAction::check_ask`]），不通过就返回 Err。
@@ -1574,9 +1579,14 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
                     "draw 要写成表，例如 draw{ shapes = { { type = \"rect\", x = 0.4, y = 0.4, w = 0.2, h = 0.1 } } }",
                 ));
             };
+            let default_space = if s.host.require_window().is_ok() {
+                "game"
+            } else {
+                "screen"
+            };
             fields
                 .entry("space")
-                .or_insert_with(|| serde_json::json!("game"));
+                .or_insert_with(|| serde_json::json!(default_space));
             kotone_core::overlay::draw::parse(&args).map_err(mlua::Error::runtime)?;
             s.deadline_check()?;
             s.mark_acted();
@@ -1602,6 +1612,18 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
             let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
             s.mark_acted();
             s.host_result(s.host.clear_drawing(key.as_deref()))
+        })?,
+    )?;
+    // has_drawing(key) → bool（检查该 key 当前是否在屏，便于写一键开关类自动化）。
+    let s = state.clone();
+    g.set(
+        "has_drawing",
+        lua.create_function(move |_, key: String| {
+            let key = key.trim().to_string();
+            if key.is_empty() {
+                return Ok(false);
+            }
+            s.host_result(s.host.has_drawing(&key))
         })?,
     )?;
     // tool(name, args) → 结果（只读的表）；工具自己说没成 → nil, 原因；调不了 → 程序出错结束（ADR 046 D1）。

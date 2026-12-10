@@ -120,6 +120,7 @@ pub const FIRST_TIER_OUTPUTS: &[&str] = &[
     crate::catalog::output::ASK_PLAYER,
     crate::catalog::output::OVERLAY_DRAW,
     crate::catalog::output::OVERLAY_CLEAR,
+    crate::catalog::output::OVERLAY_LIST,
 ];
 
 /// 要判断的这一次调用。

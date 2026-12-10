@@ -20,16 +20,114 @@
 pub mod annotations;
 pub mod danmaku;
 pub mod floating;
+pub mod media;
 pub mod monitor;
 pub mod radial;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use kotone_core::overlay::layout::{self, Rect};
-use kotone_core::overlay::{Layer, Layers, Space};
+use kotone_core::overlay::{Layer, Layers, OverlayConfig, Space};
 use tauri::{AppHandle, Manager};
 
 use monitor::Monitor;
+
+static OVERLAY_APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// 启动时登记应用句柄，供地基截图（`foundation/screen.rs`）在需要时短暂对自身截屏隐藏覆盖层。
+pub fn attach(app: &AppHandle) {
+    let _ = OVERLAY_APP.set(app.clone());
+    apply_capture_policy(app);
+}
+
+/// 当前是否开启「防录屏隐藏覆盖层」（默认 `false`：允许 OBS 等录屏软件捕捉覆盖层与悬浮窗）。
+pub fn hide_from_capture(app: &AppHandle) -> bool {
+    app.try_state::<crate::SharedState>()
+        .is_some_and(|s| s.settings.read().unwrap().output.overlay.hide_from_capture)
+}
+
+/// 当前配置的覆盖层目标显示器（空或 `"auto"` = 跟随前台窗口，`"primary"` = 主屏，或具体设备 ID）。
+pub fn monitor_target(app: &AppHandle) -> String {
+    app.try_state::<crate::SharedState>()
+        .map(|s| s.settings.read().unwrap().output.overlay.monitor.clone())
+        .unwrap_or_default()
+}
+
+/// 按设置解析覆盖层与悬浮窗应该落到哪块显示器。
+pub fn target_monitor(app: &AppHandle) -> Option<Monitor> {
+    let target = monitor_target(app);
+    monitor::resolve(&target)
+}
+
+/// 立即把「防录屏隐藏覆盖层」设置应用到穿透层和悬浮窗。
+pub fn apply_capture_policy(app: &AppHandle) {
+    let excluded = hide_from_capture(app);
+    if let Some(window) = app.get_webview_window(PASSTHROUGH) {
+        crate::set_capture_excluded(&window, excluded);
+    }
+    if let Some(window) = app.get_webview_window(floating::LABEL) {
+        crate::set_capture_excluded(&window, excluded);
+    }
+}
+
+/// 设置页或 Agent 修改 `output.overlay` 后立刻生效（防录屏开关、锁定显示器）。
+pub fn settings_changed(app: &AppHandle, old: &OverlayConfig, next: &OverlayConfig) {
+    if old.hide_from_capture != next.hide_from_capture {
+        apply_capture_policy(app);
+    }
+    if old.monitor != next.monitor {
+        if let Some(window) = app.get_webview_window(PASSTHROUGH) {
+            let _ = cover_foreground_monitor(&window);
+        }
+        floating::floating_reposition(app.clone());
+    }
+}
+
+/// RAII 守卫：当允许 OBS 捕捉覆盖层时，琴音自己 `game.look` / `screen_text` 截屏瞬间把正在显示的覆盖层/悬浮窗临时设为
+/// `WDA_EXCLUDEFROMCAPTURE`，截完立刻恢复 `WDA_NONE`（用户显示器无闪烁，且琴音不会把自己的弹幕/标注认成游戏画面）。
+pub struct SelfCaptureGuard {
+    windows: Vec<tauri::WebviewWindow>,
+}
+
+impl Drop for SelfCaptureGuard {
+    fn drop(&mut self) {
+        for win in &self.windows {
+            crate::set_capture_excluded(win, false);
+        }
+    }
+}
+
+/// 截屏前调用：仅在覆盖层当前允许被录屏且至少有一个覆盖窗口正在显示时短暂屏蔽。
+pub fn suspend_for_self_capture() -> SelfCaptureGuard {
+    let Some(app) = OVERLAY_APP.get() else {
+        return SelfCaptureGuard {
+            windows: Vec::new(),
+        };
+    };
+    if hide_from_capture(app) {
+        return SelfCaptureGuard {
+            windows: Vec::new(),
+        };
+    }
+    let mut masked = Vec::new();
+    if has_content(app) {
+        if let Some(win) = app.get_webview_window(PASSTHROUGH) {
+            if crate::set_capture_excluded_sync(&win, true) {
+                masked.push(win);
+            }
+        }
+    }
+    if let Some(win) = app.get_webview_window(floating::LABEL) {
+        if monitor::shown_rect(&win).is_some() && crate::set_capture_excluded_sync(&win, true) {
+            masked.push(win);
+        }
+    }
+    if !masked.is_empty() {
+        // 给 DWM 一帧时间完成显示亲和性合成
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    SelfCaptureGuard { windows: masked }
+}
 
 /// 穿透层的窗口（`tauri.conf.json` 里的 label）。
 pub const PASSTHROUGH: &str = "overlay";
@@ -89,52 +187,49 @@ pub fn exclusive_fullscreen() -> bool {
 }
 
 /// 穿透层上这一层有没有内容：有内容就显示穿透层（不抢焦点），哪一层都空了就隐藏（不留一个空的透明窗口在游戏上面）。
+/// 在 UI 线程回调内重新核对最新 `layers` 状态，消除并发 `set_layer(true)` / `set_layer(false)` 的显隐竞态。
 pub fn set_layer(app: &AppHandle, layer: Layer, occupied: bool) {
-    let empty = {
+    {
         let Some(overlay) = state(app) else {
             return;
         };
-        let mut layers = overlay.layers.lock().unwrap();
-        layers.set(layer, occupied);
-        layers.is_empty()
-    };
+        overlay.layers.lock().unwrap().set(layer, occupied);
+    }
     let Some(window) = app.get_webview_window(PASSTHROUGH) else {
         return;
     };
-    if occupied {
-        show(&window);
-    } else if empty {
-        hide(&window);
-    }
+    let handle = app.clone();
+    crate::sync_window_visible(&window, move || {
+        state(&handle).is_some_and(|o| !o.layers.lock().unwrap().is_empty())
+    });
 }
 
-/// 把穿透层铺满前台窗口（游戏）所在的那块屏，返回那块屏（量不到时铺满主屏、返回 None）。换了一块屏时，已经画着的标注
-/// （按原来那块屏换算的）跟着窗口挪过去就画偏了：清掉（ADR 074 第 2 期审查后）。
+/// 把穿透层铺满目标显示器（按 `output.overlay.monitor` 解析：默认跟随前台窗口，锁定后固定在指定显示器）。
+/// 使用 `pos → size → pos` 防止跨 DPI 显示器移动时 `WM_DPICHANGED` 导致尺寸/位置错位；换屏时自动清掉旧屏上的标注。
 pub fn cover_foreground_monitor(window: &tauri::WebviewWindow) -> Result<Option<Monitor>, String> {
-    if let Some(found) = monitor::foreground_nearest() {
+    if let Some(found) = target_monitor(window.app_handle()) {
         let r = found.rect;
         moved_to(window.app_handle(), r);
-        window
-            .set_position(tauri::PhysicalPosition::new(r.left, r.top))
-            .map_err(|e| e.to_string())?;
-        window
-            .set_size(tauri::PhysicalSize::new(
-                r.width() as u32,
-                r.height() as u32,
-            ))
-            .map_err(|e| e.to_string())?;
+        let pos = tauri::PhysicalPosition::new(r.left, r.top);
+        let size = tauri::PhysicalSize::new(r.width() as u32, r.height() as u32);
+        window.set_position(pos).map_err(|e| e.to_string())?;
+        window.set_size(size).map_err(|e| e.to_string())?;
+        window.set_position(pos).map_err(|e| e.to_string())?;
         return Ok(Some(found));
     }
     let primary = window
         .primary_monitor()
         .map_err(|e| e.to_string())?
         .ok_or("无法确定弹幕显示器")?;
-    window
-        .set_position(*primary.position())
-        .map_err(|e| e.to_string())?;
-    window
-        .set_size(*primary.size())
-        .map_err(|e| e.to_string())?;
+    let p = *primary.position();
+    let s = *primary.size();
+    moved_to(
+        window.app_handle(),
+        Rect::at(p.x, p.y, (s.width as i32, s.height as i32)),
+    );
+    window.set_position(p).map_err(|e| e.to_string())?;
+    window.set_size(s).map_err(|e| e.to_string())?;
+    window.set_position(p).map_err(|e| e.to_string())?;
     Ok(None)
 }
 

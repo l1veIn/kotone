@@ -198,8 +198,8 @@ impl ToolEntry {
 pub const GROUPS: &[(&str, &str, &str)] = &[
     (
         "game",
-        "游戏（看聊天、打字、播报、提醒、打开 / 切换 / 关闭游戏、看画面操作、对队友说话）",
-        "游戏 聊天 队友 打字 发送 播报 语音 弹幕 提醒 打开 启动 切换 关闭 窗口 操作 麦克风 虚拟麦克风 声卡 游戏语音 chat type say remind launch focus close voice mic",
+        "游戏与覆盖层（看聊天、打字、播报、弹幕、屏幕标注与贴图遮罩、提醒、打开 / 切换 / 关闭游戏、看画面操作、对队友说话）",
+        "游戏 聊天 队友 打字 发送 播报 语音 弹幕 覆盖层 贴图 遮罩 挡屏 梗图 标注 画框 护体 提醒 打开 启动 切换 关闭 窗口 操作 麦克风 虚拟麦克风 声卡 游戏语音 chat type say danmaku overlay sticker mask draw remind launch focus close voice mic",
     ),
     (
         "screen",
@@ -616,6 +616,10 @@ fn own(name: &str, description: &str, parameters: Value, effects: &[&str]) -> Ca
 const MAIN_OWN: &[&str] = &[
     TOOL_ASK,
     TOOL_SAY,
+    TOOL_DANMAKU,
+    kotone_core::catalog::output::OVERLAY_DRAW,
+    kotone_core::catalog::output::OVERLAY_CLEAR,
+    kotone_core::catalog::output::OVERLAY_LIST,
     TOOL_REMIND,
     TOOL_SCREEN_AT_SPEECH,
     crate::body::TOOL_GAME_CHAT,

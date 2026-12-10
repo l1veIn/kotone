@@ -9,16 +9,98 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use crate::catalog::caller::{Author, Caller};
+
 /// 不写 TTL 时留多久（毫秒）。
 pub const DEFAULT_TTL_MS: u64 = 5_000;
-/// TTL 最长多久（毫秒）。
+/// 第三方调用方 TTL 最长多久（毫秒）。
 pub const MAX_TTL_MS: u64 = 30_000;
-/// 每个调用方同时在屏最多几个图形。
+/// 第三方调用方同时在屏最多几个图形。
 pub const MAX_SHAPES_PER_CALLER: usize = 12;
-/// 单次非透明填充最多占屏幕的几分之几。
+/// 第三方调用方单次非透明填充最多占屏幕的几分之几。
 pub const MAX_FILLED_AREA: f64 = 0.25;
+/// 伙伴 / 玩家本人 / 玩家自写自动化同时在屏最多几个图形。
+pub const TRUSTED_MAX_SHAPES: usize = 32;
+/// 伙伴 / 玩家本人 / 玩家自写自动化允许的最大填充/贴图占比（100%，允许梗图挡屏、整屏护体罩等）。
+pub const TRUSTED_MAX_FILLED_AREA: f64 = 1.0;
+/// 伙伴 / 玩家本人 / 玩家自写自动化有限 TTL 的上限（1 小时；常驻请用 persistent = true 或 ttl_ms = 0）。
+pub const TRUSTED_MAX_TTL_MS: u64 = 3_600_000;
 /// 每个调用方每秒最多几次（和事件、卡片一样）。
 pub const RATE_LIMIT: usize = crate::bus::RATE_LIMIT;
+
+/// 按调用方分级后的覆盖层护栏：
+/// - 伙伴（琴音）、玩家本人、玩家自己的自动化：允许大面积遮挡（最高 100%）与常驻显示（按“停下”热键可随时一键清屏）；
+/// - 第三方插件、插件自带自动化、外部 Agent：保持严格防骚扰上限（≤25% 面积、≤30 秒、≤12 图形）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CallerLimits {
+    pub max_shapes: usize,
+    pub max_filled_area: f64,
+    pub max_ttl_ms: u64,
+    pub allow_persistent: bool,
+}
+
+impl CallerLimits {
+    pub const STANDARD: Self = Self {
+        max_shapes: MAX_SHAPES_PER_CALLER,
+        max_filled_area: MAX_FILLED_AREA,
+        max_ttl_ms: MAX_TTL_MS,
+        allow_persistent: false,
+    };
+
+    pub const TRUSTED: Self = Self {
+        max_shapes: TRUSTED_MAX_SHAPES,
+        max_filled_area: TRUSTED_MAX_FILLED_AREA,
+        max_ttl_ms: TRUSTED_MAX_TTL_MS,
+        allow_persistent: true,
+    };
+
+    pub fn for_caller(caller: &Caller) -> Self {
+        match caller {
+            Caller::Companion { .. }
+            | Caller::Player
+            | Caller::Kotone
+            | Caller::Automation {
+                author: Author::Player | Author::Companion,
+                ..
+            } => Self::TRUSTED,
+            Caller::Plugin { .. }
+            | Caller::Automation {
+                author: Author::Plugin { .. } | Author::ExternalAgent { .. },
+                ..
+            }
+            | Caller::ExternalAgent { .. } => Self::STANDARD,
+        }
+    }
+
+    pub fn room_for(&self, on_screen: usize, incoming: usize) -> usize {
+        incoming.min(self.max_shapes.saturating_sub(on_screen))
+    }
+
+    pub fn filled_area_ok(&self, fraction: f64) -> bool {
+        fraction.is_finite() && fraction <= self.max_filled_area + 1e-6
+    }
+
+    /// 计算实际 TTL：`Ok(None)` 表示常驻不自动过期（直到 `overlay.clear` 或全局“停下”热键）。
+    pub fn resolve_ttl(
+        &self,
+        requested: Option<u64>,
+        persistent: bool,
+    ) -> Result<Option<u64>, String> {
+        if persistent || (requested == Some(0) && self.allow_persistent) {
+            if !self.allow_persistent {
+                return Err(format!(
+                    "当前调用方不支持常驻显示，请设置 ttl_ms（最多 {} 毫秒）",
+                    self.max_ttl_ms
+                ));
+            }
+            return Ok(None);
+        }
+        Ok(Some(match requested {
+            None | Some(0) => DEFAULT_TTL_MS,
+            Some(ms) => ms.min(self.max_ttl_ms),
+        }))
+    }
+}
 
 /// 调用方要的 TTL → 实际用的：不写或写 0 用默认，超过上限按上限。
 pub fn ttl_ms(requested: Option<u64>) -> u64 {

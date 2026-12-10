@@ -215,6 +215,12 @@ fn apply_update(
         &old.output.bubble,
         &updated.output.bubble,
     );
+    // 覆盖层的防录屏捕获开关、锁定显示器改了马上生效
+    crate::foundation::overlay::settings_changed(
+        &app,
+        &old.output.overlay,
+        &updated.output.overlay,
+    );
     // 设置里关了内置浏览器（ADR 038）：开着的网页都关掉（界面上右侧栏的“网页”跟着设置收起来）
     if old.browser.enabled && !updated.browser.enabled {
         crate::companion::browser::switched_off(&app);

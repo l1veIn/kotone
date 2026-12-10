@@ -1012,6 +1012,15 @@ impl ScriptHost for DesktopHost {
         ))
     }
 
+    /// 检查这段程序画的某个 `key` 当前是否在屏（程序里 `has_drawing(key)`）。
+    fn has_drawing(&self, key: &str) -> Result<bool, String> {
+        Ok(crate::foundation::overlay::annotations::has_key(
+            &self.app,
+            &self.caller,
+            key,
+        ))
+    }
+
     /// 交给她（ADR 045 D2，以前的“让她做”）：先过 core 的两道护栏（只在保存的自动化里能用、话里不能带从游戏
     /// 事件填进来的值）；按游戏事件触发的每个自动化每局最多叫她 3 次（超了不交、返回 false）；然后等她空下来
     /// （最多 2 分钟，期间停下就什么都不发）交给主会话，附上触发它的事件。

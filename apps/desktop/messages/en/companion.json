@@ -530,5 +530,19 @@
   "companion_channel_share_perm_desc": "Controls what {name} is allowed to do when woken by a teammate.",
   "companion_channel_share_perm_full": "Full access (same as your own calls, default)",
   "companion_channel_share_perm_chat_only": "Chat & lookup only (safe: no PC control or game chat)",
-  "companion_channel_share_perm_saved": "Teammate permission mode saved"
+  "companion_channel_share_perm_saved": "Teammate permission mode saved",
+  "companion_overlay_title": "Overlay Display",
+  "companion_overlay_desc": "Control OBS / screen capture visibility and which monitor displays danmaku, stickers, masks, and the floating window.",
+  "companion_overlay_hide_capture_label": "Hide overlay from OBS / screen capture",
+  "companion_overlay_hide_capture_desc": "Off by default so OBS and recorders can capture danmaku, meme shields, and the floating bubble (Kotone still hides them from her own screen reading). Turn on to keep overlays out of recordings.",
+  "companion_overlay_hide_capture_on": "Overlay and floating window are now hidden from screen capture",
+  "companion_overlay_hide_capture_off": "OBS and screen recorders can now capture the overlay",
+  "companion_overlay_monitor_label": "Overlay target display",
+  "companion_overlay_monitor_desc": "Pin the overlay to a specific monitor so switching to another screen won't clear active masks or annotations.",
+  "companion_overlay_monitor_aria": "Overlay target display",
+  "companion_overlay_monitor_auto": "Follow active window (default)",
+  "companion_overlay_monitor_primary": "Always pin to primary display",
+  "companion_overlay_monitor_custom": "Saved display ({id})",
+  "companion_overlay_monitor_refresh": "Refresh displays",
+  "companion_overlay_monitor_saved": "Overlay display updated"
 }

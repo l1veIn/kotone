@@ -320,7 +320,7 @@ fn create(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     }
 }
 
-/// 第一次用之前收拾一下窗口：关掉浏览器行为（右键菜单、快捷键），不进截图。
+/// 第一次用之前收拾一下窗口：关掉浏览器行为（右键菜单、快捷键），按覆盖层设置同步是否防录屏捕获。
 fn prepare(window: &tauri::WebviewWindow) {
     {
         let mut s = state().lock().unwrap();
@@ -331,14 +331,10 @@ fn prepare(window: &tauri::WebviewWindow) {
     }
     crate::strip_window_frame(window);
     crate::harden_webview(window);
-    // 真机脚本截它用的开关只在调试版认（发行版一律不进截图）
-    if !(cfg!(debug_assertions) && std::env::var_os("KOTONE_FLOATING_CAPTURABLE").is_some()) {
-        crate::exclude_from_capture(window);
-    }
+    crate::set_capture_excluded(window, super::hide_from_capture(window.app_handle()));
 }
 
-/// 摆到游戏所在那块屏上：拖过就照记下的位置，没拖过贴着设置里的角、让开避让区。`size` 是内容的逻辑大小。
-/// 回那块屏的缩放和窗口的物理大小。
+/// 摆到目标显示器上（默认跟随前台窗口，锁定显示器后固定在指定显示器）：拖过就照记下的位置，没拖过贴着设置里的角、让开避让区。
 fn place_window(
     app: &AppHandle,
     window: &tauri::WebviewWindow,
@@ -346,7 +342,9 @@ fn place_window(
 ) -> Result<(f64, (i32, i32)), String> {
     use kotone_core::overlay::layout;
     let config = config(app);
-    let monitor = super::monitor::foreground().ok_or("无法确定显示器")?;
+    let monitor = super::target_monitor(app)
+        .or_else(super::monitor::foreground)
+        .ok_or("无法确定显示器")?;
     let (area, scale) = (monitor.work, monitor.scale);
     let px = |logical: f64| (logical * scale).round() as i32;
     let size = (

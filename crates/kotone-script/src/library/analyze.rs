@@ -53,9 +53,10 @@ pub const PLAIN_FUNCTIONS: &[&str] = &[
     "card",
     "ask",
     "ask_player",
-    // 屏幕标注（ADR 074 第 2 期：`overlay.draw` / `overlay.clear` 的简写）：画在覆盖层的穿透层上，不碰游戏窗口
+    // 屏幕标注（ADR 074：`overlay.draw` / `overlay.clear` / `overlay.list` 的简写）：画在覆盖层的穿透层上，不碰游戏窗口
     "draw",
     "clear",
+    "has_drawing",
     "tool",
     // 读共享世界状态（ADR 075 第 3 期：`state.get` 的简写，零延迟、只读，[`STATE_FUNCTION`]）
     "state",
@@ -157,7 +158,7 @@ pub fn outputs_used(source: &str) -> Vec<&'static str> {
             "danmaku" => o::DANMAKU,
             "card" | "line" => o::CARD,
             "ask_player" => o::ASK_PLAYER,
-            "draw" | "clear" => o::OVERLAY_DRAW,
+            "draw" | "clear" | "has_drawing" => o::OVERLAY_DRAW,
             "chat" => o::GAME_CHAT,
             "ask" => o::ASK,
             _ => continue,

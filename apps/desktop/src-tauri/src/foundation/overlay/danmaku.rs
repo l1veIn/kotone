@@ -18,6 +18,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 /// 一条弹幕最多留多久（前端飘完会提前收）。
 const LIFETIME: Duration = Duration::from_secs(60);
+/// 弹幕同时最多几条轨道（从上往下排，避免多条并发重叠）。
+pub const MAX_TRACKS: u8 = 4;
+/// 同时在屏的弹幕上限（超过时淘汰最早的一条）。
+const MAX_ACTIVE: usize = 16;
 
 /// 发给弹幕窗口的一条（`kotone://danmaku`）。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -32,6 +36,8 @@ pub struct DanmakuPresentation {
     top_offset_px: u32,
     color: String,
     emote: String,
+    /// 第几条轨道（0..MAX_TRACKS，0 = 最上面一条）。
+    track: u8,
 }
 
 /// 弹幕的样子（速度、字号、位置、颜色、表情）。
@@ -47,10 +53,11 @@ pub struct Style {
 /// 弹幕的状态（全进程一份，在 [`super::Overlay`] 里）。
 #[derive(Default)]
 pub struct Danmaku {
-    presentation: Mutex<Option<DanmakuPresentation>>,
+    /// 当前在屏的所有弹幕（多轨并发，最多 [`MAX_ACTIVE`] 条）。
+    active: Mutex<Vec<DanmakuPresentation>>,
     generation: AtomicU64,
     done: tokio::sync::Notify,
-    /// 唯一的弹幕位置。
+    /// 保留给兼容与单测的槽位控制。
     slot: Slot,
     /// 正在等一条弹幕飘完的数（算“正在输出”）。
     waiting: AtomicUsize,
@@ -125,6 +132,7 @@ impl SlotGuard {
     }
 
     /// 在这个位置上显示一条（清屏以后不再显示）。
+    #[allow(dead_code)]
     pub fn show(&self, app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
         self.stop
             .run_if_active(|| show(app, text, style))
@@ -132,6 +140,7 @@ impl SlotGuard {
     }
 
     /// 等这一条飘完：取消、清屏时提前结束（返回原因）。
+    #[allow(dead_code)]
     pub async fn wait(
         &self,
         app: &AppHandle,
@@ -147,7 +156,8 @@ impl SlotGuard {
     }
 }
 
-/// 等弹幕位置空出来（语音 + 弹幕的投递在排说话队列以前先拿：字和声音一起出来，前一条弹幕飘完才轮到）。
+/// 兼容接口：保留给测试验证槽位状态。
+#[allow(dead_code)]
 pub async fn take_slot(app: &AppHandle, cancel: &CancellationToken) -> Result<SlotGuard, String> {
     let overlay = state(app).ok_or("弹幕不可用")?;
     overlay.danmaku.slot.take(cancel).await
@@ -164,9 +174,29 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// 显示一条（换掉正在飘的那条），返回它的编号。独占全屏的游戏上显示不了。那条道和避让区叠上了就挪到它下面
-/// （[`super::lane_offset`]；没有避让区时就在设置的高度）。
-pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
+/// 选择最空的一条弹幕轨道（0..MAX_TRACKS）：优先找没有在飘的轨；全占满时挑条数最少且最后一条开始最早的轨。
+fn pick_track(active: &[DanmakuPresentation]) -> u8 {
+    let mut best_track = 0u8;
+    let mut best_key = (usize::MAX, u64::MAX);
+    for track in 0..MAX_TRACKS {
+        let mut count = 0usize;
+        let mut latest_start = 0u64;
+        for item in active.iter().filter(|p| p.track == track) {
+            count += 1;
+            latest_start = latest_start.max(item.started_at_ms);
+        }
+        let key = (count, latest_start);
+        if key < best_key {
+            best_key = key;
+            best_track = track;
+        }
+    }
+    best_track
+}
+
+/// 立刻发一条弹幕（多轨并发、发后即忘，不阻塞调用方），返回它的编号。
+/// 独占全屏的游戏上显示不了；轨道压到避让区时自动向下挪（[`super::lane_offset`]）。
+pub fn enqueue(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
     if super::exclusive_fullscreen() {
         return Err(
             "独占全屏游戏无法使用弹幕提醒，请切换为无边框全屏或窗口化，或使用语音提醒".into(),
@@ -183,24 +213,30 @@ pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
     let danmaku = &overlay.danmaku;
     let id = danmaku.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let started_at_ms = now_ms();
-    let presentation = DanmakuPresentation {
-        id,
-        text: text.to_string(),
-        started_at_ms,
-        expires_at_ms: started_at_ms + LIFETIME.as_millis() as u64,
-        speed_px_per_sec: style.speed_px_per_sec,
-        font_size: style.font_size,
-        top_offset_px: super::lane_offset(
-            app,
-            monitor.as_ref(),
-            style.top_offset_px,
-            style.font_size,
-        ),
-        color: style.color.clone(),
-        emote: style.emote.clone(),
+    let top_offset_px =
+        super::lane_offset(app, monitor.as_ref(), style.top_offset_px, style.font_size);
+    let snapshot = {
+        let mut active = danmaku.active.lock().unwrap();
+        active.retain(|p| p.expires_at_ms > started_at_ms);
+        while active.len() >= MAX_ACTIVE {
+            active.remove(0);
+        }
+        let track = pick_track(&active);
+        active.push(DanmakuPresentation {
+            id,
+            text: text.to_string(),
+            started_at_ms,
+            expires_at_ms: started_at_ms + LIFETIME.as_millis() as u64,
+            speed_px_per_sec: style.speed_px_per_sec,
+            font_size: style.font_size,
+            top_offset_px,
+            color: style.color.clone(),
+            emote: style.emote.clone(),
+            track,
+        });
+        active.clone()
     };
-    *danmaku.presentation.lock().unwrap() = Some(presentation.clone());
-    if let Err(error) = app.emit_to(super::PASSTHROUGH, "kotone://danmaku", &presentation) {
+    if let Err(error) = app.emit_to(super::PASSTHROUGH, "kotone://danmaku", &snapshot) {
         hide(app, id);
         return Err(error.to_string());
     }
@@ -213,28 +249,41 @@ pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
     Ok(id)
 }
 
-/// 收起这一条（已经被换掉了就什么都不做）。
+/// 显示一条弹幕（兼容旧入口，直接走多轨非阻塞入队）。
+pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
+    enqueue(app, text, style)
+}
+
+/// 收起这一条（已经不在屏上就什么都不做）。注意：先释放 `active` 锁再操作图层与事件，避免锁序风险。
 pub fn hide(app: &AppHandle, id: u64) {
     let Some(overlay) = state(app) else {
         return;
     };
     let danmaku = &overlay.danmaku;
-    let mut presentation = danmaku.presentation.lock().unwrap();
-    if presentation.as_ref().map(|p| p.id) != Some(id) {
-        return;
+    let snapshot = {
+        let mut active = danmaku.active.lock().unwrap();
+        let before = active.len();
+        active.retain(|p| p.id != id);
+        if active.len() == before {
+            return;
+        }
+        active.clone()
+    };
+    if snapshot.is_empty() {
+        super::set_layer(app, Layer::Danmaku, false);
+        let _ = app.emit_to(
+            super::PASSTHROUGH,
+            "kotone://danmaku",
+            Option::<DanmakuPresentation>::None,
+        );
+    } else {
+        let _ = app.emit_to(super::PASSTHROUGH, "kotone://danmaku", &snapshot);
     }
-    *presentation = None;
-    super::set_layer(app, Layer::Danmaku, false);
-    let _ = app.emit_to(
-        super::PASSTHROUGH,
-        "kotone://danmaku",
-        Option::<DanmakuPresentation>::None,
-    );
     danmaku.done.notify_waiters();
 }
 
 impl Danmaku {
-    /// 弹幕位置上拿着的那条停下（它收起自己的弹幕、让出位置）：清屏的状态那一半，不碰窗口。
+    /// 清屏的状态那一半（不碰窗口）：清空在屏队列与槽位。
     pub fn clear_slot(&self) {
         self.slot.clear();
     }
@@ -246,7 +295,7 @@ impl Danmaku {
     }
 }
 
-/// 清屏：收起正在飘的弹幕，正在等它飘完的只出弹幕的投递一起停（停止按钮用它；“停下”经覆盖层的 `clear_transient()`）。
+/// 清屏：收起所有正在飘的弹幕（停止按钮用它；“停下”经覆盖层的 `clear_transient()`）。
 pub fn clear(app: &AppHandle) {
     let Some(overlay) = state(app) else {
         return;
@@ -255,25 +304,30 @@ pub fn clear(app: &AppHandle) {
     hide_current(app);
 }
 
-/// 收起正在飘的那条（没有就什么都不做）。返回刚才有没有在飘的。
+/// 收起当前所有正在飘的弹幕（没有就什么都不做）。返回刚才有没有在飘的。
 pub fn hide_current(app: &AppHandle) -> bool {
     let Some(overlay) = state(app) else {
         return false;
     };
-    let id = overlay
-        .danmaku
-        .presentation
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|p| p.id);
-    if let Some(id) = id {
-        hide(app, id);
+    let had_any = {
+        let mut active = overlay.danmaku.active.lock().unwrap();
+        let had = !active.is_empty();
+        active.clear();
+        had
+    };
+    if had_any {
+        super::set_layer(app, Layer::Danmaku, false);
+        let _ = app.emit_to(
+            super::PASSTHROUGH,
+            "kotone://danmaku",
+            Option::<DanmakuPresentation>::None,
+        );
+        overlay.danmaku.done.notify_waiters();
     }
-    id.is_some()
+    had_any
 }
 
-/// 等这一条飘完（或被换掉、收起）。
+/// 等这一条飘完（或被收起）。
 pub async fn wait(app: &AppHandle, id: u64) {
     let Some(overlay) = state(app) else {
         return;
@@ -286,14 +340,14 @@ pub async fn wait(app: &AppHandle, id: u64) {
         let notified = danmaku.done.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if danmaku.presentation.lock().unwrap().as_ref().map(|p| p.id) != Some(id) {
+        if !danmaku.active.lock().unwrap().iter().any(|p| p.id == id) {
             return;
         }
         notified.await;
     }
 }
 
-/// 有投递在等弹幕飘完吗（算“正在输出”：以前它们拿着播报锁）。
+/// 有投递在等弹幕飘完吗（发后即忘的弹幕不再阻塞语音试听与状态判断）。
 pub fn busy(app: &AppHandle) -> bool {
     state(app)
         .is_some_and(|o| o.danmaku.slot.busy() || o.danmaku.waiting.load(Ordering::SeqCst) != 0)
@@ -314,24 +368,21 @@ impl Drop for Waiting<'_> {
     }
 }
 
-/// 只出弹幕：占着唯一的弹幕位置（前一条飘完才轮到）、显示、等它飘完。`cancel` 取消或清屏（[`clear`]）时收起。
-/// future 被丢掉时也收起。
+/// 只出弹幕：发后即忘（入队即返回，不阻塞调用方，多轨并发飘屏）。
 pub async fn deliver(
     app: &AppHandle,
     text: &str,
     style: &Style,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let slot = take_slot(app, cancel).await?;
-    let id = slot.show(app, text, style)?;
-    let _shown = HideOnDrop {
-        app: app.clone(),
-        id,
-    };
-    slot.wait(app, id, cancel).await
+    if cancel.is_cancelled() {
+        return Err("提醒已取消".into());
+    }
+    enqueue(app, text, style).map(|_| ())
 }
 
 /// 投递被丢下（取消、停下、调用方不等了）：它显示的那条也收起。
+#[allow(dead_code)]
 pub struct HideOnDrop {
     pub app: AppHandle,
     pub id: u64,
@@ -349,14 +400,20 @@ pub fn finish_danmaku(app: AppHandle, id: u64) {
 }
 
 #[tauri::command]
-pub fn get_danmaku(app: AppHandle) -> Option<DanmakuPresentation> {
-    state(&app)?
+pub fn get_danmaku(app: AppHandle) -> Vec<DanmakuPresentation> {
+    let Some(overlay) = state(&app) else {
+        return Vec::new();
+    };
+    let now = now_ms();
+    overlay
         .danmaku
-        .presentation
+        .active
         .lock()
         .unwrap()
-        .clone()
-        .filter(|p| p.expires_at_ms > now_ms())
+        .iter()
+        .filter(|p| p.expires_at_ms > now)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -397,5 +454,28 @@ mod tests {
         assert_eq!(slot.take(&cancel).await.err().unwrap(), "提醒已取消");
         drop(held);
         assert!(!slot.busy());
+    }
+
+    #[test]
+    fn multi_track_picks_empty_track_first_then_least_loaded() {
+        let mut active = Vec::new();
+        for expected in 0..MAX_TRACKS {
+            let track = pick_track(&active);
+            assert_eq!(track, expected);
+            active.push(DanmakuPresentation {
+                id: expected as u64 + 1,
+                text: "test".into(),
+                started_at_ms: 1_000 + expected as u64 * 100,
+                expires_at_ms: 61_000,
+                speed_px_per_sec: 160,
+                font_size: 32,
+                top_offset_px: 120,
+                color: "#FFFFFF".into(),
+                emote: "none".into(),
+                track,
+            });
+        }
+        // All 4 occupied: track 0 started earliest, so it gets picked next.
+        assert_eq!(pick_track(&active), 0);
     }
 }

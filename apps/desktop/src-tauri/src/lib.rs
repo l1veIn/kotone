@@ -98,6 +98,9 @@ pub fn run() {
             }));
     }
     builder
+        .register_uri_scheme_protocol(foundation::overlay::media::SCHEME, |_ctx, request| {
+            foundation::overlay::media::handle_protocol_request(&request.uri().to_string())
+        })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -381,6 +384,7 @@ pub fn run() {
             // 启动时的窗口（设置、弹幕、气泡）在全部状态 manage() 之后才建：页面一加载就会发 IPC，
             // 走快速 IPC（ipc.localhost）时可能早于 setup 结束到达，命令取不到状态会崩溃。
             create_startup_windows(app.handle());
+            foundation::overlay::attach(app.handle());
             for label in ["main", foundation::overlay::PASSTHROUGH] {
                 if let Some(win) = app.get_webview_window(label) {
                     harden_webview(&win);
@@ -512,6 +516,8 @@ pub fn run() {
             foundation::overlay::danmaku::get_danmaku,
             foundation::overlay::danmaku::finish_danmaku,
             foundation::overlay::annotations::get_overlay_annotations,
+            foundation::overlay::annotations::get_overlay_media,
+            foundation::overlay::monitor::list_overlay_monitors,
             foundation::overlay::radial::get_radial_menu_state,
             foundation::radial_menu::list_radial_bindable_tools,
             foundation::stop::debug_stop_everything,

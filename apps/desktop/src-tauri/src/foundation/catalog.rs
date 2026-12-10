@@ -585,6 +585,9 @@ async fn output_tool(app: &AppHandle, tool: &str, args: &Value, caller: &Caller)
         }
         out::OVERLAY_CLEAR => super::overlay::annotations::clear(app, caller, args)
             .map_err(HostError::InvalidArguments),
+        out::OVERLAY_LIST => {
+            super::overlay::annotations::list(app, caller).map_err(HostError::Failed)
+        }
         other => Err(HostError::Failed(format!("{other} 不经工具服务调"))),
     }
 }

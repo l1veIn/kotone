@@ -1759,7 +1759,8 @@ impl ToolService {
             catalog::TOOL_DANMAKU
             | catalog::TOOL_CARD
             | catalog::TOOL_OVERLAY_DRAW
-            | catalog::TOOL_OVERLAY_CLEAR => self.execute_host(tool, arguments, ctx, timeout_ms),
+            | catalog::TOOL_OVERLAY_CLEAR
+            | catalog::TOOL_OVERLAY_LIST => self.execute_host(tool, arguments, ctx, timeout_ms),
             t if self.catalog.get(t).is_some_and(catalog::hosted) || self.is_plugin_tool(t) => {
                 self.execute_host(tool, arguments, ctx, timeout_ms)
             }

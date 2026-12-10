@@ -15,6 +15,8 @@ export interface DanmakuPresentation {
   topOffsetPx: number;
   color: string;
   emote: DanmakuEmote;
+  /** 第几条轨道（0 起，缺省 0）。 */
+  track?: number;
 }
 
 export const DANMAKU_EMOTES: { id: DanmakuEmote; label: string; src: string | null }[] = [
@@ -46,22 +48,34 @@ export function danmakuStyle(presentation: Pick<DanmakuPresentation, "text" | "f
   };
 }
 
-/** Actual rendered width (including the emote) determines travel time, in CSS pixels. */
+/** Actual rendered width (including the emote) determines travel time, in CSS pixels.
+ *  For ultra-wide / 4K@100% viewports (>1920 CSS px), scale speed proportionally so travel duration stays brisk. */
 export function danmakuMotion(viewportWidth: number, contentWidth: number, speedPxPerSec: number) {
   const startX = Math.max(0, viewportWidth) + 24;
   const endX = -Math.max(0, contentWidth) - 24;
-  const speed = clamp(speedPxPerSec, 160, 40, 600);
+  const baseSpeed = clamp(speedPxPerSec, 160, 40, 600);
+  const scaleFactor = viewportWidth > 1920 ? viewportWidth / 1920 : 1;
+  const speed = baseSpeed * scaleFactor;
   const durationMs = Math.min(MAX_DANMAKU_DURATION_MS, Math.max(1_200, (startX - endX) / speed * 1000));
   return { startX, endX, durationMs };
 }
 
+export const DANMAKU_TRACK_GAP_PX = 8;
+
 /** Position in logical/CSS pixels; missing values from older events keep the default. */
-export function danmakuTop(viewportHeight: number, contentHeight: number, topOffsetPx?: number): number {
-  const requested = Math.round(clamp(topOffsetPx ?? DEFAULT_DANMAKU_TOP_OFFSET_PX, DEFAULT_DANMAKU_TOP_OFFSET_PX, 0, 2160));
+export function danmakuTop(
+  viewportHeight: number,
+  contentHeight: number,
+  topOffsetPx?: number,
+  track = 0,
+): number {
+  const base = Math.round(clamp(topOffsetPx ?? DEFAULT_DANMAKU_TOP_OFFSET_PX, DEFAULT_DANMAKU_TOP_OFFSET_PX, 0, 2160));
+  const lane = Math.max(0, Math.floor(track));
+  const requested = base + lane * Math.round(contentHeight + DANMAKU_TRACK_GAP_PX);
   return Math.min(requested, Math.max(0, viewportHeight - contentHeight));
 }
 
 /** Explicit browser-only fixture event; it does not schedule an OS reminder. */
-export function showDanmakuPreview(presentation: DanmakuPresentation | null): void {
+export function showDanmakuPreview(presentation: DanmakuPresentation | DanmakuPresentation[] | null): void {
   window.dispatchEvent(new CustomEvent(DANMAKU_PREVIEW_EVENT, { detail: presentation }));
 }

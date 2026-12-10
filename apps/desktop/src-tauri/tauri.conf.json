@@ -61,7 +61,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https://asset.localhost https://*.music.126.net; frame-src http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: asset: https://asset.localhost http://kotone-media.localhost kotone-media: https://*.music.126.net; frame-src http://127.0.0.1:*"
     }
   },
   "bundle": {

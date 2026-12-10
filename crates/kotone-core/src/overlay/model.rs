@@ -143,7 +143,7 @@ fn validate_list(zones: &[AvoidZone], whose: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `output.overlay`：避让区（全局的、按游戏的）。默认都没有。
+/// `output.overlay`：覆盖层设置（避让区、防录屏捕获、显示目标显示器）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct OverlayConfig {
@@ -159,6 +159,14 @@ pub struct OverlayConfig {
         deserialize_with = "lenient_game_zones"
     )]
     pub game_avoid_zones: BTreeMap<String, Vec<AvoidZone>>,
+    /// 防录屏模式：false（默认）= 允许 OBS / 录屏软件捕捉覆盖层与悬浮窗（琴音自己截图识别时仍会自动避开）；
+    /// true = 开启防录屏（`WDA_EXCLUDEFROMCAPTURE`），不进任何录屏/直播画面。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_from_capture: bool,
+    /// 覆盖层锁定显示器：空或 `"auto"` = 自动跟随当前前台窗口（默认）；`"primary"` = 始终固定在主显示器；
+    /// 或具体显示器设备 ID（如 `\\.\DISPLAY1`），切换副屏聊天时不清空游戏屏上的遮罩与标注。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub monitor: String,
 }
 
 /// 读配置时：一份清单里好的留下，坏的（形状不对、[`AvoidZone::validate`] 不过、id 重复、超过 [`MAX_AVOID_ZONES`] 块）
@@ -246,6 +254,8 @@ pub fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<OverlayConfig, 
 struct Strict {
     avoid_zones: Vec<AvoidZone>,
     game_avoid_zones: BTreeMap<String, Vec<AvoidZone>>,
+    hide_from_capture: bool,
+    monitor: String,
 }
 
 /// 存设置（`settings.update`、设置页）时：这次的补丁 `patch` 写到了 `output.overlay`，就严格查合并以后（`merged`）的那一份——
@@ -262,18 +272,23 @@ pub fn check_patch(patch: &Value, merged: &Value) -> Result<(), String> {
         return Ok(());
     }
     let strict: Strict = serde_json::from_value(value)
-        .map_err(|e| format!("避让区（output.overlay）写得不对：{e}"))?;
+        .map_err(|e| format!("覆盖层设置（output.overlay）写得不对：{e}"))?;
     OverlayConfig {
         avoid_zones: strict.avoid_zones,
         game_avoid_zones: strict.game_avoid_zones,
+        hide_from_capture: strict.hide_from_capture,
+        monitor: strict.monitor,
     }
     .validate()
 }
 
 impl OverlayConfig {
-    /// 什么都没设（不写进 `config.json`）。
+    /// 全是默认空值（不写进 `config.json`）。
     pub fn is_empty(&self) -> bool {
-        self.avoid_zones.is_empty() && self.game_avoid_zones.is_empty()
+        self.avoid_zones.is_empty()
+            && self.game_avoid_zones.is_empty()
+            && !self.hide_from_capture
+            && self.monitor.trim().is_empty()
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -283,6 +298,9 @@ impl OverlayConfig {
                 return Err("按游戏的避让区要写游戏配置 id".into());
             }
             validate_list(zones, &format!("游戏 {game} "))?;
+        }
+        if self.monitor.chars().count() > 128 {
+            return Err("覆盖层显示器标识过长".into());
         }
         Ok(())
     }
@@ -395,6 +413,7 @@ mod tests {
                     vec![zone("radar", Space::Game, [0.0, 0.0, 0.2, 0.3])],
                 ),
             ]),
+            ..Default::default()
         };
         let ids = |game| {
             config
@@ -429,6 +448,7 @@ mod tests {
                 "lol".to_string(),
                 vec![zone("lol.minimap", Space::Game, [0.8, 0.7, 1.0, 1.0])],
             )]),
+            ..Default::default()
         };
         let defaults = vec![
             (

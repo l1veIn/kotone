@@ -530,5 +530,19 @@
   "companion_channel_share_perm_desc": "决定队友喊醒{name}后她能做什么。",
   "companion_channel_share_perm_full": "全权模式（与你平时一致，默认）",
   "companion_channel_share_perm_chat_only": "仅对话查询（安全档：不动电脑、不发聊天）",
-  "companion_channel_share_perm_saved": "队友呼叫权限已保存"
+  "companion_channel_share_perm_saved": "队友呼叫权限已保存",
+  "companion_overlay_title": "覆盖层显示",
+  "companion_overlay_desc": "控制弹幕、屏幕标注、贴图遮罩和悬浮窗的录屏可见性与显示屏幕。",
+  "companion_overlay_hide_capture_label": "对录屏 / OBS 隐藏覆盖层",
+  "companion_overlay_hide_capture_desc": "默认关闭：OBS 等录屏和直播软件可直接捕捉弹幕、贴图遮罩与悬浮窗（琴音自己看屏识别时仍会自动避开）。打开后覆盖层不会出现在录屏画面中。",
+  "companion_overlay_hide_capture_on": "已开启防录屏：覆盖层与悬浮窗将对录屏隐藏",
+  "companion_overlay_hide_capture_off": "已允许录屏捕捉：OBS 等软件可正常捕捉覆盖层",
+  "companion_overlay_monitor_label": "覆盖层显示屏幕",
+  "companion_overlay_monitor_desc": "锁定到指定显示器后，切去副屏回消息不会清空游戏屏上的遮罩或标注。",
+  "companion_overlay_monitor_aria": "覆盖层显示屏幕",
+  "companion_overlay_monitor_auto": "自动跟随当前窗口（默认）",
+  "companion_overlay_monitor_primary": "始终固定在主显示器",
+  "companion_overlay_monitor_custom": "已保存屏幕（{id}）",
+  "companion_overlay_monitor_refresh": "刷新屏幕列表",
+  "companion_overlay_monitor_saved": "覆盖层显示屏幕已保存"
 }

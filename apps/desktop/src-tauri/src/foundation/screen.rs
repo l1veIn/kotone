@@ -52,6 +52,7 @@ impl FrameSource for Gdi {
     }
 
     fn capture(&self, identity: &WindowIdentity) -> Result<ViewCapture, String> {
+        let _shield = crate::foundation::overlay::suspend_for_self_capture();
         GdiForegroundCapturer
             .capture_foreground_view(identity, MAX_CAPTURE_PIXELS)
             .map_err(|e| format!("截图失败：{e}"))

@@ -284,8 +284,26 @@ export interface OutputConfig {
   danmaku: DanmakuConfig;
   /** 悬浮窗。 */
   bubble: BubbleConfig;
+  /** 覆盖层设置（防录屏隐藏、锁定目标显示器、避让区）。 */
+  overlay?: OverlayConfig;
   /** 主聊天页里局内轻流水收纳方式（新字段，缺省 `live`）。 */
   chatStreamFold?: ChatStreamFold;
+}
+
+export interface OverlayConfig {
+  /** false（默认）= 允许 OBS 等录屏软件捕捉覆盖层与悬浮窗；true = 防录屏隐藏。 */
+  hideFromCapture?: boolean;
+  /** 空或 "auto" = 自动跟随当前窗口；"primary" = 固定主显示器；或具体显示器设备 ID。 */
+  monitor?: string;
+}
+
+export interface OverlayMonitorInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  scale: number;
+  isPrimary: boolean;
 }
 
 export interface DanmakuConfig {

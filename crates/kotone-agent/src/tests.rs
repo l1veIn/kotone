@@ -2073,6 +2073,11 @@ async fn main_session_gets_the_instant_set_and_the_background_gets_the_rest() {
         "ask_user",
         "system.rig",
         "plugins.list",
+        // 原生透明覆盖层与非阻塞弹幕
+        "danmaku",
+        "overlay.draw",
+        "overlay.clear",
+        "overlay.list",
     ] {
         assert!(main.contains(&name.to_string()), "主会话要有 {name}");
     }
@@ -2745,6 +2750,11 @@ const MAIN_TOOLS_ADDED: &[&str] = &[
     "ask_user",
     "system.rig",
     "plugins.list",
+    // 原生透明覆盖层与非阻塞多轨弹幕
+    "danmaku",
+    "overlay.draw",
+    "overlay.clear",
+    "overlay.list",
 ];
 
 /// 主会话拿哪些工具改成登记时自己标（`ToolEntry::main`、`ToolSpec::instant`、工具服务的看 `SERVICE_MAIN`）以后，

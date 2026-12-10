@@ -63,6 +63,81 @@ fn client() -> reqwest::Client {
         .clone()
 }
 
+/// 下载一张网络图片到内存（供覆盖层贴图 `Layer::Media` 使用）：只允许 `http://` / `https://`，拒绝本机回环地址，
+/// 流式读取并在超过 `max_bytes` 时立即中止；调用方再校验图片魔数（仅放行 PNG/JPEG/WebP/GIF）。
+pub async fn download_image_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| "图片链接格式不对".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("图片链接只支持 http / https".into());
+    }
+    if let Some(host) = parsed.host_str() {
+        let lower = host.to_ascii_lowercase();
+        if lower == "localhost"
+            || lower == "127.0.0.1"
+            || lower == "::1"
+            || lower.ends_with(".localhost")
+            || lower.starts_with("127.")
+            || lower == "0.0.0.0"
+        {
+            return Err("不允许从本机地址拉取网络图片".into());
+        }
+    }
+    let mut response = client()
+        .get(parsed)
+        .header(
+            reqwest::header::USER_AGENT,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Kotone/0.2",
+        )
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                "下载图片超时".to_string()
+            } else {
+                format!("下载图片失败：{e}")
+            }
+        })?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "下载图片失败（HTTP {}）",
+            response.status().as_u16()
+        ));
+    }
+    if let Some(len) = response.content_length() {
+        if len as usize > max_bytes {
+            return Err(format!(
+                "图片太大（超过 {} MB），请换一张小一点的图片",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+    }
+    let mut buf = Vec::with_capacity(
+        response
+            .content_length()
+            .map(|n| (n as usize).min(max_bytes))
+            .unwrap_or(64 * 1024),
+    );
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("读取图片内容失败：{e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!(
+                "图片太大（超过 {} MB），请换一张小一点的图片",
+                max_bytes / (1024 * 1024)
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    if buf.is_empty() {
+        return Err("下载到的图片是空的".into());
+    }
+    Ok(buf)
+}
+
 /// 发一次请求；429 / 5xx / 连接失败时等一秒再试一次（接口是只读的，官方说可以重试）。
 async fn post(
     connection: &ResolvedConnection,

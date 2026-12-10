@@ -15,12 +15,15 @@ use std::sync::Mutex;
 
 use kotone_core::catalog::Caller;
 use kotone_core::overlay::draw::{self, Board, Frames, Mark};
+use kotone_core::overlay::limits::CallerLimits;
 use kotone_core::overlay::{Layer, Space};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
-/// 发给穿透层的事件：屏上全部的标注（[`Mark`] 的数组，空 = 全没了）。
+/// 发给穿透层的事件：屏上全部的矢量标注（[`Mark`] 的数组，空 = 全没了）。
 pub const EVENT: &str = "kotone://overlay-annotations";
+/// 发给穿透层的事件：屏上全部的贴图媒体（`Layer::Media`，[`Mark`] 的数组，空 = 全没了）。
+pub const MEDIA_EVENT: &str = "kotone://overlay-media";
 
 /// 画板（全进程一份，在 [`super::Overlay`] 里）。
 #[derive(Default)]
@@ -36,12 +39,18 @@ impl Annotations {
         self.board.lock().unwrap().clear_all()
     }
 
-    /// 屏上的全部。
+    /// 屏上的全部（含矢量标注与贴图）。
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn marks(&self) -> Vec<Mark> {
         self.board.lock().unwrap().marks()
     }
 
-    /// 画一组（规则在 [`Board::draw`]）。
+    /// 按图层拆分：`(矢量标注, 贴图媒体)`。
+    pub fn split_marks(&self) -> (Vec<Mark>, Vec<Mark>) {
+        self.board.lock().unwrap().split_marks()
+    }
+
+    /// 画一组（规则在 [`Board::draw_with_ttl`]）。
     pub fn draw(
         &self,
         caller: &Caller,
@@ -49,14 +58,31 @@ impl Annotations {
         planned: draw::Planned,
         now: u64,
     ) -> Result<draw::Drawn, String> {
-        self.board.lock().unwrap().draw(
+        let ttl =
+            CallerLimits::for_caller(caller).resolve_ttl(args.requested_ttl_ms, args.persistent)?;
+        self.board.lock().unwrap().draw_with_ttl(
             caller,
             args.key.clone(),
             planned,
             &args.color,
-            args.ttl_ms,
+            ttl,
             now,
         )
+    }
+
+    /// 开关模式的「关」：该 key 已在屏上时清掉并返回清掉的数量。
+    pub fn toggle_off(&self, caller: &Caller, key: &str, now: u64) -> Option<usize> {
+        self.board.lock().unwrap().toggle_off(caller, key, now)
+    }
+
+    /// 列出在屏条目。
+    pub fn list(&self, caller: &Caller, now: u64) -> Vec<draw::DrawingSummary> {
+        self.board.lock().unwrap().list(caller, now)
+    }
+
+    /// 判断某个 key 当前是否在屏。
+    pub fn has_key(&self, caller: &Caller, key: &str, now: u64) -> bool {
+        self.board.lock().unwrap().has_key(caller, key, now)
     }
 }
 
@@ -72,7 +98,7 @@ fn state(app: &AppHandle) -> Option<tauri::State<'_, super::Overlay>> {
 }
 
 /// `overlay.draw`：`caller` 画一组（伙伴的内置动作、程序里的 `draw{}`）。返回 [`draw::Drawn`]（key、画上几个、截掉几个、
-/// 避让区里没画的几个）。
+/// 避让区里没画的几个；`toggle = true` 且已存在时关闭并返回 `{key, toggled: "off", cleared, drawn: 0}`）。
 pub fn draw(app: &AppHandle, caller: &Caller, args: &Value) -> Result<Value, String> {
     draw_checked(app, caller, args).inspect_err(|reason| {
         kotone_core::log::log(&format!("覆盖层：{} 的标注没画：{reason}", caller.label()));
@@ -80,17 +106,37 @@ pub fn draw(app: &AppHandle, caller: &Caller, args: &Value) -> Result<Value, Str
 }
 
 fn draw_checked(app: &AppHandle, caller: &Caller, args: &Value) -> Result<Value, String> {
-    let args = draw::parse(args)?;
+    let mut args = draw::parse(args)?;
+    let overlay = state(app).ok_or("覆盖层还没准备好")?;
+    let now = now_ms();
+    // 开关模式：key 当前已在屏上 → 立刻关闭，无需重复下载图片或检查避让区
+    if args.toggle {
+        if let Some(key) = args.key.as_deref() {
+            if let Some(cleared) = overlay.annotations.toggle_off(caller, key, now) {
+                publish(app);
+                return Ok(json!({
+                    "key": key,
+                    "toggled": "off",
+                    "cleared": cleared,
+                    "drawn": 0,
+                    "truncated": 0,
+                    "skipped": 0,
+                    "ttlMs": 0
+                }));
+            }
+        }
+    }
     if super::exclusive_fullscreen() {
         return Err(
-            "游戏独占全屏时画不了标注（桌面上的透明窗口盖不到独占全屏的游戏）：请切换为无边框全屏或窗口化".into(),
+            "游戏独占全屏时画不了标注或贴图（桌面上的透明窗口盖不到独占全屏的游戏）：请切换为无边框全屏或窗口化".into(),
         );
     }
-    let overlay = state(app).ok_or("覆盖层还没准备好")?;
+    // 把贴图的本地路径或网络链接下载/校验并注册为安全的 kotone-media 协议地址
+    super::media::resolve_draw_args(&mut args)?;
     let window = app
         .get_webview_window(super::PASSTHROUGH)
         .ok_or("覆盖层窗口不可用")?;
-    let monitor = super::cover_foreground_monitor(&window)?.ok_or("量不到游戏所在的显示器")?;
+    let monitor = super::cover_foreground_monitor(&window)?.ok_or("量不到目标显示器")?;
     window
         .set_ignore_cursor_events(true)
         .map_err(|e| e.to_string())?;
@@ -112,18 +158,36 @@ fn draw_checked(app: &AppHandle, caller: &Caller, args: &Value) -> Result<Value,
         scale: monitor.scale,
     };
     let avoid = super::avoid_rects(app, &monitor);
-    let planned = draw::plan(&args, &frames, &avoid)?;
-    let drawn = overlay.annotations.draw(caller, &args, planned, now_ms())?;
+    let planned = draw::plan_for(&args, &frames, &avoid, caller)?;
+    let drawn = overlay.annotations.draw(caller, &args, planned, now)?;
     if drawn.truncated > 0 || drawn.skipped > 0 {
         kotone_core::log::log(&format!(
-            "覆盖层：{} 的标注截掉 {} 个（超过同时在屏的上限）、避让区里没画 {} 个",
+            "覆盖层：{} 的图形截掉 {} 个（超过同时在屏的上限）、避让区里没画 {} 个",
             caller.label(),
             drawn.truncated,
             drawn.skipped
         ));
     }
     publish(app);
-    serde_json::to_value(drawn).map_err(|e| e.to_string())
+    let mut out = serde_json::to_value(&drawn).map_err(|e| e.to_string())?;
+    if args.toggle {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("toggled".into(), json!("on"));
+        }
+    }
+    Ok(out)
+}
+
+/// `overlay.list`：查看当前在屏的覆盖层条目（key、数量、是否常驻、剩余时长、包含类型）。
+pub fn list(app: &AppHandle, caller: &Caller) -> Result<Value, String> {
+    let overlay = state(app).ok_or("覆盖层还没准备好")?;
+    let items = overlay.annotations.list(caller, now_ms());
+    Ok(json!({"items": items}))
+}
+
+/// 检查 `caller` 的某个 `key` 当前是否在屏（Luau `has_drawing(key)`）。
+pub fn has_key(app: &AppHandle, caller: &Caller, key: &str) -> bool {
+    state(app).is_some_and(|o| o.annotations.has_key(caller, key, now_ms()))
 }
 
 /// `overlay.clear`：清掉 `caller` 自己画的（给 `key` 只清那一组）。返回 `{cleared}`。
@@ -145,18 +209,20 @@ pub fn clear_own(app: &AppHandle, caller: &Caller, key: Option<&str>) -> usize {
     cleared
 }
 
-/// 把屏上的全部发给穿透层、按有没有内容显示 / 隐藏穿透层、排下一次到点。
+/// 把屏上的全部按图层分别发给穿透层（`annotations` + `media`）、按有没有内容显示 / 隐藏穿透层、排下一次到点。
 pub(super) fn publish(app: &AppHandle) {
     let Some(overlay) = state(app) else {
         return;
     };
-    let marks = overlay.annotations.marks();
-    let _ = app.emit_to(super::PASSTHROUGH, EVENT, &marks);
-    super::set_layer(app, Layer::Annotations, !marks.is_empty());
+    let (annotations, media) = overlay.annotations.split_marks();
+    let _ = app.emit_to(super::PASSTHROUGH, EVENT, &annotations);
+    let _ = app.emit_to(super::PASSTHROUGH, MEDIA_EVENT, &media);
+    super::set_layer(app, Layer::Annotations, !annotations.is_empty());
+    super::set_layer(app, Layer::Media, !media.is_empty());
     schedule(app);
 }
 
-/// 排下一次到点（新的作废旧的；空了不排）。
+/// 排下一次到点（新的作废旧的；空了或全是常驻不排）。
 fn schedule(app: &AppHandle) {
     let Some(overlay) = state(app) else {
         return;
@@ -186,8 +252,14 @@ fn schedule(app: &AppHandle) {
     });
 }
 
-/// 页面刚加载好：拿屏上现在的（窗口第一次建的时候，事件可能比页面先到）。
+/// 页面刚加载好：拿屏上现在的矢量标注（窗口第一次建的时候，事件可能比页面先到）。
 #[tauri::command]
 pub fn get_overlay_annotations(app: AppHandle) -> Vec<Mark> {
-    state(&app).map_or_else(Vec::new, |o| o.annotations.marks())
+    state(&app).map_or_else(Vec::new, |o| o.annotations.split_marks().0)
+}
+
+/// 页面刚加载好：拿屏上现在的贴图媒体（`Layer::Media`）。
+#[tauri::command]
+pub fn get_overlay_media(app: AppHandle) -> Vec<Mark> {
+    state(&app).map_or_else(Vec::new, |o| o.annotations.split_marks().1)
 }

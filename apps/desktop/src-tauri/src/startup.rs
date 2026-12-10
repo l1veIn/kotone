@@ -186,18 +186,14 @@ pub(crate) fn create_startup_windows(app: &tauri::AppHandle) {
         match tauri::WebviewWindowBuilder::from_config(app, &config)
             .and_then(|builder| builder.build())
         {
-            // 覆盖层的穿透层（弹幕、屏幕标注）：鼠标穿透（原来在 assistant::start 里设，那时窗口还没建），不进截图（ADR 074
-            // “穿透层与悬浮窗一律设 WDA_EXCLUDEFROMCAPTURE”：她 game.look 不会认到自己画的框；代价是录屏、直播里也看不到
-            // 弹幕和标注）。调试版里真机脚本设 KOTONE_OVERLAY_CAPTURABLE=1 才截得到它（照悬浮窗的 KOTONE_FLOATING_CAPTURABLE；
-            // 发行版不认）。建好就连同 WebView2 控制器一起藏起来（wry 建的控制器默认是“可见”的，窗口没显示也照样当可见的页面
-            // 跑）：第一次有内容之前空着的穿透层零开销（ADR 074 第 3 期审查后）。
+            // 覆盖层的穿透层（弹幕、屏幕标注、贴图）：鼠标穿透；默认允许 OBS 等录屏软件捕捉
+            // （仅当用户在设置里开启「防录屏隐藏覆盖层」时设 WDA_EXCLUDEFROMCAPTURE，由 overlay::attach 统一同步）。
+            // 建好就连同 WebView2 控制器一起藏起来：第一次有内容之前空着的穿透层零开销（ADR 074 第 3 期审查后）。
             Ok(window) if label == crate::foundation::overlay::PASSTHROUGH => {
                 crate::strip_window_frame(&window);
                 let _ = window.set_ignore_cursor_events(true);
-                if !(cfg!(debug_assertions)
-                    && std::env::var_os("KOTONE_OVERLAY_CAPTURABLE").is_some())
-                {
-                    crate::exclude_from_capture(&window);
+                if crate::foundation::overlay::hide_from_capture(app) {
+                    crate::set_capture_excluded(&window, true);
                 }
                 crate::hide_window(&window);
             }

@@ -443,6 +443,22 @@ pub const FIELDS: &[Field] = &[
         NOW,
     ),
     f(
+        "output.overlay.hideFromCapture",
+        "防录屏隐藏覆盖层",
+        "设置 → 回复与提示 → 覆盖层",
+        "false（默认）：允许 OBS 等录屏/直播软件捕捉弹幕、贴图遮罩与悬浮窗（琴音自己看屏识别时仍会自动避开覆盖层）。true：对录屏软件隐藏覆盖层与悬浮窗（WDA_EXCLUDEFROMCAPTURE），不进直播与录屏画面。改了马上生效。",
+        NONE,
+        NOW,
+    ),
+    f(
+        "output.overlay.monitor",
+        "覆盖层显示屏幕",
+        "设置 → 回复与提示 → 覆盖层",
+        "空或 auto（默认）：自动跟随当前前台窗口所在显示器；primary = 始终固定在主显示器；也可以填具体显示器设备 ID（例如 \\\\.\\DISPLAY1）。固定到某块屏后，切副屏回消息不会清空游戏屏上的遮罩和标注。改了马上生效。",
+        NONE,
+        NOW,
+    ),
+    f(
         "agent.autoCards.popup",
         "来卡片时弹出小窗",
         "琴音 → 交互 → 悬浮窗",
@@ -569,8 +585,12 @@ pub const INTERNAL: &[(&str, &str)] = &[
         "玩家按游戏改的方法（ADR 061）：只有数据，界面位置 ADR 069 定；只能由玩家自己改",
     ),
     (
-        "output.overlay",
-        "覆盖层的避让区（ADR 074）：avoidZones（全局）、gameAvoidZones.<游戏配置 id>（按游戏），每块 {id, space: screen|game, rect: [左, 上, 右, 下]（0–1）, label}；悬浮窗贴角时、弹幕那条道会让开。默认没有；现在只有数据和判断，界面待玩家定（ADR 073 配置目录做好后登记成 kotone.overlay.avoid_zones）",
+        "output.overlay.avoidZones",
+        "覆盖层的全局避让区（ADR 074）：每块 {id, space: screen|game, rect: [左, 上, 右, 下]（0–1）, label}；悬浮窗贴角时、弹幕那条道会让开",
+    ),
+    (
+        "output.overlay.gameAvoidZones",
+        "覆盖层的按游戏避让区（ADR 074）：gameAvoidZones.<游戏配置 id>，每块 {id, space: screen|game, rect: [左, 上, 右, 下]（0–1）, label}",
     ),
     ("modelConfigs", "用 models.activate"),
     ("agent.permissions", "琴音的权限只能由用户在设置页修改"),

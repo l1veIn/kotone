@@ -7,6 +7,7 @@
   import { m } from "$lib/paraglide/messages.js";
   import SpeechSettings from "./SpeechSettings.svelte";
   import DanmakuSettings from "./DanmakuSettings.svelte";
+  import OverlaySettings from "./OverlaySettings.svelte";
   import SettingsSection from "../../../../lib/components/settings/SettingsSection.svelte";
   import SettingsRow from "../../../../lib/components/settings/SettingsRow.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -53,6 +54,7 @@
       </SettingsRow>
       <div class="py-3.5"><SpeechSettings /></div>
       <div class="py-3.5"><DanmakuSettings /></div>
+      <div class="py-3.5"><OverlaySettings /></div>
       <div class="py-3.5">
         <p id="danmaku-fullscreen-hint" class="m-0 text-xs leading-relaxed text-warning">{m.companion_output_fullscreen_hint()}</p>
         <div class="mt-3 flex flex-wrap gap-2">

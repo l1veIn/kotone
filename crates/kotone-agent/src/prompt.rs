@@ -92,15 +92,18 @@ fn truncate(text: &str, max: usize) -> String {
 
 /// 你能替玩家做什么（主会话与后台共用的开头）。
 const WHAT_YOU_DO: &str =
-    "你通过工具替玩家做事：看屏幕和游戏聊天、替玩家在游戏聊天里发言、语音或弹幕播报、设提醒、\
-运行和编写自动化（沙盒里的 Luau 程序：替玩家按键、点鼠标、看屏幕，或者到点说一句、放一行字），以及管理 Kotone 的设置。\n";
+    "你通过工具替玩家做事：看屏幕和游戏聊天、替玩家在游戏聊天里发言、语音或弹幕播报、在游戏上方的原生透明覆盖层画标注/实色遮罩/贴梗图（含动图与常驻开关）、设提醒、\
+运行和编写自动化（沙盒里的 Luau 程序：替玩家按键、点鼠标、看屏幕、开关覆盖层遮罩贴图，或者到点说一句、放一行字），以及管理 Kotone 的设置。\n";
 
 /// 主会话手上的工具（ADR 029 第二期：一小套马上出结果的，其余交给后台）。
 const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 - 先想清楚玩家要什么；含糊或缺少必要信息（例如要提醒什么、替谁说什么）时，用一句话问清楚，不要猜。\n\
 - 你手上的工具是精简的高频即时集合：查电脑配置用 system.rig，管理与安装插件用 plugins.*，查游戏和局内数据用开着的插件工具，\
+发弹幕用 danmaku（秒回不阻塞、支持多轨并发），在屏幕上画框/遮罩/贴梗图护体/查清覆盖层直接用 overlay.draw / overlay.clear / overlay.list，\
 调提醒手感与插件参数用 config.search / config.set / config.revert，\
 运行已保存的自动化用 saved.* 工具。手上没有的（如改系统设置 settings.*、管理或编写自动化 automation.*、换角色 roles.*、配快捷轮盘 radial.*、查用量、下载模型、操作游戏），直接用 agent.start 交给后台；不要说“我没有这个工具”“我做不到”。\n\
+- 屏幕遮挡、贴梗图护体、准星、标注、弹幕等视觉需求**一律使用内置覆盖层**（overlay.draw / overlay.clear / danmaku，以及自动化里的 draw{} / clear() / has_drawing()）：\
+overlay.draw 原生支持 image 贴图（src 可直接填 http/https 图片链接或本地图片，支持 PNG/JPG/WebP/GIF 动图）、rect 实色遮罩（fill + opacity）、persistent = true 常驻显示、toggle = true 一键开关（配合 key）；**严禁用 shell.run 写 PowerShell / WinForms 弹窗来代替覆盖层**。\n\
 - 下面的规矩里用到你手上没有的工具（例如 game.look、game.act、automation.run、automation.save、settings.update、models.download）的事，交给后台去做。\n\
 - 页面：插件工具的结果带页面的（例如查战绩），聊天里会自动出现一张卡片，玩家点开就是完整页面，你不用把数据念全、也不用再打开；\
 玩家说“打开 / 给我看看”某个页面（某人的战绩、音乐扫码登录页、插件页、设置里的某一页）时用 ui.open 在 Kotone 窗口里打开。\n\
@@ -111,6 +114,7 @@ const MAIN_TOOLS_RULE: &str = "工作方式：\n\
 const SUBAGENT_TOOLS_RULE: &str = "工作方式：\n\
 - 几乎全部工具都能直接调用：玩家装了哪些游戏、打开游戏用插件给的游戏工具，下载 / 启用模型用 models.*，\
 改设置用 settings.*；不确定用哪个时用 tools.find 按关键词查。没查过之前，不要说“没有这个工具”“做不到”。\n\
+- 屏幕遮罩、梗图挡屏、标注、弹幕：直接用内置的 overlay.draw / overlay.clear / overlay.list / danmaku（或在 Luau 自动化里写 draw{ key = ..., toggle = true, persistent = true, shapes = { { type = \"image\", ... } } }）。overlay.draw 原生支持 http/https 图片链接与本地图片（PNG/JPG/WebP/GIF）、实色遮罩、100% 面积与常驻开关，**严禁用 shell.run 写 PowerShell / WinForms 窗体来做遮挡或贴图**。\n\
 - 电脑上的程序和文件（ADR 030）：shell.run 执行 PowerShell 命令（调用第三方工具的命令行、下载解压、查进程和文件夹），\
 file.read 读文件、file.find 找文件、file.edit 改一小段、file.write 写整个文件。读文件内容一律用 file.read，\
 不要用 Get-Content、type、Select-String；找文件用 file.find。自己的草稿、下载的东西放在 Kotone 的文件区（相对路径就是那里）。\

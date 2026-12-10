@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { openSettingsTab } from "./nav";
 import { screenshot } from "./screenshot.cjs";
 
 // 覆盖层的穿透层（ADR 074 第 2 期）：后端发来的标注（已经换算成这块屏上的逻辑像素）照着画——框、圆圈、箭头、短文字、高亮；
@@ -77,4 +78,71 @@ test("with nothing to show the passthrough page draws nothing and runs no animat
   await expect(page.getByTestId("danmaku-message")).toHaveCount(0);
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   expect(await page.evaluate(() => document.querySelectorAll("svg, [data-testid=danmaku-message]").length)).toBe(0);
+});
+
+test("media layer renders persistent stickers, solid masks, multiline text, and multi-track danmaku", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/#/overlay");
+
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  await page.evaluate(async (src) => {
+    const { showAnnotationsPreview, showMediaPreview } = await import("/src/lib/overlay.ts");
+    const { showDanmakuPreview } = await import("/src/lib/danmaku.ts");
+    const now = Date.now();
+    showAnnotationsPreview([
+      { id: 1, color: "#000000", expiresAtMs: 0, kind: "rect", x: 0, y: 0, w: 1280, h: 720, fill: "#000000", opacity: 0.75, strokeWidth: 0 },
+      { id: 2, color: "#FFFFFF", expiresAtMs: 0, kind: "text", x: 60, y: 60, text: "第一行\n第二行", fontSize: 28, background: "#111111" },
+    ]);
+    showMediaPreview([
+      { id: 3, color: "#FFC53D", expiresAtMs: 0, kind: "image", x: 240, y: 80, w: 800, h: 560, src, fit: "contain", caption: "猫猫护体，别怕！" },
+    ]);
+    showDanmakuPreview([
+      { id: 101, text: "第一条轨道", startedAtMs: now, expiresAtMs: now + 60_000, speedPxPerSec: 160, fontSize: 32, topOffsetPx: 80, color: "#FFFFFF", emote: "none", track: 0 },
+      { id: 102, text: "第二条轨道", startedAtMs: now, expiresAtMs: now + 60_000, speedPxPerSec: 160, fontSize: 32, topOffsetPx: 80, color: "#00E5FF", emote: "none", track: 1 },
+    ]);
+  }, tinyPng);
+
+  await expect(page.getByTestId("overlay-media")).toBeVisible();
+  await expect(page.getByTestId("overlay-media")).toHaveCSS("pointer-events", "none");
+  await expect(page.getByTestId("overlay-media-item")).toHaveCount(1);
+  await expect(page.getByTestId("overlay-media-item").locator("figcaption")).toHaveText("猫猫护体，别怕！");
+  await expect(page.locator('[data-kind="rect"]')).toHaveAttribute("fill", "#000000");
+  await expect(page.locator('[data-kind="text"] tspan')).toHaveCount(2);
+
+  const messages = page.getByTestId("danmaku-message");
+  await expect(messages).toHaveCount(2);
+  const firstBox = (await messages.nth(0).boundingBox())!;
+  const secondBox = (await messages.nth(1).boundingBox())!;
+  expect(secondBox.y).toBeGreaterThan(firstBox.y + firstBox.height - 2);
+
+  // 清空后贴图层与标注层完整卸载
+  await page.evaluate(async () => {
+    const { showAnnotationsPreview, showMediaPreview } = await import("/src/lib/overlay.ts");
+    const { showDanmakuPreview } = await import("/src/lib/danmaku.ts");
+    showAnnotationsPreview([]);
+    showMediaPreview([]);
+    showDanmakuPreview(null);
+  });
+  await expect(page.getByTestId("overlay-media")).toHaveCount(0);
+  await expect(page.getByTestId("overlay-annotations")).toHaveCount(0);
+  await expect(messages).toHaveCount(0);
+});
+
+test("overlay settings default to OBS-capturable and allow pinning monitor", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=never");
+  await openSettingsTab(page, "reply");
+  const section = page.getByTestId("overlay-settings");
+  await expect(section).toBeVisible();
+
+  const hideSwitch = page.getByTestId("overlay-hide-capture");
+  await expect(hideSwitch).toHaveAttribute("aria-checked", "false");
+  await hideSwitch.click();
+  await expect(hideSwitch).toHaveAttribute("aria-checked", "true");
+
+  const monitorTrigger = page.getByTestId("overlay-monitor-select");
+  await monitorTrigger.click();
+  await page.getByRole("option", { name: "始终固定在主显示器" }).click();
+
+  const saved = await page.evaluate(async () => (await import("/src/lib/ipc.ts")).getSettings());
+  expect(saved.output.overlay).toMatchObject({ hideFromCapture: true, monitor: "primary" });
 });

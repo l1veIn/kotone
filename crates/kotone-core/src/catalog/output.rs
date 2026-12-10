@@ -48,10 +48,12 @@ pub const GAME_CHAT_READ: &str = super::host::TOOL_GAME_CHAT_READ;
 pub const ASK: &str = "ask";
 /// 问玩家。
 pub const ASK_PLAYER: &str = "ask_player";
-/// 屏幕标注：画（ADR 074）。
+/// 屏幕标注/贴图：画（ADR 074）。
 pub const OVERLAY_DRAW: &str = "overlay.draw";
-/// 屏幕标注：清掉自己画的（ADR 074）。
+/// 屏幕标注/贴图：清掉在屏内容（ADR 074）。
 pub const OVERLAY_CLEAR: &str = "overlay.clear";
+/// 屏幕标注/贴图：列出当前在屏的覆盖层条目。
+pub const OVERLAY_LIST: &str = "overlay.list";
 
 /// `say` 的说明的前一半：伙伴以前那段（她的 `speak`，ADR 058 第 2 期起叫 `say`）。
 pub const SAY_FOR_HER: &str = "对玩家说话：text 会被原样念出来（只有这里的字会念，你的回复正文只显示在聊天窗口）。一两句口语，像打电话一样；说名字不说路径，网址只说网站名，不念代码、命令和编号，不用列表、Markdown 和表情。要讲的多时 text 只说一句结论，详细内容（步骤、要点、完整出装）写在 written 里：只显示在聊天窗口、不念。在通话入口里，这一步只调用 say 时说完这一轮就结束（没有下一步），所以要写的细节一定放进 written；在聊天窗口引导里调 say 只负责后台发声，不会结束本轮。";
@@ -84,7 +86,7 @@ pub fn say() -> Capability {
 pub fn danmaku() -> Capability {
     Capability::new(
         DANMAKU,
-        "在玩家屏幕上显示一句弹幕（不出声）。后台做事时要给玩家看一句话时用，例如同传的翻译。",
+        "在玩家屏幕上发一条弹幕（不出声，支持多轨并发，发出后立刻返回不阻塞）。适合局内实时提示、吐槽、同传翻译或任何想飘过屏幕的短句。",
         json!({"type": "object", "additionalProperties": false, "required": ["text"], "properties": {
             "text": {"type": "string", "minLength": 1, "maxLength": MAX_SAY_CHARS}
         }}),
@@ -188,15 +190,26 @@ pub fn ask_player() -> Capability {
 /// 不进截图。四出口（ADR 074 能力表）：伙伴（她的内置动作，桌面执行）、外部 Agent（工具服务交给桌面执行）、程序里 `draw{…}`，
 /// 插件桥标上（ADR 065 做好再接）。
 pub fn overlay_draw() -> Capability {
-    use crate::overlay::draw::{MAX_KEY_CHARS, MAX_SHAPES_PER_CALL, MAX_TEXT_CHARS};
-    use crate::overlay::limits::{DEFAULT_TTL_MS, MAX_SHAPES_PER_CALLER, MAX_TTL_MS};
+    use crate::overlay::draw::{
+        MAX_CAPTION_CHARS, MAX_KEY_CHARS, MAX_RADIUS_PX, MAX_SHAPES_PER_CALL, MAX_SRC_CHARS,
+        MAX_STROKE_PX, MAX_TEXT_CHARS, MAX_TEXT_PX, MIN_TEXT_PX,
+    };
+    use crate::overlay::limits::{DEFAULT_TTL_MS, TRUSTED_MAX_TTL_MS};
     Capability::new(
         OVERLAY_DRAW,
-        format!("在玩家屏幕上画标注给他看：框（rect）、圆圈（circle）、箭头（arrow）、短文字（text）、高亮（highlight，半透明填充），用来指路、标位置、圈重点。点击完全穿透、不抢焦点，几秒后自动消失（ttl_ms，缺省 {DEFAULT_TTL_MS}，最多 {MAX_TTL_MS}）；截图（game.look）里看不到。坐标都是 0–1 的比例：space = game 按前台游戏窗口（和 game.look 的截图同一个坐标：截图里在 (0.82, 0.91) 的东西就画在 (0.82, 0.91)），space = screen（缺省）按整块屏。rect / highlight 写 x, y（左上角）、w, h；circle 写 x, y（圆心）、r（按短的一边算）；arrow 写 x1, y1 → x2, y2；text 写 x, y、text（最多 {MAX_TEXT_CHARS} 字）。同时在屏最多 {MAX_SHAPES_PER_CALLER} 个（多了截掉），高亮一次最多盖住四分之一屏；压在避让区（例如小地图）上的不画，真要画在那里写 allow_in_avoid_zone = true。同一个 key 再画是原地换掉；结果里的 key 给 overlay.clear 用。游戏独占全屏时画不了（请玩家换无边框）。"),
+        format!("在玩家屏幕的原生透明覆盖层上画图形、实色遮罩、文字或贴图（含 PNG/JPG/WebP/GIF 动图）：点击完全穿透、不抢焦点，默认允许 OBS 录屏捕捉，绝不需要写 PowerShell/WinForms 弹窗。\n\
+支持图形 type：\n\
+- image：贴图/梗图护体（x, y, w, h, src；src 可直接填 http/https 图片链接或本地图片路径，Kotone 会自动安全下载缓存并渲染在独立媒体层；可选 fit: contain|cover|fill、opacity 0–1、radius 圆角、caption 底部配字）；\n\
+- rect：框或实色遮罩（x, y, w, h；不填 fill 为空心框，填 fill: \"#000000\" + opacity 可做恐怖游戏挡屏黑幕/半透明遮罩；可选 color、stroke_width、radius）；\n\
+- circle：圆圈（x, y, r；可选 color、fill、opacity、stroke_width）；\n\
+- arrow：箭头（x1, y1 → x2, y2；可选 color、stroke_width）；\n\
+- text：多行文字（x, y, text，最多 {MAX_TEXT_CHARS} 字 6 行；可选 color、font_size、background 底托色、opacity）；\n\
+- highlight：高亮区域（x, y, w, h；可选 color、opacity）。\n\
+坐标都是 0–1 归一化比例：space = screen（缺省）按整块屏，space = game 按前台游戏窗口。伙伴和玩家自动化支持大面积遮挡（最高 100%）、常驻显示（persistent = true 或 ttl_ms = 0，直到 overlay.clear 或全局停下热键清屏）以及一键开关切换（toggle = true 配合 key：已在屏上则立刻收起，不在屏上则画上去）。第三方插件仍受 25% 面积与 30 秒限制。同一个 key 再画是原地更新；压在避让区上默认跳过，需画在避让区写 allow_in_avoid_zone = true。"),
         json!({"type": "object", "additionalProperties": false, "required": ["shapes"], "properties": {
             "shapes": {"type": "array", "minItems": 1, "maxItems": MAX_SHAPES_PER_CALL, "items": {
                 "type": "object", "additionalProperties": false, "required": ["type"], "properties": {
-                    "type": {"enum": ["rect", "circle", "arrow", "text", "highlight"]},
+                    "type": {"enum": ["rect", "circle", "arrow", "text", "highlight", "image"]},
                     "x": {"type": "number", "minimum": 0, "maximum": 1},
                     "y": {"type": "number", "minimum": 0, "maximum": 1},
                     "w": {"type": "number", "minimum": 0, "maximum": 1},
@@ -206,12 +219,24 @@ pub fn overlay_draw() -> Capability {
                     "y1": {"type": "number", "minimum": 0, "maximum": 1},
                     "x2": {"type": "number", "minimum": 0, "maximum": 1},
                     "y2": {"type": "number", "minimum": 0, "maximum": 1},
-                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS}
+                    "text": {"type": "string", "minLength": 1, "maxLength": MAX_TEXT_CHARS},
+                    "src": {"type": "string", "minLength": 1, "maxLength": MAX_SRC_CHARS, "description": "image 专用：本地图片路径或 http/https 图片链接（PNG/JPG/WebP/GIF）"},
+                    "fit": {"enum": ["contain", "cover", "fill"], "description": "image 专用：适配方式，缺省 contain"},
+                    "caption": {"type": "string", "maxLength": MAX_CAPTION_CHARS, "description": "image 专用：底部配字"},
+                    "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "单图形颜色覆写 #RRGGBB"},
+                    "fill": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "rect / circle 实色填充 #RRGGBB"},
+                    "background": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "text 底部圆角背景色 #RRGGBB"},
+                    "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+                    "stroke_width": {"type": "number", "minimum": 0, "maximum": MAX_STROKE_PX},
+                    "font_size": {"type": "number", "minimum": MIN_TEXT_PX, "maximum": MAX_TEXT_PX},
+                    "radius": {"type": "number", "minimum": 0, "maximum": MAX_RADIUS_PX}
                 }}},
             "space": {"enum": ["screen", "game"], "description": "坐标按什么算：screen（缺省）整块屏，game 前台游戏窗口"},
-            "key": {"type": "string", "minLength": 1, "maxLength": MAX_KEY_CHARS, "description": "同一个 key 再画是原地换掉；缺省每次一组新的"},
-            "ttl_ms": {"type": "integer", "minimum": 1, "maximum": MAX_TTL_MS, "description": format!("多久后自动消失，缺省 {DEFAULT_TTL_MS}")},
-            "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "#RRGGBB，缺省琥珀色"},
+            "key": {"type": "string", "minLength": 1, "maxLength": MAX_KEY_CHARS, "description": "同一个 key 再画是原地更新；配合 toggle=true 可做一键开关"},
+            "ttl_ms": {"type": "integer", "minimum": 0, "maximum": TRUSTED_MAX_TTL_MS, "description": format!("多久后自动消失（毫秒），缺省 {DEFAULT_TTL_MS}；传 0 或 persistent=true 表示常驻不自动消失（仅伙伴/玩家）")},
+            "persistent": {"type": "boolean", "description": "true：常驻显示直到 overlay.clear 或全局停下热键（仅伙伴与玩家自动化可用）"},
+            "toggle": {"type": "boolean", "description": "true（需带 key）：如果该 key 已在屏上就立刻清掉，否则画上去，适合一键挡屏热键"},
+            "color": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "整组默认颜色 #RRGGBB，缺省琥珀色"},
             "allow_in_avoid_zone": {"type": "boolean", "description": "true：压在避让区（例如小地图）上也画；缺省 false"}
         }}),
         &["speaks-or-shows-text"],
@@ -222,17 +247,20 @@ pub fn overlay_draw() -> Capability {
         "drawn": {"type": "integer"},
         "truncated": {"type": "integer"},
         "skipped": {"type": "integer"},
-        "ttlMs": {"type": "integer"}
+        "ttlMs": {"type": "integer"},
+        "persistent": {"type": "boolean"},
+        "toggled": {"enum": ["on", "off"]},
+        "cleared": {"type": "integer"}
     }}))
     .open_to(true, true, true)
     .lua(&["draw"])
 }
 
-/// 目录里的“清掉标注”（ADR 074 第 2 期）：清掉调用方自己画的（按 key，或者全部）。出口同 [`overlay_draw`]，程序里 `clear()`。
+/// 目录里的“清掉标注/贴图”（ADR 074 第 2 期）：清掉覆盖层内容（按 key，或者全部）。出口同 [`overlay_draw`]，程序里 `clear()`。
 pub fn overlay_clear() -> Capability {
     Capability::new(
         OVERLAY_CLEAR,
-        "清掉你用 overlay.draw 画在屏幕上的标注：给 key 只清那一组，不给清掉你画的全部（别人画的不动）。到点会自己消失，不用每次都清。",
+        "清掉用 overlay.draw 画在屏幕上的标注或贴图：给 key 只清那一组，不给清掉你画的全部（伙伴主会话与后台子代理互通，可互清）。",
         json!({"type": "object", "additionalProperties": false, "properties": {
             "key": {"type": "string", "minLength": 1, "maxLength": crate::overlay::draw::MAX_KEY_CHARS}
         }}),
@@ -246,9 +274,37 @@ pub fn overlay_clear() -> Capability {
     .lua(&["clear"])
 }
 
-/// 覆盖层的屏幕标注（ADR 074 第 2 期）：登记在工具服务那一块（外部 Agent 经它调，`kotone_tools::service_tools`）。
+/// 目录里的“查看当前在屏覆盖层”：列出当前显示中的标注和贴图 key、数量、是否常驻与剩余时间。
+pub fn overlay_list() -> Capability {
+    Capability::new(
+        OVERLAY_LIST,
+        "列出当前在屏幕覆盖层上显示中的标注与贴图（key、数量、是否常驻、剩余毫秒数、图形类型）。可用于确认挡屏护体或标注是否正在显示。",
+        json!({"type": "object", "additionalProperties": false, "properties": {}}),
+        &[],
+        Route::Output,
+    )
+    .effect(Effect::Read)
+    .output(json!({"type": "object", "required": ["items"], "properties": {
+        "items": {"type": "array", "items": {
+            "type": "object",
+            "required": ["key", "owner", "count", "persistent", "kinds"],
+            "properties": {
+                "key": {"type": "string"},
+                "owner": {"type": "string"},
+                "count": {"type": "integer"},
+                "persistent": {"type": "boolean"},
+                "remainingMs": {"type": ["integer", "null"]},
+                "kinds": {"type": "array", "items": {"type": "string"}}
+            }
+        }}
+    }}))
+    .open_to(true, true, true)
+    .lua(&["has_drawing"])
+}
+
+/// 覆盖层的屏幕标注与贴图（ADR 074）：登记在工具服务那一块（外部 Agent 经它调，`kotone_tools::service_tools`）。
 pub fn overlay() -> Vec<Capability> {
-    vec![overlay_draw(), overlay_clear()]
+    vec![overlay_draw(), overlay_clear(), overlay_list()]
 }
 
 /// 出口这一期都关着的几个输出（目录里登记、程序里有简写）：叫伙伴、问玩家。外壳合成目录时接在电脑操作的原语后面。说一句、

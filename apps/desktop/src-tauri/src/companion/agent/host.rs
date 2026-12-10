@@ -222,12 +222,15 @@ impl BuiltinHost for DesktopBuiltins {
             kotone_agent::match_log::TOOL_MATCH_LOG => {
                 crate::companion::match_log::read(&self.app, arguments)
             }
-            // 屏幕标注（ADR 074 第 2 期，地基的覆盖层）：调用方是她（前台）或后台的事，各算各的上限
+            // 屏幕标注/贴图（ADR 074，地基的覆盖层）：主会话与后台子代理归属互通，可互查互清
             kotone_core::catalog::output::OVERLAY_DRAW => {
                 crate::foundation::overlay::annotations::draw(&self.app, &self.caller(), arguments)
             }
             kotone_core::catalog::output::OVERLAY_CLEAR => {
                 crate::foundation::overlay::annotations::clear(&self.app, &self.caller(), arguments)
+            }
+            kotone_core::catalog::output::OVERLAY_LIST => {
+                crate::foundation::overlay::annotations::list(&self.app, &self.caller())
             }
             // 卡片（第 4 步 6b，ADR 071：她当同传时 `card {key: "interpreter.match"}` 原地更新“这局的同传”）：只给后台的事（主会话的
             // 回答本来就在聊天里，目录里不给它）；记成“她”放的，带 key 的按这件后台的事分（下一次同传另起一张）

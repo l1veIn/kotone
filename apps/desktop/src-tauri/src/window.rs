@@ -31,12 +31,25 @@ pub(crate) fn hide_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
 /// （原来在语音输入的输入条 `overlay.rs` 里，带着输入条自己的降级规则；输入条删掉以后只留通用的这一段，ADR 056。）
 #[cfg(windows)]
 fn set_visible<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, visible: bool) {
+    sync_window_visible(win, move || visible);
+}
+
+/// 在 UI 线程上根据实时状态回调 `should_show` 同步原生窗口与 WebView2 控制器显隐，
+/// 避免多线程并发调用 `set_layer(true)` / `set_layer(false)` 时因投递顺序错乱把窗口卡死在隐藏状态。
+#[cfg(windows)]
+pub(crate) fn sync_window_visible<R: tauri::Runtime, F>(
+    win: &tauri::WebviewWindow<R>,
+    should_show: F,
+) where
+    F: FnOnce() -> bool + Send + 'static,
+{
     let window = win.clone();
     let _ = win.with_webview(move |webview| unsafe {
         use windows::core::BOOL;
         use windows::Win32::UI::WindowsAndMessaging::{
             IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOWNA,
         };
+        let visible = should_show();
         let _ = (|| -> windows::core::Result<bool> {
             let hwnd = window
                 .hwnd()
@@ -57,6 +70,20 @@ fn set_visible<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, visible: bool) 
             Ok(true)
         })();
     });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn sync_window_visible<R: tauri::Runtime, F>(
+    win: &tauri::WebviewWindow<R>,
+    should_show: F,
+) where
+    F: FnOnce() -> bool + Send + 'static,
+{
+    if should_show() {
+        let _ = win.show();
+    } else {
+        let _ = win.hide();
+    }
 }
 
 /// 玩家自己要打开窗口时（正常启动、托盘、第二个实例、点消息提示）：显示、取消最小化、拿到前面，
@@ -121,25 +148,68 @@ fn hide_window<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     let _ = win.hide();
 }
 
-/// 不进截图（`WDA_EXCLUDEFROMCAPTURE`：自己的截图识别、录屏软件的整屏捕获都看不到它；游戏捕获照常只录游戏）。
-/// 盖在游戏上的悬浮窗用它（她看屏幕、截图识别时不会把它认进去）。原来在覆盖层（`overlay_layer.rs`）里，覆盖层去掉了
-/// （ADR 043 D7），挪到这里。
-pub(crate) fn exclude_from_capture(window: &tauri::WebviewWindow) {
+/// 控制窗口是否被录屏/截屏排除（`WDA_EXCLUDEFROMCAPTURE` vs `WDA_NONE`）。
+///
+/// Windows 要求 `SetWindowDisplayAffinity` 在窗口所属线程（主线程）调用，因此统一经 `run_on_main_thread` 投递；
+/// 默认覆盖层允许被 OBS 捕捉（`excluded = false`），仅当玩家开启「防录屏隐藏覆盖层」或琴音自己 `game.look` 截图瞬间设为 `true`。
+pub(crate) fn set_capture_excluded(window: &tauri::WebviewWindow, excluded: bool) {
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-        };
-        // SAFETY: hwnd 来自活着的 Tauri 窗口；失败（老系统）只是截图里会有它，不影响显示。
-        unsafe {
-            let _ = SetWindowDisplayAffinity(
-                windows::Win32::Foundation::HWND(hwnd.0),
-                WDA_EXCLUDEFROMCAPTURE,
-            );
-        }
+    {
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            apply_capture_affinity_on_main_thread(&win, excluded);
+        });
     }
     #[cfg(not(windows))]
-    let _ = window;
+    let _ = (window, excluded);
+}
+
+/// 同步版本：在主线程设置显示亲和性并等待完成（最多 120ms），供 `game.look` 截图前短暂避开覆盖层使用。
+pub(crate) fn set_capture_excluded_sync(window: &tauri::WebviewWindow, excluded: bool) -> bool {
+    #[cfg(windows)]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let win = window.clone();
+        if window
+            .run_on_main_thread(move || {
+                let ok = apply_capture_affinity_on_main_thread(&win, excluded);
+                let _ = tx.send(ok);
+            })
+            .is_err()
+        {
+            return false;
+        }
+        rx.recv_timeout(std::time::Duration::from_millis(120))
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, excluded);
+        false
+    }
+}
+
+#[cfg(windows)]
+fn apply_capture_affinity_on_main_thread(window: &tauri::WebviewWindow, excluded: bool) -> bool {
+    let Ok(hwnd) = window.hwnd() else {
+        return false;
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    let affinity = if excluded {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: hwnd 来自活着的 Tauri 窗口且当前已在窗口所属 UI 线程执行。
+    unsafe { SetWindowDisplayAffinity(windows::Win32::Foundation::HWND(hwnd.0), affinity).is_ok() }
+}
+
+/// 兼容旧入口：排除出截屏。
+#[allow(dead_code)]
+pub(crate) fn exclude_from_capture(window: &tauri::WebviewWindow) {
+    set_capture_excluded(window, true);
 }
 
 /// 把 WebView2 收敛为桌面应用壳：关闭右键浏览器菜单、开发者工具和浏览器快捷键。

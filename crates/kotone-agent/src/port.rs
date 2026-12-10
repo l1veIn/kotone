@@ -500,6 +500,7 @@ impl<H: BuiltinHost> Runner<H> {
             // 卡片（第 4 步 6b，ADR 071：她当同传时原地更新“这局的同传”）：交给桌面记进会话（谁放的、哪件后台的事）
             kotone_core::catalog::output::OVERLAY_DRAW
             | kotone_core::catalog::output::OVERLAY_CLEAR
+            | kotone_core::catalog::output::OVERLAY_LIST
             | kotone_core::catalog::output::CARD => self.host.builtin(name, arguments).await,
             TOOL_ASK if self.scope != Scope::Game => {
                 return ToolOutcome::error("reply.ask 只在通话里用；在聊天窗口里直接在回复里问玩家")

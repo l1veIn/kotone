@@ -20,7 +20,7 @@ use tauri::{AppHandle, Manager};
 
 use super::speech::{Granted, SpeechRuntime, Turn, Unspoken};
 use super::voice;
-use crate::foundation::overlay::danmaku::{self, HideOnDrop, SlotGuard};
+use crate::foundation::overlay::danmaku::{self, SlotGuard};
 
 /// 谁要说（决定在说话队列里排哪、能不能被掐掉、多久不用说了）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,9 +207,10 @@ pub async fn deliver_with(
         kinds
     };
     let use_voice = delivery.contains(&DeliveryKind::Voice);
+    let with_danmaku = delivery.contains(&DeliveryKind::Danmaku);
     if !use_voice {
-        // 弹幕不排说话队列（它不出声）；记进最近的输出（ADR 073 第 2 期：谁发的、发没发出去）
-        if delivery.contains(&DeliveryKind::Danmaku) {
+        // 弹幕不排说话队列、也不等待飘完（发后即忘，多轨并发）；记进最近的输出（ADR 073 第 2 期）
+        if with_danmaku {
             let shown = danmaku::deliver(app, &text, &current_style(app), &cancel).await;
             let status = match &shown {
                 Ok(()) => OutputStatus::Delivered,
@@ -221,47 +222,42 @@ pub async fn deliver_with(
         }
         return Ok(delivery);
     }
-    // 语音 + 弹幕：先等弹幕位置（前一条弹幕飘完），字和声音一起出来
-    let slot = reserve_danmaku(app, &delivery, &cancel).await?;
     let runtime = runtime(app)?;
-    let offer = by.offer(text.clone(), slot.is_none());
+    let offer = by.offer(text.clone(), !with_danmaku);
     let fallback = offer.fallback;
     let granted = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("提醒已取消".into()),
         granted = runtime.take_turn(offer) => granted,
     };
-    speak_and_show(app, granted, &text, slot, fallback, &cancel, None).await?;
+    speak_and_show(app, granted, &text, with_danmaku, fallback, &cancel, None).await?;
     Ok(delivery)
 }
 
-/// 要出弹幕的就先等弹幕位置（前一条飘完），不出的返回 None。她整段念的话在排说话队列以前先拿。
+/// 兼容旧签名：弹幕已改为多轨发后即忘，无需提前占锁阻塞说话队列。
 pub async fn reserve_danmaku(
-    app: &AppHandle,
-    kinds: &[DeliveryKind],
-    cancel: &CancellationToken,
+    _app: &AppHandle,
+    _kinds: &[DeliveryKind],
+    _cancel: &CancellationToken,
 ) -> Result<Option<SlotGuard>, String> {
-    if !kinds.contains(&DeliveryKind::Danmaku) {
-        return Ok(None);
-    }
-    danmaku::take_slot(app, cancel).await.map(Some)
+    Ok(None)
 }
 
-/// 已经拿到了这一轮再交付（她整段念的话：先排到她、再把字显示在气泡上，字和声音一起出来）。要出弹幕的 `slot` 是
-/// 排说话队列以前先拿好的弹幕位置（[`reserve_danmaku`]）。
+/// 已经拿到了这一轮再交付（她整段念的话：先排到她、再把字显示在气泡上，字和声音一起出来）。
 pub async fn deliver_in_turn_mirrored(
     app: &AppHandle,
     turn: Turn,
-    slot: Option<SlotGuard>,
+    _slot: Option<SlotGuard>,
     kinds: Vec<DeliveryKind>,
     mirror_device: Option<String>,
 ) -> Result<Vec<DeliveryKind>, String> {
     let text = turn.text().to_string();
+    let with_danmaku = kinds.contains(&DeliveryKind::Danmaku);
     speak_and_show(
         app,
         Ok(Granted::Turn(turn)),
         &text,
-        slot,
+        with_danmaku,
         true,
         &CancellationToken::default(),
         mirror_device,
@@ -284,31 +280,23 @@ pub async fn her_stream_turn(app: &AppHandle) -> Result<Turn, Unspoken> {
         .await
 }
 
-/// 说（拿到一轮的话）、显示弹幕（在拿好的弹幕位置上）、说不出来改弹幕（排弹幕位置；调用方标了 `fallback` 才改，ADR 061）、
-/// 等弹幕飘完。说完先让出这一轮，再等弹幕（弹幕不排说话队列）。
+/// 说（拿到一轮的话）、发弹幕（发后即忘、不阻塞也不卡住下一条）、说不出来改弹幕（调用方标了 `fallback` 才改，ADR 061）。
 async fn speak_and_show(
     app: &AppHandle,
     granted: Result<Granted, Unspoken>,
     own_text: &str,
-    slot: Option<SlotGuard>,
+    with_danmaku: bool,
     fallback_to_danmaku: bool,
     cancel: &CancellationToken,
     mirror_device: Option<String>,
 ) -> Result<(), String> {
     let style = current_style(app);
     let mut errors = Vec::new();
-    let mut shown: Option<HideOnDrop> = None;
     let mut fallback: Option<String> = None;
-    let show_on_slot = |text: &str, shown: &mut Option<HideOnDrop>, errors: &mut Vec<String>| {
-        if let Some(slot) = &slot {
-            match slot.show(app, text, &style) {
-                Ok(id) => {
-                    *shown = Some(HideOnDrop {
-                        app: app.clone(),
-                        id,
-                    })
-                }
-                Err(error) => errors.push(error),
+    let fire_danmaku = |text: &str, errors: &mut Vec<String>| {
+        if with_danmaku {
+            if let Err(error) = danmaku::enqueue(app, text, &style) {
+                errors.push(error);
             }
         }
     };
@@ -318,8 +306,8 @@ async fn speak_and_show(
         | Err(Unspoken::Dropped(kotone_core::output::Dropped::Replaced)) => return Ok(()),
         Err(unspoken) => {
             errors.push(format!("语音未完成：{}", unspoken.reason()));
-            if slot.is_some() {
-                show_on_slot(own_text, &mut shown, &mut errors);
+            if with_danmaku {
+                fire_danmaku(own_text, &mut errors);
             } else if fallback_to_danmaku && unspoken.falls_back() {
                 fallback = Some(own_text.to_string());
             }
@@ -341,11 +329,11 @@ async fn speak_and_show(
         }
         Ok(Granted::Turn(turn)) => {
             let text = turn.text().to_string();
-            if slot.is_some() {
+            if with_danmaku {
                 if turn.stop_token().is_cancelled() {
                     return Err("提醒输出已停止".into());
                 }
-                show_on_slot(&text, &mut shown, &mut errors);
+                fire_danmaku(&text, &mut errors);
             }
             let result = match voice::speaker_and_request(app, &text) {
                 Ok((speaker, request)) => {
@@ -357,31 +345,21 @@ async fn speak_and_show(
                 }
                 Err(error) => Err(Unspoken::Failed(error)),
             };
-            // 说完就让出这一轮（弹幕接着飘，占着弹幕位置、不占说话队列）
+            // 说完就让出这一轮（弹幕已异步飘屏，不再傻等飘完）
             turn.finish(&result);
             match result {
                 Ok(()) => {}
                 Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
                 Err(unspoken) => {
                     errors.push(format!("语音未完成：{}", unspoken.reason()));
-                    if slot.is_none() && fallback_to_danmaku && !cancel.is_cancelled() {
+                    if !with_danmaku && fallback_to_danmaku && !cancel.is_cancelled() {
                         fallback = Some(text);
                     }
                 }
             }
         }
     }
-    if let (Some(shown), Some(slot)) = (&shown, &slot) {
-        // 等弹幕真的飘完（窗口那边说飘完了，或者到期）；清屏时提前结束
-        match slot.wait(app, shown.id, cancel).await {
-            Ok(()) => {}
-            Err(error) if cancel.is_cancelled() => return Err(error),
-            Err(_) => {}
-        }
-    }
-    drop(slot);
     if let Some(text) = fallback {
-        // 说不出来改弹幕：也排唯一的弹幕位置（前一条飘完才轮到）
         if let Err(error) = danmaku::deliver(app, &text, &style, cancel).await {
             if cancel.is_cancelled() {
                 return Err(error);
