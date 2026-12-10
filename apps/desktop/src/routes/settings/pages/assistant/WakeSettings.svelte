@@ -27,7 +27,7 @@
     permissionMode: "full",
   };
   const wake = $derived<WakeConfig>($settingsStore?.assistant?.wake ?? {
-    enabled: false, phrase: "qinyin-qinyin", sensitivity: "normal", ack: "voice", noSpeechTimeoutMs: 5000,
+    enabled: false, phrase: "nihao-qinyin", sensitivity: "normal", ack: "voice", noSpeechTimeoutMs: 5000,
     channelShare: defaultChannelShare,
   });
   const channelShare = $derived<ChannelShareWakeConfig>({
@@ -40,7 +40,7 @@
   let progress = $state<WakeModelProgress | null>(null);
   let downloading = $state(false);
   // i18n-ignore-start：唤醒词是玩家要说的话
-  const phraseLabel = $derived(wakePhrases.find((p) => p.value === wake.phrase)?.label ?? "琴音琴音");
+  const phraseLabel = $derived(wakePhrases.find((p) => p.value === wake.phrase)?.label ?? "你好琴音");
   // i18n-ignore-end
   // 唤醒词跟着角色走：只有没改过名字和唤醒词的琴音用这里的预置唤醒词，其他角色用自己在「角色」里设的。
   let role = $state<RoleInfo | null>(null);

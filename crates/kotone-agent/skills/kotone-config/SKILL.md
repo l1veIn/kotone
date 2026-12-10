@@ -62,7 +62,7 @@ description: 帮玩家把 Kotone 配置好：语音识别、文字识别、她�
 - **热键**只在 **「设置 → 热键」** 一页改。先 `hotkeys.status`：查看每个热键现在的键、存在哪个字段、有没有冲突（呼叫键命令是 `kotone.call`，停下热键命令是 `kotone.stop`）；改之前用 `hotkeys.conflicts` `{key, except: ...}` 查冲突，没冲突再 `settings.update` 对应字段。呼叫键默认 `Ctrl+Backquote`（Ctrl + ~；单独的 ~ 容易和游戏常用战斗键冲突，别推荐）。停下热键默认 `Ctrl+Shift+F12`，语音输入法的说话键默认 `CapsLock`（与地基「语音识别」是两回事）。
 - 快捷指令（按一下替玩家跟你说一句）和运行自动化的热键都在热键表 `hotkeys.bindings` 里（看 `settings.describe "热键表"`）。热键本身不再单独弹窗确认：玩家只能绑“叫她”或“运行一条自动化”，自动化调的工具由玩家在「自动化」页允许。
 - **呼叫以后怎么听**（`assistant.callMode`，在 **「琴音 → 唤醒」**）：**自动**（`auto`，新装默认：点一下 = 说一句就走，按住超过 `hotkeys.holdMs` = 按住说话）/ **按住说话**（`hold`）/ **说一句就走**（`one-shot`）/ **录音笔**（`dictation`）/ **一直听**（`call`，接通通话；单条呼叫键的 `mode` 里写 `continuous`）。
-- **语音唤醒**（在 **「琴音 → 唤醒 → 语音唤醒」**）：先 `wake.model.download`（约 5 MB），再 `settings.update` `assistant.wake.enabled: true`。唤醒词默认“琴音琴音”，角色可以有自己的（`roles.update` 的 `wake`）。麦克风会一直开着（只在本机检测），建议戴耳机。
+- **语音唤醒**（在 **「琴音 → 唤醒 → 语音唤醒」**）：先 `wake.model.download`（约 5 MB），再 `settings.update` `assistant.wake.enabled: true`。唤醒词默认“你好琴音”，角色可以有自己的（`roles.update` 的 `wake`）。麦克风会一直开着（只在本机检测），建议戴耳机。
 - **频道共享唤醒**（在 **「琴音 → 唤醒 → 频道共享」**）：用于在开黑软件里识别队友语音频道里的唤醒词，听到后响应并可把她的声音镜像输出到虚拟播放设备。用 `settings.describe "channelShare"` 核实具体字段：`assistant.wake.channelShare.enabled`（开关）、`processes`（监听的语音软件进程列表，如 `KOOK.exe`、`Discord.exe`、`YY.exe`）、`mirrorOutputDevice`（镜像输出设备，空 = 自动优先挑选 `CABLE Input`，`none` = 仅自己耳机播放）、`permissionMode`（队友呼叫权限：`full` 全权模式 / `chat-only` 安全档仅对话查询）。只在本机检测唤醒词，修改前先向玩家确认再 `settings.update`。
 - **管理员身份**：游戏里按呼叫键、往游戏里打字没反应，用 `elevation.status` 看是不是游戏以管理员身份运行而 Kotone 不是。“启动时以管理员身份运行”（`runAsAdminOnStart`，默认开）下次启动生效；现在就要用 `elevation.restart`（Windows 会问一次）。
 - **生效方式**：改完看结果里的 `effects`：要重新加载本地识别时问玩家要不要现在 `hearing.load`；要重启 Kotone 时问要不要 `app.restart`。不要不问就做。

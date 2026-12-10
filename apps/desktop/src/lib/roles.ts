@@ -55,7 +55,7 @@ const preview: { current: string; roles: Omit<RoleInfo, "wakeCheck" | "current">
   ],
 };
 function previewView(r: Omit<RoleInfo, "wakeCheck" | "current">): RoleInfo {
-  const text = r.wake.text || (r.id === DEFAULT_ROLE && r.name === "琴音" ? "琴音琴音" : [...r.name].length === 2 ? r.name + r.name : r.name);
+  const text = r.wake.text || (r.id === DEFAULT_ROLE && r.name === "琴音" ? "你好琴音" : [...r.name].length === 2 ? r.name + r.name : r.name);
   // i18n-ignore-end
   return { ...r, wakeCheck: previewCheck(text, r.wake.readings), current: r.id === preview.current };
 }

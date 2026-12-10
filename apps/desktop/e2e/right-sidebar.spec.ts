@@ -41,7 +41,7 @@ const PLAYING = {
   tabs: [MUSIC_TAB], activeTab: MUSIC_TAB.id, notice: null,
 };
 
-async function openChat(page: Page, options: { empty?: boolean } = {}) {
+async function openChat(page: Page, options: { empty?: boolean; openSidebar?: boolean } = {}) {
   await page.route("**/__sidebar-test", (route) => route.fulfill({
     contentType: "text/html", body: '<!doctype html><html><body><div id="app"></div></body></html>',
   }));
@@ -122,6 +122,11 @@ async function openChat(page: Page, options: { empty?: boolean } = {}) {
   await expect(page.getByTestId("assistant-chat")).toBeVisible();
   // 对话读进来之后再发事件（不然 subagent 事件到的时候还没有当前对话）
   if (!options.empty) await expect(page.getByTestId("agent-answer").last()).toHaveText("好呀，开始吧。");
+  if (options.openSidebar) {
+    const toggle = page.getByTestId("right-sidebar-toggle");
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await expect(page.getByTestId("right-sidebar")).toBeVisible();
+  }
 }
 
 const calls = (page: Page, command: string) =>
@@ -133,9 +138,13 @@ test("the sidebar opens and closes and remembers it; task and browser cards foll
   await openChat(page);
   const sidebar = page.getByTestId("right-sidebar");
   const toggle = page.getByTestId("right-sidebar-toggle");
-  // 宽窗口默认开着；没打开网页时告诉玩家可以放歌、上网查
+  // 宽窗口默认收起，避免占聊天空间；点按钮展开并记住，再次打开依然展开
+  await expect(sidebar).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
   await expect(sidebar).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(await page.evaluate(() => localStorage.getItem("kotone.chat.rightSidebar"))).toBe("open");
   await expect(page.getByTestId("sidebar-browser-card")).toHaveAttribute("data-browser-state", "closed");
   await expect(page.getByTestId("sidebar-browser-hint")).toHaveText("让她上网查东西，页面会在这里出现。");
   await expect(page.getByTestId("sidebar-tasks-empty")).toBeVisible();
@@ -189,7 +198,7 @@ test("the sidebar opens and closes and remembers it; task and browser cards foll
 
 test("the web tab reports where the page goes; the cards tab, dialogs and leaving the chat hide it", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   await page.evaluate((s) => window.sidebarTest.browser(s), PLAYING);
   // 网页卡片上的“展开” = 切到“网页”标签
   await page.getByTestId("sidebar-browser-expand").click();
@@ -265,7 +274,7 @@ test("the web tab reports where the page goes; the cards tab, dialogs and leavin
 
 test("a task in the sidebar opens in place to show its result and steps; a small button jumps to the chat card", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   await page.evaluate((T) => {
     window.sidebarTest.process = [
       { role: "user", text: "<player-request>帮我放首歌</player-request>\n在右侧栏的浏览器里放《雨爱》。", source: "agent-task:1", atMs: T },
@@ -303,7 +312,7 @@ test("a task in the sidebar opens in place to show its result and steps; a small
 
 test("a browser that could not open says why and offers a retry", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   const reason = "浏览器没能打开：WebView2 报错 0x80070057（参数错误）";
   await page.evaluate((error) => window.sidebarTest.browser({ open: false, error }), reason);
   const card = page.getByTestId("sidebar-browser-card");
@@ -376,7 +385,7 @@ test("narrow window: the sidebar starts closed, opens over the chat and never sc
 
 test("drag the divider to resize the sidebar (remembered), double-click to reset; cards flow into 1–3 columns", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1700, height: 900 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   const sidebar = page.getByTestId("right-sidebar");
   const cards = page.getByTestId("sidebar-cards");
   await expect(sidebar).toHaveAttribute("data-width", "420");
@@ -441,7 +450,7 @@ test("drag the divider to resize the sidebar (remembered), double-click to reset
 
 test("tabs: the choice is remembered; a handover switches to the web tab", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   // 没打开网页时“网页”也能点：有地址栏，可以自己输入
   await page.getByTestId("sidebar-tab-web").click();
   await expect(page.getByTestId("browser-panel-empty")).toBeVisible();
@@ -464,7 +473,7 @@ test("tabs: the choice is remembered; a handover switches to the web tab", async
 
 test("browser tabs and address bar: select, close, new tab, navigate, stop; dismissible notice", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   await page.evaluate(({ s, guide }) => window.sidebarTest.browser({ ...s, tabs: [...s.tabs, guide] }), { s: PLAYING, guide: GUIDE_TAB });
   await page.getByTestId("sidebar-tab-web").click();
   const tabs = page.getByTestId("browser-tab");
@@ -520,7 +529,7 @@ test("browser tabs and address bar: select, close, new tab, navigate, stop; dism
 
 test("fullscreen fills the window (button, Esc) and follows the page's own fullscreen", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   await page.evaluate((s) => window.sidebarTest.browser(s), PLAYING);
   await page.getByTestId("sidebar-tab-web").click();
   await expect.poll(async () => (await lastBounds(page))?.visible).toBe(true);
@@ -601,7 +610,7 @@ test("settings: clearing the browser login asks first", async ({ page }) => {
 
 test("settings: the browser has its own section; switching it off hides the web tab and saves browser.enabled", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 860 });
-  await openChat(page);
+  await openChat(page, { openSidebar: true });
   await page.evaluate((s) => window.sidebarTest.browser(s), PLAYING);
   await expect(page.getByTestId("sidebar-tab-web")).toBeVisible();
   await expect(page.getByTestId("sidebar-browser-card")).toHaveAttribute("data-browser-state", "open");

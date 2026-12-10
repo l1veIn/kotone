@@ -462,8 +462,8 @@ pub const FIELDS: &[Field] = &[
         "assistant.wake.phrase",
         "唤醒词",
         "琴音 → 唤醒 → 语音唤醒",
-        "喊哪一句叫醒她（要先开 assistant.wake.enabled），缺省“琴音琴音”。",
-        &[("qinyin-qinyin", "琴音琴音"), ("nihao-qinyin", "你好琴音")],
+        "喊哪一句叫醒她（要先开 assistant.wake.enabled），缺省“你好琴音”。",
+        &[("nihao-qinyin", "你好琴音"), ("qinyin-qinyin", "琴音琴音")],
         NOW,
     ),
     f(

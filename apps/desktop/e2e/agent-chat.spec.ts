@@ -929,9 +929,8 @@ test("chat stream light-item folding: live / after_turn / expand / hide, manual 
     // i18n-ignore-end
   }, T);
 
-  // 默认 live 模式：历史 5 条折成 1 条胶囊（前 3 类 + 其他 1），尾段 4 条折前 2 条 + 露出最后 2 条
-  const quick = page.getByTestId("chat-stream-fold-quick");
-  await expect(quick).toHaveAttribute("data-value", "live");
+  // 默认 live 模式：历史 5 条折成 1 条胶囊（前 3 类 + 其他 1），尾段 4 条折前 2 条 + 露出最后 2 条；顶栏不再重复摆快捷下拉
+  await expect(page.getByTestId("chat-stream-fold-quick")).toHaveCount(0);
   const groups = page.getByTestId("folded-stream-group");
   await expect(groups).toHaveCount(2);
   await expect(groups.nth(0).getByTestId("folded-stream-toggle")).toContainText("5 条局内记录（出装提醒 2 · 语音输入 1 · 资源提醒 1 · 其他 1）");
@@ -964,26 +963,28 @@ test("chat stream light-item folding: live / after_turn / expand / hide, manual 
   await groups.nth(1).getByTestId("folded-stream-toggle").click();
   await expect(groups.nth(1)).toHaveAttribute("data-expanded", "false");
 
+  const switchFoldInSettings = async (optionName: RegExp | string, expectedValue: string) => {
+    await openSettingsTab(page, "chat");
+    const select = page.getByTestId("chat-stream-fold");
+    await select.click();
+    await page.getByRole("option", { name: optionName }).click();
+    await expect(select).toHaveAttribute("data-value", expectedValue);
+    await page.getByTestId("sidebar-conversations").getByText("上次的对话").click();
+  };
+
   // 切到 after_turn：历史段仍折成 1 条胶囊，尾段 5 条全部展开
-  await quick.click();
-  await page.getByRole("option", { name: /稍后收纳/ }).click();
-  await expect(quick).toHaveAttribute("data-value", "after_turn");
+  await switchFoldInSettings(/回复后收纳|稍后收纳/, "after_turn");
   await expect(groups).toHaveCount(1);
   await expect(page.locator('[data-testid="push-item"][data-key="tail-1"]')).toBeVisible();
   await expect(page.locator('[data-testid="push-item"][data-key="tail-5"]')).toBeVisible();
 
   // 切到 expand：全部展开，没有折叠胶囊
-  await quick.click();
-  await page.getByRole("option", { name: /全部展开/ }).click();
-  await expect(quick).toHaveAttribute("data-value", "expand");
+  await switchFoldInSettings(/全部展开/, "expand");
   await expect(groups).toHaveCount(0);
   await expect(page.locator('[data-testid="push-item"][data-key="item-1"]')).toBeVisible();
 
-  // 切到 hide：轻流水全部隐藏，主内容（失败卡、回执、对话）照常保留，顶栏醒目标出“已隐藏轻流水”
-  await quick.click();
-  await page.getByRole("option", { name: /已隐藏轻流水/ }).click();
-  await expect(quick).toHaveAttribute("data-value", "hide");
-  await expect(quick).toContainText("已隐藏轻流水");
+  // 切到 hide：轻流水全部隐藏，主内容（失败卡、回执、对话）照常保留
+  await switchFoldInSettings(/隐藏/, "hide");
   await expect(groups).toHaveCount(0);
   await expect(page.locator('[data-testid="push-item"][data-key="item-1"]')).toHaveCount(0);
   await expect(page.locator('[data-testid="push-item"][data-key="tail-5"]')).toHaveCount(0);
@@ -991,13 +992,7 @@ test("chat stream light-item folding: live / after_turn / expand / hide, manual 
   await expect(page.locator('[data-testid="push-item"][data-key="cfg-1"]')).toBeVisible();
   await expect(page.getByTestId("agent-answer").filter({ hasText: "还有两分钟。" })).toBeVisible();
 
-  // 与「设置 → 聊天」双向同步：打开设置看到当前是 hide，改回 live 后回到聊天恢复 live 折叠
-  await openSettingsTab(page, "chat");
-  await expect(page.getByTestId("chat-stream-fold")).toHaveAttribute("data-value", "hide");
-  await page.getByTestId("chat-stream-fold").click();
-  await page.getByRole("option", { name: "实时收纳（默认）" }).click();
-  await expect(page.getByTestId("chat-stream-fold")).toHaveAttribute("data-value", "live");
-  await page.getByTestId("sidebar-conversations").getByText("上次的对话").click();
-  await expect(quick).toHaveAttribute("data-value", "live");
+  // 在「设置 → 聊天」改回 live 后回到聊天恢复 live 折叠
+  await switchFoldInSettings("实时收纳（默认）", "live");
   await expect(groups).toHaveCount(2);
 });

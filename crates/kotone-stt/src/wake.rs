@@ -158,28 +158,126 @@ pub fn download_kws_model(progress: crate::download::Progress<'_>) -> Result<(),
     }
 }
 
-/// 预置唤醒词：(配置值, 显示名, token 序列)。
+/// 预置唤醒词：(配置值, 显示名, 标准 token 序列)。
 pub const PHRASES: &[(&str, &str, &str)] = &[
-    ("qinyin-qinyin", "琴音琴音", "q ín y īn q ín y īn"),
     ("nihao-qinyin", "你好琴音", "n ǐ h ǎo q ín y īn"),
+    ("qinyin-qinyin", "琴音琴音", "q ín y īn q ín y īn"),
 ];
 
-/// 灵敏度 → (keywords_threshold, keywords_score)。阈值越低越容易触发。
+/// 预置唤醒词的近音 / 变调容错变体（同标签多行喂给 sherpa-onnx KWS，缓解 3.3M 拼音模型对
+/// 双上声变调 nǐ hǎo → ní hǎo、前后鼻音 ín/íng、īn/īng 及口语轻重音的漏检）。
+const PHRASE_VARIANTS: &[(&str, &[&str])] = &[
+    (
+        "nihao-qinyin",
+        &[
+            "n ǐ h ǎo q ín y īn",
+            "n í h ǎo q ín y īn",
+            "n ǐ h ǎo q íng y īn",
+            "n í h ǎo q íng y īn",
+            "n ǐ h ǎo q ín y īng",
+            "n í h ǎo q ín y īng",
+            "n ǐ h ǎo q ǐng y īn",
+            "n í h ǎo q ǐng y īn",
+        ],
+    ),
+    (
+        "qinyin-qinyin",
+        &[
+            "q ín y īn q ín y īn",
+            "q íng y īn q íng y īn",
+            "q ín y īng q ín y īng",
+            "q íng y īn q ín y īn",
+            "q ín y īn q íng y īn",
+            "q ín y īn q ín y ín",
+        ],
+    ),
+];
+
+/// 灵敏度 → (keywords_threshold, keywords_score)。阈值越低、score 越高越容易触发。
+/// 针对 WenetSpeech 3.3M 低先验唤醒词抬高默认 boost，避免在束搜索阶段被过早剪枝。
 pub fn sensitivity_params(sensitivity: &str) -> (f32, f32) {
     match sensitivity {
-        "low" => (0.35, 1.0),
-        "high" => (0.15, 1.5),
-        _ => (0.25, 1.0),
+        "low" => (0.28, 1.3),
+        "high" => (0.12, 2.2),
+        _ => (0.20, 1.8),
     }
 }
 
-/// 给 KWS 的关键词文本（每行一个：`tokens @显示名`）。
+/// 给 KWS 的关键词文本（每个预置唤醒词展开为多行近音容错：`tokens @显示名`）。
 pub fn keywords_text(phrase: &str) -> Result<String, String> {
-    PHRASES
+    let (_, label, primary) = PHRASES
         .iter()
         .find(|(id, _, _)| *id == phrase)
-        .map(|(_, label, tokens)| format!("{tokens} @{label}\n"))
-        .ok_or_else(|| format!("未知的唤醒词：{phrase}"))
+        .ok_or_else(|| format!("未知的唤醒词：{phrase}"))?;
+    let fallback = [*primary];
+    let variants = PHRASE_VARIANTS
+        .iter()
+        .find(|(id, _)| *id == phrase)
+        .map(|(_, list)| *list)
+        .unwrap_or(&fallback);
+    let mut out = String::new();
+    for tokens in variants {
+        out.push_str(tokens);
+        out.push_str(" @");
+        out.push_str(label);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// 按显示名查预置唤醒词的多行容错关键词（角色系统默认“你好琴音 / 琴音琴音”复用同一份容错表）。
+pub fn keywords_text_for_label(label: &str) -> Option<String> {
+    let (id, _, _) = PHRASES.iter().find(|(_, l, _)| *l == label.trim())?;
+    keywords_text(id).ok()
+}
+
+/// 仅作用于 KWS 检测副本的轻量平滑自动增益（不动原始录音与 ASR 音频）：
+/// 动圈麦 / 远距离说话 + 关闭系统 AGC 时原始电平偏低，平滑抬升到 KWS 舒适区间，静音段不放大底噪。
+#[derive(Debug, Clone)]
+pub struct KwsGain {
+    gain: f32,
+}
+
+impl Default for KwsGain {
+    fn default() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+impl KwsGain {
+    /// 目标 RMS（约 -22 dBFS），KWS 语音特征最稳的区间。
+    const TARGET_RMS: f32 = 0.08;
+    /// 低于此 RMS 视为静音/纯底噪，回落到 1.0 不放大环境噪声。
+    const NOISE_FLOOR: f32 = 0.004;
+    /// 最大增益倍数（+12 dB）。
+    const MAX_GAIN: f32 = 4.0;
+    /// 平滑系数（50 ms 一块，约 150–200 ms 稳定）。
+    const ALPHA: f32 = 0.25;
+
+    pub fn process(&mut self, samples: &[f32]) -> Vec<f32> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt();
+        let desired = if rms < Self::NOISE_FLOOR {
+            1.0
+        } else {
+            (Self::TARGET_RMS / rms).clamp(1.0, Self::MAX_GAIN)
+        };
+        self.gain += (desired - self.gain) * Self::ALPHA;
+        let g = self.gain;
+        if (g - 1.0).abs() < 0.02 {
+            return samples.to_vec();
+        }
+        samples
+            .iter()
+            .map(|&s| (s * g).clamp(-0.98, 0.98))
+            .collect()
+    }
+
+    pub fn reset(&mut self) {
+        self.gain = 1.0;
+    }
 }
 
 #[cfg(feature = "engine-sherpa")]
@@ -194,6 +292,7 @@ mod detector {
     pub struct WakeDetector {
         spotter: KeywordSpotter,
         stream: OnlineStream,
+        gain: KwsGain,
     }
 
     impl WakeDetector {
@@ -211,6 +310,7 @@ mod detector {
             config.model_config.tokens = path(TOKENS);
             config.model_config.num_threads = 1;
             config.model_config.provider = Some("cpu".into());
+            config.max_active_paths = 8;
             config.keywords_threshold = threshold;
             config.keywords_score = score;
             if keywords.trim().is_empty() {
@@ -219,17 +319,23 @@ mod detector {
             config.keywords_buf = Some(keywords.to_string());
             let spotter = KeywordSpotter::create(&config).ok_or("唤醒模型加载失败")?;
             let stream = spotter.create_stream();
-            Ok(Self { spotter, stream })
+            Ok(Self {
+                spotter,
+                stream,
+                gain: KwsGain::default(),
+            })
         }
 
         /// 喂一块音频；命中时返回唤醒词（并重置，准备下一次）。
         pub fn accept(&mut self, samples: &[f32]) -> Option<String> {
-            self.stream.accept_waveform(16_000, samples);
+            let normalized = self.gain.process(samples);
+            self.stream.accept_waveform(16_000, &normalized);
             while self.spotter.is_ready(&self.stream) {
                 self.spotter.decode(&self.stream);
                 if let Some(result) = self.spotter.get_result(&self.stream) {
                     if !result.keyword.is_empty() {
                         self.spotter.reset(&self.stream);
+                        self.gain.reset();
                         return Some(result.keyword);
                     }
                 }
@@ -240,6 +346,7 @@ mod detector {
         /// 丢掉已经喂进去的音频（暂停后重新开始监听时用）。
         pub fn reset(&mut self) {
             self.stream = self.spotter.create_stream();
+            self.gain.reset();
         }
     }
 }
@@ -250,18 +357,56 @@ mod tests {
 
     #[test]
     fn keywords_are_preset_and_four_syllables() {
+        let qinyin = keywords_text("qinyin-qinyin").unwrap();
+        assert!(qinyin.lines().count() >= 2);
+        assert!(qinyin
+            .lines()
+            .all(|line| line.ends_with(" @琴音琴音") && line.split(' ').count() >= 8));
+        assert!(qinyin.starts_with("q ín y īn q ín y īn @琴音琴音\n"));
+
+        let nihao = keywords_text("nihao-qinyin").unwrap();
+        assert!(nihao.lines().count() >= 4);
+        assert!(nihao
+            .lines()
+            .all(|line| line.ends_with(" @你好琴音") && line.split(' ').count() >= 8));
+        assert!(nihao.contains("n í h ǎo q ín y īn @你好琴音"));
         assert_eq!(
-            keywords_text("qinyin-qinyin").unwrap(),
-            "q ín y īn q ín y īn @琴音琴音\n"
+            keywords_text_for_label("你好琴音").as_deref(),
+            Some(nihao.as_str())
         );
-        assert!(keywords_text("nihao-qinyin")
-            .unwrap()
-            .ends_with("@你好琴音\n"));
+        assert_eq!(
+            keywords_text_for_label("琴音琴音").as_deref(),
+            Some(qinyin.as_str())
+        );
+        assert!(keywords_text_for_label("未知词").is_none());
+
         assert!(keywords_text("qinyin").is_err());
         for (_, _, tokens) in PHRASES {
             // 声母 + 韵母，4 个音节 → 至少 7 个 token（“你好”的 n/ǐ、h/ǎo …）
             assert!(tokens.split(' ').count() >= 7, "{tokens}");
         }
+    }
+
+    #[test]
+    fn kws_gain_lifts_quiet_speech_without_boosting_silence() {
+        let mut agc = KwsGain::default();
+        // 纯静音 / 极低底噪不放大
+        let silence = vec![0.001f32; 800];
+        let out_silence = agc.process(&silence);
+        assert!((out_silence[0] - 0.001).abs() < 1e-4);
+
+        // 低电平人声（RMS 0.02）经几块平滑抬升，且不削波
+        let quiet_speech = vec![0.02f32; 800];
+        let mut last = Vec::new();
+        for _ in 0..8 {
+            last = agc.process(&quiet_speech);
+        }
+        assert!(last[0] > 0.05 && last[0] <= 0.09, "lifted={}", last[0]);
+
+        // 响亮语音不削波
+        let loud = vec![0.5f32; 800];
+        let out_loud = agc.process(&loud);
+        assert!(out_loud.iter().all(|&s| s.abs() <= 0.98));
     }
 
     #[test]

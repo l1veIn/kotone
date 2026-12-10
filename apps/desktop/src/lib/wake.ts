@@ -52,8 +52,8 @@ export interface WakeModelProgress {
 
 export const wakePhrases = [
   // i18n-ignore-start：唤醒词是玩家要说的话，不是界面文字
-  { value: "qinyin-qinyin", label: "琴音琴音" },
   { value: "nihao-qinyin", label: "你好琴音" },
+  { value: "qinyin-qinyin", label: "琴音琴音" },
   // i18n-ignore-end
 ] as const;
 

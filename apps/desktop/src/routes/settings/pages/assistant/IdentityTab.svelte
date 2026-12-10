@@ -52,7 +52,7 @@
     if (!role) return "";
     if (!role.wake.text) return role.wakeCheck.text;
     // i18n-ignore-start：角色内容（名字、性格、唤醒词规则，和后端一致），不是界面文字
-    if (role.id === DEFAULT_ROLE && role.name === "琴音") return "琴音琴音";
+    if (role.id === DEFAULT_ROLE && role.name === "琴音") return "你好琴音";
     const chars = [...role.name.trim()];
     return chars.length === 1 ? `小${role.name}小${role.name}` : chars.length === 2 ? role.name + role.name : role.name;
     // i18n-ignore-end

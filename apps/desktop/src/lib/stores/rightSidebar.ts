@@ -19,7 +19,7 @@ function write(key: string, value: string): void {
 
 // ---- 开 / 关 ----
 
-/** 宽窗口时右侧栏开不开；null = 玩家没选过（默认开）。 */
+/** 宽窗口时右侧栏开不开；null = 玩家没选过（默认收起，避免占聊天空间）。 */
 export const rightSidebarPreference = writable<boolean | null>(
   (() => { const v = read(OPEN_KEY); return v === "open" ? true : v === "closed" ? false : null; })(),
 );
@@ -38,22 +38,22 @@ export const RIGHT_SIDEBAR_MIN_CHAT = 900;
 /** 聊天页现在是不是窄（由聊天页量出来）。 */
 export const chatNarrow = writable(false);
 
-/** 右侧栏现在开着吗：宽窗口按玩家的选择（默认开），窄窗口按临时开关（默认关）。 */
+/** 右侧栏现在开着吗：宽窗口按玩家的选择（默认收起），窄窗口按临时开关（默认关）。 */
 export const rightSidebarOpen = derived(
   [rightSidebarPreference, rightSidebarOverlay, chatNarrow],
-  ([preference, overlay, narrow]) => (narrow ? overlay : (preference ?? true)),
+  ([preference, overlay, narrow]) => (narrow ? overlay : (preference ?? false)),
 );
 
 /** 标题栏的按钮：宽窗口改玩家的选择（记住），窄窗口只开关临时的那层。 */
 export function toggleRightSidebar(): void {
   if (get(chatNarrow)) rightSidebarOverlay.update((open) => !open);
-  else setRightSidebarPreference(!(get(rightSidebarPreference) ?? true));
+  else setRightSidebarPreference(!(get(rightSidebarPreference) ?? false));
 }
 
-/** 打开右侧栏（例如要玩家来登录时）。 */
+/** 打开右侧栏（例如点开插件卡片或要玩家来登录时）。 */
 export function openRightSidebar(): void {
   if (get(chatNarrow)) rightSidebarOverlay.set(true);
-  else if (get(rightSidebarPreference) === false) setRightSidebarPreference(true);
+  else if (get(rightSidebarPreference) !== true) setRightSidebarPreference(true);
 }
 
 // ---- 宽度（拖动调宽） ----

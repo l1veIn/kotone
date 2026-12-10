@@ -117,12 +117,12 @@ pub enum CallMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WakePhrase {
-    /// “你好琴音”
-    NihaoQinyin,
     /// “琴音琴音”
+    QinyinQinyin,
+    /// “你好琴音”（声学区分度更高，默认）
     #[default]
     #[serde(other)]
-    QinyinQinyin,
+    NihaoQinyin,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

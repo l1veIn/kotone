@@ -205,26 +205,30 @@ fn preset_phrase(app: &AppHandle) -> String {
         .unwrap_or_default()
 }
 
-/// 当前角色的唤醒词给 KWS 的关键词行。不能用时退回预置的“琴音琴音”，并说明原因。
+/// 当前角色的唤醒词给 KWS 的关键词行。不能用时退回预置的“你好琴音”，并说明原因。
 pub fn wake_keywords(app: &AppHandle) -> (String, String, Option<String>) {
     let preset = preset_phrase(app);
     let fallback = || {
         kotone_stt::wake::keywords_text(&preset)
-            .unwrap_or_else(|_| "q ín y īn q ín y īn @琴音琴音\n".into())
+            .or_else(|_| kotone_stt::wake::keywords_text("nihao-qinyin"))
+            .unwrap_or_else(|_| "n ǐ h ǎo q ín y īn @你好琴音\n".into())
     };
     let Some(role) = workspace().role(&current_id(app)) else {
-        return (fallback(), "琴音琴音".into(), None);
+        return (fallback(), "你好琴音".into(), None);
     };
     let check = wake_check(&role, &preset);
     if check.ok {
-        let line = wake_word::keyword_line(&check.tokens, &check.text);
-        (format!("{line}\n"), check.text, None)
+        let keywords =
+            kotone_stt::wake::keywords_text_for_label(&check.text).unwrap_or_else(|| {
+                format!("{}\n", wake_word::keyword_line(&check.tokens, &check.text))
+            });
+        (keywords, check.text, None)
     } else {
         (
             fallback(),
-            "琴音琴音".into(),
+            "你好琴音".into(),
             Some(format!(
-                "{}的唤醒词「{}」不能用（{}），先用“琴音琴音”",
+                "{}的唤醒词「{}」不能用（{}），先用“你好琴音”",
                 role.name,
                 check.text,
                 check.problems.join("；")
