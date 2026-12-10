@@ -62,9 +62,9 @@ description: 玩家首次填完 DeepSeek Key 进入聊天页后的阶段性开�
 - **按需精准开启内置插件（`plugins.set_enabled`）**（新装机默认已开 `game-library` 和 `music`，其余内置插件默认关闭以保持轻快）：
   - 玩英雄联盟 → 开 `lol`（如果玩家想要局内一键喊战绩 / 语音打字，一并开 `voice-input`，因为游戏内发聊天走它的通道）；玩 CS2 → 开 `cs2`；竞技/需要语音打字或局内喊话 → 开 `voice-input`；需要队友外语翻译 → 开 `interpreter`；需要变声或替你语音喊话 → 开 `game-voice`；玩原神且有 BetterGI → 开 `genshin`。没玩的游戏插件保持关闭。
 - **先查 `plugins.market` 再按画像安装最贴切的官方市场插件（`plugins.install`）**：
-  - 优先推荐安装 `rig-check`（游戏整备体检，装好后可以直接跑一次出专业体检报告卡片）；
+  - 优先推荐安装 `rig-check`（游戏整备体检，注意：`setup-plugins` 子代理**只负责安装，绝不要在后台跑 `rig-check.inspect` 或用 `output.card` 手拼体检报告**，装好后交给主会话亲自调用才能展示原生仪表盘 UI 卡片）；
   - 选了直播/切片 → 装 `obs`、`bilibili-live`；
-  - 选了单机/外设护航 → 装 `peripheral-battery`、`save-vault`；
+  - 选了单机护航 → 装 `save-vault`（仅当玩家明确使用罗技 2.4G / 蓝牙耳机 / Xbox 或 PS 手柄时再按需推荐 `peripheral-battery`）；
   - 其他官方常用插件按需参考：`steam`、`heartrate`、`notify`。
 
 ### 2. 调 `say` 轻快报进度 + 2 句话自然教懂权限控制
@@ -94,8 +94,8 @@ description: 玩家首次填完 DeepSeek Key 进入聊天页后的阶段性开�
    - 若选了语音唤醒：派 `agent.start`（`name: "setup-voice"`, `label: "配置语音唤醒"`）让后台执行 `wake.model.download`（已默认优先走魔搭 5.5MB），下完后**必须用 `config.set`**（不要用 `settings.update`，避免多余确认弹窗）把 `assistant.wake.enabled` 设为 `true`（如选了鼠标侧键或希望顺手换本地低延迟语音 `X-ASR` / 本地 OCR `PP-OCRv5`，也在后台按需处理或引导轻按录制一次）。
    - 派完后台后调用 `say` 顺嘴报一句（≤ 45 字轻快口语），例如 `语音唤醒也安排上了，下完直接喊你好琴音就能叫我！`
    - 主会话调用 `memory`（`target: "user"`），用简洁 1–2 条记下玩家硬件特点、常玩游戏、是否直播与静音/语音偏好。
-2. **如果 `rig-check` 插件已装好，立刻在主会话执行一次 `rig-check.inspect`！**
-   - 直接调用 `rig-check.inspect`（无参数），聊天里会自动呈现一张带健康评分、刷新率/电源/音频/网关延迟/显卡状态的**专业整备体检卡片**，让玩家一眼看到效果（若检测到 60Hz 降频，卡片里和文字里都可以顺手一键拉满）。
+2. **如果 `rig-check` 已装好且主会话当前已能看到 `rig-check.inspect`，立刻在主会话亲自调用一次 `rig-check.inspect`！**
+   - **严格禁止派后台子代理去跑 `rig-check.inspect`，也禁止用 `output.card` 手拼纯文字列表卡片**——只有主会话直接调用 `rig-check.inspect`（无参数），聊天里才会渲染插件自带的「健康评分圆环 + 六宫格硬件/网络状态 + 一键恢复刷新率」专业内嵌 UI 卡片！（若此时后台仍在下载 `rig-check`，先推进这一步，等装完后再在主会话直接调一次 `rig-check.inspect`。）
 3. **推 1 个 10 秒立竿见影的现场行动（`ask_user` 严格只放 1 题 · 单选）**：
    结合前面真实诊断和刚装好的插件，动态挑最能出效果的一项放第一位：
    - **情况 A（之前抓到 60Hz 降频且 `rig-check` 已就位）**：

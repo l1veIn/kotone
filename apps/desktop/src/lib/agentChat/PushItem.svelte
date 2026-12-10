@@ -11,6 +11,9 @@
   import type { PushRecord, PushTone } from "../agent";
   import { pluginsStore, pushFromName } from "../plugins";
   import PluginLogo from "../components/plugins/PluginLogo.svelte";
+  import KotoneAvatar from "../components/KotoneAvatar.svelte";
+  import { avatarLetter, customAvatar, roleFaces } from "../stores/avatar";
+  import { companionName } from "../stores/companion";
   import PluginCard from "./PluginCard.svelte";
   import ConfigReceiptItem from "./ConfigReceiptItem.svelte";
   import { tryAgentChat } from "./context";
@@ -18,7 +21,7 @@
   let { push, atMs, onOpen }: { push: PushRecord; atMs: number; onOpen?: () => void } = $props();
 
   const chat = tryAgentChat();
-  const name = $derived(pushFromName(push.plugin, push.pluginName, $pluginsStore));
+  const name = $derived(pushFromName(push.plugin, push.pluginName, $pluginsStore, $companionName));
   /** 有卡片用卡片的名字，否则用记录里的名字（以前插件推送在清单里的名字有插件的文案，推送删了以后没有了，照记录里的）。 */
   const title = $derived(push.card?.title ?? push.title);
   const time = $derived(new Date(atMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
@@ -51,7 +54,11 @@
     <ConfigReceiptItem receipt={push.receipt} {atMs} summaryOnly={!!onOpen} />
   {:else}
   <p class="m-0 flex h-6 items-center gap-1.5 text-xs text-muted-foreground" data-testid="push-from">
-    <PluginLogo id={push.plugin} {name} size={16} />
+    {#if push.plugin === "companion"}
+      <KotoneAvatar size={16} mood="speaking" custom={$customAvatar} faces={$roleFaces} letter={$avatarLetter} />
+    {:else}
+      <PluginLogo id={push.plugin} {name} size={16} />
+    {/if}
     <span class="shrink-0 font-medium text-foreground/85" data-testid="push-from-name">{m.chat_push_from({ plugin: name })}</span>
     <span class="size-0.5 shrink-0 rounded-full bg-muted-foreground/60" aria-hidden="true"></span>
     <span class="min-w-0 truncate" data-testid="push-title">{title}</span>

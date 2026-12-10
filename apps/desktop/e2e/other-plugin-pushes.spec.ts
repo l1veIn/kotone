@@ -194,11 +194,11 @@ test("her background task's card says it is from 她 (recorded as companion) and
   }, record(2, first));
   const item = pushAt(page, key);
   await expect(item).toHaveAttribute("data-plugin", "companion");
-  await expect(item.getByTestId("push-from-name")).toHaveText("她");
+  await expect(item.getByTestId("push-from-name")).toHaveText("琴音");
   await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
   await expect(item.getByTestId("push-title")).toHaveText("这局的同传");
-  await expect(item).toHaveAttribute("aria-label", "她：这局的同传");
+  await expect(item).toHaveAttribute("aria-label", "琴音：这局的同传");
   // 推送的一行就是最新的那句（悬浮窗的气泡里显示的也是它）
   await expect(item.getByTestId("push-cell")).toHaveText("我需要医疗包");
   // 卡片：头上是卡片自己的名字，里面一行一行（正文、下面一行小字、时间），上面写一共几条
@@ -230,7 +230,7 @@ test("her background task's card says it is from 她 (recorded as companion) and
   await expect(rows.nth(2).getByTestId("card-line-detail")).toHaveText("They're flanking left");
   await expect(card.getByTestId("card-lines-count")).toHaveText("共 3 条");
   await expect(item.getByTestId("push-cell")).toHaveText("他们从左边绕过来了");
-  await expect(item.getByTestId("push-from-name")).toHaveText("她");
+  await expect(item.getByTestId("push-from-name")).toHaveText("琴音");
   await expect(item.getByTestId("push-from")).not.toContainText("推送"); // 第 9b 期：不再写“推送”
   await expect(item.getByTestId("push-from")).not.toContainText("伙伴");
 

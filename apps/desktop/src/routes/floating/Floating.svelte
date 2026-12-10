@@ -17,6 +17,8 @@
   import { listen } from "@tauri-apps/api/event";
   import { m } from "$lib/paraglide/messages.js";
   import PluginLogo from "$lib/components/plugins/PluginLogo.svelte";
+  import KotoneAvatar from "$lib/components/KotoneAvatar.svelte";
+  import { avatarLetter, customAvatar, roleFaces } from "../../lib/stores/avatar";
   import { AgentChat } from "../../lib/agentChat/chatController.svelte";
   import { provideAgentChat } from "../../lib/agentChat/context";
   import { buildTurns, type Turn } from "../../lib/agentChat/timeline";
@@ -309,12 +311,16 @@
             <div data-testid="floating-her"><HerLine snap={bubble.her} /></div>
           {/if}
           {#each bubble.lines as line (line.id)}
-            {@const plugin = pushSourceName(line.plugin, line.pluginName, $pluginsStore)}
+            {@const plugin = pushSourceName(line.plugin, line.pluginName, $pluginsStore, $companionName)}
             <!-- 一行推送（旧的在上、新的在下，最多三行）：点它打开 Kotone、定位到这一条；按住拖动 -->
             <div class="line" class:single={line.cells.length === 1} role="button" tabindex="-1" data-testid="floating-line" data-id={line.id}
               aria-label={m.chat_floating_line_label({ plugin })} title={m.chat_floating_open()}
               onclick={(e) => openLine(e, line)} onkeydown={() => {}}>
-              <PluginLogo id={line.plugin} name={plugin} size={16} />
+              {#if line.plugin === "companion"}
+                <KotoneAvatar size={16} mood="speaking" custom={$customAvatar} faces={$roleFaces} letter={$avatarLetter} />
+              {:else}
+                <PluginLogo id={line.plugin} name={plugin} size={16} />
+              {/if}
               {#each line.cells as cell, i (i)}
                 <span class="cell {cell.tone ? TONES[cell.tone] : ''}" data-testid="floating-cell" data-tone={cell.tone ?? ""}>{cell.text}</span>
               {/each}

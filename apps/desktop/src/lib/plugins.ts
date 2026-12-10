@@ -270,20 +270,20 @@ export const sourceRisk = (m: PluginManifest, s: PluginSourceSpec) => (s.risk ? 
  * 也走推送，记成 plugin = "automation"，那是本体的“自动化”，不是插件，名字用本体的文案；外部 Agent 的卡片（ADR 061）记成
  * plugin = "external-agent"；她的后台的事用地基的输出 `card` 放的卡片（第 4 步 6b：同传的“这局的同传”）记成 plugin = "companion"
  * （后端记的名字是架构里的“伙伴”，界面上照界面用语写“她”）。聊天里卡片上面那一行另写名字（标题），这里只要“谁”。 */
-export const pushFromName = (id: string, fallback: string, plugins?: PluginInfo[]) =>
+export const pushFromName = (id: string, fallback: string, plugins?: PluginInfo[], companion?: string) =>
   id === "automation" ? m.auto_push_from()
     : id === "external-agent" ? m.push_from_external_agent()
-    : id === "companion" ? m.push_from_companion()
+    : id === "companion" ? (companion?.trim() || m.push_from_companion())
     // 配置改动的回执（ADR 073 第 2 期）：悬浮窗那一行的来源
     : id === "config" ? m.chat_config_receipt_from()
     : pluginText(id, "name", fallback, plugins);
 /** 推送的来源写全（悬浮窗那一行只有这里写是谁发的，ADR 061：“自动化 · 连败安慰”“外部 Agent · Claude”“英雄联盟 · 成装提醒”）：
  * 后端记的 `pluginName` 带“ · ”的，后面那段（自动化名）照留；旧记录（只有“自动化”）只写“自动化”。 */
-export function pushSourceName(id: string, fallback: string, plugins?: PluginInfo[]): string {
+export function pushSourceName(id: string, fallback: string, plugins?: PluginInfo[], companion?: string): string {
   const at = fallback.indexOf(" · ");
   const own = id === "automation" || id === "external-agent" || id === "companion";
   // 插件带的自动化的卡片（ADR 067 第 3 期）：后端记的是“插件名 · 自动化名”，插件名照插件的文案换语言，自动化名照留
-  const who = pushFromName(id, own || at < 0 ? fallback : fallback.slice(0, at), plugins);
+  const who = pushFromName(id, own || at < 0 ? fallback : fallback.slice(0, at), plugins, companion);
   return at < 0 ? who : `${who} · ${fallback.slice(at + 3)}`;
 }
 /** 许可和出处的标题、正文：插件的文案 `plugin_<id>_notice_<条目>_title / _body`，没有时用清单里的中文。 */

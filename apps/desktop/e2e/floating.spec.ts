@@ -668,13 +668,13 @@ test("bubble: a card line from an automation or an external Agent names it (自�
   await expect(lines.nth(0)).toHaveAttribute("aria-label", "自动化 · 打野提醒的一行字");
   await expect(lines.nth(1)).toHaveAttribute("aria-label", "外部 Agent · Claude的一行字");
   await expect(lines.nth(2)).toHaveAttribute("aria-label", "自动化的一行字");
-  // 她的后台的事放的卡片（第 4 步 6b：同传的“这局的同传”）：后端记成 companion / “伙伴”，悬浮窗里照界面用语写“她”
+  // 她的后台的事放的卡片（第 4 步 6b：同传的“这局的同传”）：后端记成 companion / “伙伴”，悬浮窗里显示当前伙伴名
   await page.evaluate(() => window.floatingTest.view({
     revision: 34, since: Date.now(), ring: { totalMs: 6_000, leftMs: 6_000, running: true, atMs: Date.now() },
     lines: [{ id: "companion:task-7:interpreter.match", plugin: "companion", pluginName: "伙伴", key: "task-7:interpreter.match", conversationId: "c1", untilDone: false, cells: [{ text: "左から来る。 · 他们从左边来" }] }],
   }));
   await expect(lines).toHaveCount(1);
-  await expect(lines.first()).toHaveAttribute("aria-label", "她的一行字");
+  await expect(lines.first()).toHaveAttribute("aria-label", "琴音的一行字");
   await expect(lines.first().getByTestId("floating-cell")).toHaveText("左から来る。 · 他们从左边来");
   // i18n-ignore-end
 });
