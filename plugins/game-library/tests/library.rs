@@ -491,7 +491,7 @@ fn upgrading_moves_old_profiles_once() {
     let ids: Vec<&str> = games.iter().map(|g| g.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["lol", "cs2", "genshin", "zzz", "p1", "p2"],
+        ["lol", "cs2", "genshin", "zzz", "delta-force", "p1", "p2"],
         "Dota 2 删掉了，通用不是游戏"
     );
     let get = |id: &str| games.iter().find(|g| g.id == id).unwrap();

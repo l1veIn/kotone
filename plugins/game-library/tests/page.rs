@@ -99,7 +99,10 @@ async fn the_page_lists_the_library_games() {
         .iter()
         .map(|g| g["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["lol", "dota2", "cs2", "genshin", "zzz"]);
+    assert_eq!(
+        ids,
+        ["lol", "dota2", "cs2", "genshin", "zzz", "delta-force"]
+    );
     let lol = game(&list, "lol");
     assert_eq!(lol["processNames"], json!(["League of Legends.exe"]));
     assert_eq!(lol["builtin"], true);

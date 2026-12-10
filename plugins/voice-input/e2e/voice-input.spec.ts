@@ -69,7 +69,7 @@ test("the overview dashboard shows metrics, 3-step guide, channel switching, car
   // 顶部 3 张核心状态卡
   await expect(home.getByTestId("home-profile-name")).toHaveText("League of Legends");
   await expect(home.getByTestId("home-channel-label")).toHaveText("队伍");
-  await expect(home.getByTestId("home-profile-count")).toHaveText("已配置 6 个方案");
+  await expect(home.getByTestId("home-profile-count")).toHaveText("已配置 7 个方案");
   await expect(home.getByTestId("home-pipeline-steps")).toContainText("屏蔽词");
   await expect(home.getByTestId("home-pipeline-steps")).toContainText("没有 Key，跳过");
   await expect(home.getByTestId("home-blocklist-count")).toHaveText("屏蔽词表 26 条");
@@ -275,7 +275,7 @@ test("the profiles page lists built-in profiles and saves custom edits", async (
   await expect(page.getByTestId("bridge-plugin-app")).toHaveAttribute("data-uri", PROFILES);
   const app = await appFrame(page, "profiles");
   await expect(app.locator("#title")).toHaveText("游戏方案");
-  await expect(app.getByTestId("profile-item")).toHaveCount(6);
+  await expect(app.getByTestId("profile-item")).toHaveCount(7);
   await app.getByTestId("profile-item").filter({ hasText: "League of Legends" }).click();
   await expect(app.getByTestId("profile-open-key")).toHaveValue("Enter");
   await app.getByTestId("profile-save").click();

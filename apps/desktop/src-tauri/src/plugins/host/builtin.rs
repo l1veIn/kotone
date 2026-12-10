@@ -2302,7 +2302,7 @@ visible_to = ["automation"]
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let games = known();
-        assert_eq!(games.len(), 6, "自带的五个加玩家的一个");
+        assert_eq!(games.len(), 7, "自带的六个加玩家的一个");
         let mine = games.iter().find(|g| g.id == "my-game").unwrap();
         assert!(mine.matches("mygame.EXE"));
         assert!(mine.needs_elevated_input && mine.exclusive_fullscreen);

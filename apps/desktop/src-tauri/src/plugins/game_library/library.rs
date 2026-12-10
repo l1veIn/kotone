@@ -115,9 +115,8 @@ mod tests {
         let fallback = DataFallback(Library::open(dir.path()));
         let builtin = fallback.games();
         assert!(!builtin.is_empty());
-        assert!(builtin
-            .iter()
-            .all(|g| g.needs_elevated_input && g.exclusive_fullscreen));
+        assert!(builtin.iter().all(|g| g.exclusive_fullscreen));
+        assert!(builtin.iter().any(|g| g.needs_elevated_input));
         let library = Library::open(dir.path());
         assert_eq!(
             builtin.iter().map(|g| g.id.clone()).collect::<Vec<_>>(),

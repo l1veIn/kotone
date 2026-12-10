@@ -333,15 +333,26 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    /// 状态表里的 `known`（自带的五个游戏，地基照它认游戏、做兼容检查）。
+    /// 状态表里的 `known`（自带的六个游戏，地基照它认游戏、做兼容检查）。
     fn known_json() -> Value {
-        let game = |id: &str, name: &str, processes: &[&str]| json!({"id": id, "name": name, "processNames": processes, "needsElevatedInput": true, "exclusiveFullscreen": true});
+        let game = |id: &str, name: &str, processes: &[&str], elevated: bool| json!({"id": id, "name": name, "processNames": processes, "needsElevatedInput": elevated, "exclusiveFullscreen": true});
         json!([
-            game("lol", "League of Legends", &["League of Legends.exe"]),
-            game("dota2", "Dota 2", &["dota2.exe"]),
-            game("cs2", "Counter-Strike 2", &["cs2.exe"]),
-            game("genshin", "原神", &["YuanShen.exe", "GenshinImpact.exe"]),
-            game("zzz", "绝区零", &["ZenlessZoneZero.exe"]),
+            game("lol", "League of Legends", &["League of Legends.exe"], true),
+            game("dota2", "Dota 2", &["dota2.exe"], true),
+            game("cs2", "Counter-Strike 2", &["cs2.exe"], true),
+            game(
+                "genshin",
+                "原神",
+                &["YuanShen.exe", "GenshinImpact.exe"],
+                true
+            ),
+            game("zzz", "绝区零", &["ZenlessZoneZero.exe"], true),
+            game(
+                "delta-force",
+                "三角洲行动",
+                &["DeltaForceClient-Win64-Shipping.exe"],
+                false,
+            ),
         ])
     }
 
@@ -350,7 +361,10 @@ mod tests {
     fn known_games_carry_the_built_in_process_names() {
         let known = known_games();
         let ids: Vec<&str> = known.iter().map(|g| g.id.as_str()).collect();
-        assert_eq!(ids, ["lol", "dota2", "cs2", "genshin", "zzz"]);
+        assert_eq!(
+            ids,
+            ["lol", "dota2", "cs2", "genshin", "zzz", "delta-force"]
+        );
         let lol = &known[0];
         assert!(lol.matches("league of legends.EXE"));
         assert_eq!(

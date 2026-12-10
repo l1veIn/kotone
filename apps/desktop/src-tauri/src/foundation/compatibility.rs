@@ -277,11 +277,18 @@ mod tests {
             .put(&kotone_core::state::Owner::plugin(id), id, tracker.state())
             .unwrap();
         let builtin = known_games::games_in(&store, &[id.to_string()]);
-        assert_eq!(builtin.len(), 5);
+        assert_eq!(builtin.len(), 6);
         for g in &builtin {
-            assert!(g.needs_elevated_input && g.exclusive_fullscreen, "{}", g.id);
+            assert!(g.exclusive_fullscreen, "{}", g.id);
+            let expect_elevated = g.id != "delta-force";
+            assert_eq!(g.needs_elevated_input, expect_elevated, "{}", g.id);
             for process in &g.process_names {
-                assert!(needs_elevated_input(&builtin, process));
+                assert_eq!(
+                    needs_elevated_input(&builtin, process),
+                    expect_elevated,
+                    "{}: {process}",
+                    g.id
+                );
             }
         }
     }
