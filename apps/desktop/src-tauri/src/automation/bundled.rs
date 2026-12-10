@@ -526,12 +526,42 @@ pub fn refresh(app: &AppHandle) {
     super::switches_follow(app);
 }
 
-/// 在另一个线程里重新交一遍（从插件宿主的回调、设置的事务里调，不在它们的锁里读文件）。
+/// 在另一个线程里合并防抖地重新交一遍（从插件宿主的回调、设置的事务里调，不在它们的锁里读文件）。
+/// 高频插件状态变化（例如 OBS / 直播间插件重连）在 350ms 窗口内自动合并成一次，防止多线程并发刷盘和界面事件风暴。
 pub fn refresh_soon(app: &AppHandle) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static DIRTY: AtomicBool = AtomicBool::new(false);
+    static WORKER_RUNNING: AtomicBool = AtomicBool::new(false);
+
+    DIRTY.store(true, Ordering::SeqCst);
+    if WORKER_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
     let app = app.clone();
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("kotone-bundled-automations".into())
-        .spawn(move || refresh(&app));
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            DIRTY.store(false, Ordering::SeqCst);
+            refresh(&app);
+            if !DIRTY.load(Ordering::SeqCst) {
+                WORKER_RUNNING.store(false, Ordering::SeqCst);
+                // 避免在 store(false) 与新一次 DIRTY=true 之间漏掉最后一次刷新
+                if !DIRTY.load(Ordering::SeqCst)
+                    || WORKER_RUNNING
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    if spawned.is_err() {
+        WORKER_RUNNING.store(false, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]

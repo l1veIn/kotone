@@ -864,6 +864,18 @@ impl HotkeyManager {
                 })
                 .collect()
         };
+        let prev_errors: HashMap<String, Option<String>> =
+            self.app_named_errors.lock().unwrap().clone();
+        // 全部应用级热键与上次登记完全一致且无错误时直接跳过，避免插件状态刷新频繁惊动 Windows 低层键鼠钩子（WH_MOUSE_LL）。
+        let unchanged = before.len() == entries.iter().filter(|e| e.error.is_none()).count()
+            && entries.iter().all(|e| {
+                e.error.is_none()
+                    && before.get(&e.id) == Some(&(e.combo.clone(), e.gate, e.mode))
+                    && prev_errors.get(&e.id).and_then(|o| o.as_ref()).is_none()
+            });
+        if unchanged {
+            return;
+        }
         for id in lost_releases(&before, &entries) {
             super::hotkey_run::release(&id);
         }
@@ -882,6 +894,13 @@ impl HotkeyManager {
                 self.clear_app_hotkey(&e.id);
                 applied.insert(e.id.clone(), None);
                 errors.insert(e.id, Some(error));
+                continue;
+            }
+            if before.get(&e.id) == Some(&(e.combo.clone(), e.gate, e.mode))
+                && prev_errors.get(&e.id).and_then(|o| o.as_ref()).is_none()
+            {
+                applied.insert(e.id.clone(), Some(e.combo));
+                errors.insert(e.id, None);
                 continue;
             }
             self.app_gates

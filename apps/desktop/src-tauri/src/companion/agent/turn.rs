@@ -481,38 +481,6 @@ async fn drive(
             // 后台的结果交回时不接“我看看”（玩家没在等）；自动化交给她的也不接（她可以不说，ADR 050）。
             let filler = wants_filler(entry, &user)
                 .then(|| progress_filler_mirrored(&app, &cancel, owner, mirror_device.clone()));
-            // 初次见面破冰（方案 A1）：由宿主呈现层经地基说话队列异步播一句开场白（跳过 Windows 机械音、不回退弹幕），
-            // 与模型摸底硬件并行，不经 `say` 工具，零额外 LLM 轮次、不阻塞文字把脉与 `ask_user` 卡片。
-            if matches!(&user, Message::User { source, .. } if source == "onboarding")
-                && crate::foundation::output::voice::engine(&app)
-                    != kotone_core::assistant::TtsEngine::System
-            {
-                let greet_app = app.clone();
-                let greet_cancel = cancel.clone();
-                let role_name = settings(&app).agent.identity.name;
-                let greeting = format!(
-                    "喂喂喂，能听到吗？我是{role_name}，你的专业游戏陪玩！先让我看看你这台设备的状态吧。"
-                );
-                tauri::async_runtime::spawn(async move {
-                    if greet_cancel.is_cancelled() {
-                        return;
-                    }
-                    let _ = crate::foundation::output::deliver::deliver(
-                        &greet_app,
-                        greeting,
-                        vec![kotone_core::output::DeliveryKind::Voice],
-                        crate::foundation::output::deliver::By::Others {
-                            caller: kotone_core::catalog::Caller::Kotone,
-                            source: "Kotone".into(),
-                            urgency: kotone_core::output::DEFAULT_URGENCY,
-                            expires: Some(std::time::Duration::from_secs(12)),
-                            fallback: false,
-                            key: Some("onboarding:greet".into()),
-                        },
-                    )
-                    .await;
-                });
-            }
             let stop = turn_with_channel_share(
                 &app,
                 &mut conversation,
@@ -751,6 +719,10 @@ async fn turn_with_channel_share(
     let turn_taint: TurnTaint = Arc::default();
     // 语音入口的主会话：交给后台（派活、慢的工具转走）这一步没说话时，Kotone 替她说“交给我”（一步最多一次）。
     let voice_main = entry == Entry::Call && child.is_none();
+    // 初次见面引导回合：宿主自动将每阶段回复的首行自然口语经地基队列播报（跳过系统机械音、零额外 LLM 轮次）。
+    let is_onboarding = entry == Entry::Chat
+        && child.is_none()
+        && matches!(&user, Message::User { source, .. } if source == "onboarding");
     let handoff: Arc<Mutex<kotone_agent::background::HandoffLine>> = Arc::default();
     let port = KotonePort::new(
         service,
@@ -1064,10 +1036,49 @@ async fn turn_with_channel_share(
                     log::log(&format!("agent: save failed: {e}"));
                 }
                 if let Message::Assistant {
-                    usage: Some(usage), ..
+                    text,
+                    tool_calls,
+                    usage,
+                    ..
                 } = message
                 {
-                    record_usage(kotone_core::usage::UsageKind::Chat, usage);
+                    if let Some(usage) = usage {
+                        record_usage(kotone_core::usage::UsageKind::Chat, usage);
+                    }
+                    if is_onboarding
+                        && (tool_calls.is_empty()
+                            || tool_calls
+                                .iter()
+                                .any(|c| c.name == kotone_agent::catalog::TOOL_ASK_USER))
+                    {
+                        if let Some(spoken) = onboarding_spoken_line(text) {
+                            if crate::foundation::output::voice::engine(app)
+                                != kotone_core::assistant::TtsEngine::System
+                            {
+                                let greet_app = app.clone();
+                                let greet_cancel = cancel.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    if greet_cancel.is_cancelled() {
+                                        return;
+                                    }
+                                    let _ = crate::foundation::output::deliver::deliver(
+                                        &greet_app,
+                                        spoken,
+                                        vec![kotone_core::output::DeliveryKind::Voice],
+                                        crate::foundation::output::deliver::By::Others {
+                                            caller: kotone_core::catalog::Caller::Kotone,
+                                            source: "Kotone".into(),
+                                            urgency: kotone_core::output::DEFAULT_URGENCY,
+                                            expires: Some(std::time::Duration::from_secs(12)),
+                                            fallback: false,
+                                            key: Some("onboarding:voice".into()),
+                                        },
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
+                    }
                 }
             }
             AgentEvent::Compacted { index, message } => {
@@ -1579,4 +1590,68 @@ mod tests {
         assert_eq!(owner.source, Caller::companion());
         assert_eq!(players_words(None), None);
     }
+
+    #[test]
+    fn onboarding_spoken_line_extracts_clean_first_banter_line() {
+        let reply = "## 把脉\n喂喂能听到吗？哇，**9800X3D** 配 `4070 SUPER` 带 60Hz 屏，显卡委屈坏了！\n\n- 鼠标加速还开着";
+        assert_eq!(
+            onboarding_spoken_line(reply).as_deref(),
+            Some("喂喂能听到吗？哇，9800X3D 配 4070 SUPER 带 60Hz 屏，显卡委屈坏了！")
+        );
+        let long = "第一句特别短。第二句也很短！第三句继续说很多很多很多很多很多很多很多很多很多很多很多很多很多很多很多很多很多字。";
+        assert_eq!(
+            onboarding_spoken_line(long).as_deref(),
+            Some("第一句特别短。第二句也很短！")
+        );
+        assert_eq!(onboarding_spoken_line("- 只有列表\n- 没有口语"), None);
+    }
+}
+
+/// 从初次见面引导回复的正文里摘取第一句适合念出来的自然口语（跳过 Markdown 标题/列表/代码块，
+/// 清理行内格式符，并在句末截断到 72 字以内），供宿主呈现层经地基说话队列异步播报。
+fn onboarding_spoken_line(text: &str) -> Option<String> {
+    let mut in_fence = false;
+    let first = text.lines().find_map(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            return None;
+        }
+        if in_fence || trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('#')
+            || trimmed.starts_with("- ")
+            || trimmed.starts_with("* ")
+            || trimmed.starts_with("> ")
+            || trimmed.starts_with('|')
+        {
+            return None;
+        }
+        let cleaned = trimmed
+            .replace("**", "")
+            .replace("__", "")
+            .replace("~~", "")
+            .replace('`', "");
+        let cleaned = cleaned.trim().trim_end_matches([':', '：']).trim();
+        if cleaned.chars().count() < 4 {
+            return None;
+        }
+        Some(cleaned.to_string())
+    })?;
+    const MAX_CHARS: usize = 72;
+    let chars: Vec<char> = first.chars().collect();
+    if chars.len() <= MAX_CHARS {
+        return Some(first);
+    }
+    let slice = &chars[..MAX_CHARS];
+    if let Some(pos) = slice
+        .iter()
+        .rposition(|&c| matches!(c, '。' | '！' | '？' | '!' | '?' | '～' | '~'))
+    {
+        if pos >= 8 {
+            return Some(slice[..=pos].iter().collect());
+        }
+    }
+    Some(slice.iter().collect())
 }

@@ -18,15 +18,20 @@
 
   let grants = $state<PluginGrants | null>(null);
   let open = $state(false);
+  let scanning = false;
 
-  /** 第三方插件里还没点过“好”、带了自动化的：排上。 */
+  /** 第三方插件里还没点过“好”、带了自动化的：排上（防并发重入，弹窗打开时不重复扫描干扰点击）。 */
   async function scan() {
+    if (scanning || open) return;
+    scanning = true;
     try {
       for (const g of await allPluginGrants()) {
         if (!g.builtin && grantsUnseen(g)) promptGrants(g.plugin);
       }
     } catch {
       // 读不到就下次再看
+    } finally {
+      scanning = false;
     }
   }
 

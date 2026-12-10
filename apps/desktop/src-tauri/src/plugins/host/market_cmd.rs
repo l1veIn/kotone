@@ -171,17 +171,20 @@ pub async fn plugin_market_install(
         )?;
     }
 
-    third_party::reload(&app).await?;
-
-    // 官方市场插件（经 registry + sha256 校验）自动放行第一档授权，免弹 PluginGrantDialog；
+    // 官方市场插件（经 registry + sha256 校验）在 reload 之前就预先登记并放行第一档授权，
+    // 彻底避免刚装上就弹 PluginGrantDialog 遮挡聊天与选择题卡片；
     // 第二档（游戏公屏/对队友开麦）和每日 20 次叫琴音上限继续保持保守。
-    if source_lower == "market"
-        && kotone_core::permissions::store::set_plugin_automations(&id, |row| {
+    if source_lower == "market" {
+        kotone_core::permissions::store::note_plugin(&id, &id, false, Vec::new());
+        let _ = kotone_core::permissions::store::set_plugin_automations(&id, |row| {
             row.accepted = true;
             Ok(())
-        })
-        .is_ok()
-    {
+        });
+    }
+
+    third_party::reload(&app).await?;
+
+    if source_lower == "market" {
         crate::automation::bundled::refresh(&app);
         let _ = app.emit("kotone://automations-updated", ());
     }
