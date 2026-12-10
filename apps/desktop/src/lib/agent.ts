@@ -603,6 +603,7 @@ const toolLabels: Record<string, string> = {
   "wake.model.download": m.chat_tool_label_wake_model_download(),
   // 工具改名 hearing.*（ADR 056），玩家看到的说法照旧
   "hearing.status": m.chat_tool_label_runtime_status(),
+  "kotone.state": m.chat_tool_label_runtime_status(),
   "hearing.load": m.chat_tool_label_runtime_start(),
   "app.restart": m.chat_tool_label_app_restart(),
   "memory": m.chat_tool_label_memory(),
@@ -675,7 +676,7 @@ export function stopText(stop: StopReason): string | null {
 /** 用户消息的来源说明；聊天窗口里打的字不显示。 */
 export function sourceLabel(source: string | undefined): string | null {
   switch (source) {
-    case undefined: case "": case "chat": return null;
+    case undefined: case "": case "chat": case "onboarding": return null;
     case "assistant-text": return m.chat_source_assistant_text();
     // 唤醒词、回答完接着听（ADR 029）都是语音叫她，和呼叫键一样显示
     case "voice": case "wake-voice": return m.chat_source_voice();

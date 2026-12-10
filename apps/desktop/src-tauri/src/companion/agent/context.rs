@@ -36,7 +36,7 @@ pub(super) fn entry_of(message: &Message) -> Entry {
 }
 
 pub(super) fn entry_of_source(source: &str) -> Entry {
-    if source == "chat" || source == "assistant-text" {
+    if matches!(source, "chat" | "assistant-text" | "onboarding") {
         Entry::Chat
     } else {
         Entry::Call
@@ -364,6 +364,8 @@ mod tests {
     fn chat_window_text_is_chat_everything_else_is_in_game() {
         assert_eq!(entry_of(&user("chat")), Entry::Chat);
         assert_eq!(entry_of(&user("assistant-text")), Entry::Chat);
+        assert_eq!(entry_of(&user("onboarding")), Entry::Chat);
+        assert!(!wants_filler(Entry::Chat, &user("onboarding")));
         for source in ["voice", "quick-command", "tool", "automation", ""] {
             assert_eq!(entry_of(&user(source)), Entry::Call, "{source}");
         }

@@ -409,57 +409,6 @@ impl BuiltinHost for DesktopBuiltins {
                     crate::foundation::output::deliver::her_caller(),
                 )
             });
-        // 聊天窗口放行的短句开麦（如初次见面破冰）：
-        // 1) 拒绝 Windows SAPI 机械音；2) 限制 80 字以内；3) 6s 合成硬超时且不回退桌面弹幕；
-        // 4) 合成完毕后后台异步播报、立即返回，让文字和选择卡片边播边出现。
-        if !self.voice {
-            let engine = crate::foundation::output::voice::engine(&self.app);
-            if engine == kotone_core::assistant::TtsEngine::System {
-                return Ok(json!({
-                    "spoken": false,
-                    "note": "当前仅系统机械音，已跳过语音；继续用文字回复"
-                }));
-            }
-            let spoken_text: String = text.trim().chars().take(80).collect();
-            if spoken_text.is_empty() {
-                return Ok(json!({"spoken": false}));
-            }
-            let Ok((speaker, req)) =
-                crate::foundation::output::voice::speaker_and_request(&self.app, &spoken_text)
-            else {
-                return Ok(json!({
-                    "spoken": false,
-                    "note": "语音输出未就绪，已静默降级为文字回复"
-                }));
-            };
-            kotone_core::usage::claim_speech(&spoken_text, owner);
-            let synth_speaker = speaker.clone();
-            let synth_req = req.clone();
-            let synth = tokio::time::timeout(
-                std::time::Duration::from_secs(6),
-                tauri::async_runtime::spawn_blocking(move || synth_speaker.synthesize(synth_req)),
-            )
-            .await;
-            match synth {
-                Ok(Ok(Ok(_))) => {
-                    crate::companion::voice_reply::remember_spoken(&spoken_text);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let _ = speaker.speak(req);
-                    });
-                    return Ok(json!({"spoken": true, "text": spoken_text}));
-                }
-                _ => {
-                    let cancel_speaker = speaker.clone();
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let _ = cancel_speaker.cancel();
-                    });
-                    return Ok(json!({
-                        "spoken": false,
-                        "note": "语音合成超时或暂不可用，已静默降级为文字回复"
-                    }));
-                }
-            }
-        }
         // 已经边生成边念了：补上最后的字，等念完（或被打断）。
         if let Some(reply) = self.speech.as_ref().and_then(|v| v.take(call_id, &text)) {
             return voice_reply::spoken_result(&reply.finish(&text).await);

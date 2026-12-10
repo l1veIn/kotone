@@ -481,6 +481,38 @@ async fn drive(
             // 后台的结果交回时不接“我看看”（玩家没在等）；自动化交给她的也不接（她可以不说，ADR 050）。
             let filler = wants_filler(entry, &user)
                 .then(|| progress_filler_mirrored(&app, &cancel, owner, mirror_device.clone()));
+            // 初次见面破冰（方案 A1）：由宿主呈现层经地基说话队列异步播一句开场白（跳过 Windows 机械音、不回退弹幕），
+            // 与模型摸底硬件并行，不经 `say` 工具，零额外 LLM 轮次、不阻塞文字把脉与 `ask_user` 卡片。
+            if matches!(&user, Message::User { source, .. } if source == "onboarding")
+                && crate::foundation::output::voice::engine(&app)
+                    != kotone_core::assistant::TtsEngine::System
+            {
+                let greet_app = app.clone();
+                let greet_cancel = cancel.clone();
+                let role_name = settings(&app).agent.identity.name;
+                let greeting = format!(
+                    "喂喂喂，能听到吗？我是{role_name}，你的专业游戏陪玩！先让我看看你这台设备的状态吧。"
+                );
+                tauri::async_runtime::spawn(async move {
+                    if greet_cancel.is_cancelled() {
+                        return;
+                    }
+                    let _ = crate::foundation::output::deliver::deliver(
+                        &greet_app,
+                        greeting,
+                        vec![kotone_core::output::DeliveryKind::Voice],
+                        crate::foundation::output::deliver::By::Others {
+                            caller: kotone_core::catalog::Caller::Kotone,
+                            source: "Kotone".into(),
+                            urgency: kotone_core::output::DEFAULT_URGENCY,
+                            expires: Some(std::time::Duration::from_secs(12)),
+                            fallback: false,
+                            key: Some("onboarding:greet".into()),
+                        },
+                    )
+                    .await;
+                });
+            }
             let stop = turn_with_channel_share(
                 &app,
                 &mut conversation,
@@ -719,14 +751,6 @@ async fn turn_with_channel_share(
     let turn_taint: TurnTaint = Arc::default();
     // 语音入口的主会话：交给后台（派活、慢的工具转走）这一步没说话时，Kotone 替她说“交给我”（一步最多一次）。
     let voice_main = entry == Entry::Call && child.is_none();
-    // 初次见面引导对话（首个用户消息来自 onboarding）：保持聊天窗口语义，但放行短句 TTS 开麦破冰。
-    let onboarding_say = entry == Entry::Chat
-        && child.is_none()
-        && (matches!(&user, Message::User { source, .. } if source == "onboarding")
-            || conversation
-                .messages
-                .iter()
-                .any(|m| matches!(m, Message::User { source, .. } if source == "onboarding")));
     let handoff: Arc<Mutex<kotone_agent::background::HandoffLine>> = Arc::default();
     let port = KotonePort::new(
         service,
@@ -758,7 +782,6 @@ async fn turn_with_channel_share(
     } else {
         Scope::Full
     })
-    .with_allow_say(onboarding_say)
     .with_workspace(ws.clone())
     .with_tool_filter(offered);
     // 主会话里任何工具执行超过 3 秒没回来就转到后台（ADR 029 §一，MCP 方案第 1.5 期）；后台本来就在后台。

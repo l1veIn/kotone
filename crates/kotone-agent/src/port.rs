@@ -238,8 +238,6 @@ pub struct KotonePort<H, A> {
 /// 这一轮结束了它还接着跑（[`crate::background::Timed`]）。
 struct Runner<H> {
     scope: Scope,
-    /// 允许在聊天窗口（`Scope::Full`）里调用 `say` 播报短句（如初次见面破冰试音）。
-    allow_say: bool,
     /// 调工具服务时报的自己（ADR 059 第 1 期：宿主据此分清她和外部 Agent）：主会话是她，子会话是她的后台的事。
     caller: kotone_core::catalog::Caller,
     /// 琴音的工作区（记忆、Skill、人格）；没有时这些工具报不可用。
@@ -252,7 +250,6 @@ impl<H> Clone for Runner<H> {
     fn clone(&self) -> Self {
         Self {
             scope: self.scope,
-            allow_say: self.allow_say,
             caller: self.caller.clone(),
             workspace: self.workspace.clone(),
             service: self.service.clone(),
@@ -278,7 +275,6 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
             asker,
             run: Runner {
                 scope: Scope::Full,
-                allow_say: false,
                 caller: kotone_core::catalog::Caller::companion(),
                 workspace: None,
                 service,
@@ -290,12 +286,6 @@ impl<H: BuiltinHost + 'static, A: Asker> KotonePort<H, A> {
 
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.run.scope = scope;
-        self
-    }
-
-    /// 聊天窗口的特定回合（如初次见面破冰）放行短句 `say`，不触发语音回合的抢断/跟听副作用。
-    pub fn with_allow_say(mut self, allow: bool) -> Self {
-        self.run.allow_say = allow;
         self
     }
 
@@ -489,8 +479,8 @@ impl<H: BuiltinHost> Runner<H> {
             TOOL_SAY | TOOL_DANMAKU if text.is_empty() || text.chars().count() > 300 => {
                 return ToolOutcome::error("text 为空或超过 300 字");
             }
-            // 玩家在打字：普通对话不念（ADR 029 第八节）；仅明确放行（如初次见面破冰）允许短句开麦。
-            TOOL_SAY if self.scope != Scope::Game && !self.allow_say => Ok(json!({
+            // 玩家在打字：不念（ADR 029 第八节），聊天窗的破冰语音由宿主呈现层经地基队列播报。
+            TOOL_SAY if self.scope != Scope::Game => Ok(json!({
                 "spoken": false,
                 "note": "这一轮是玩家打字的，不念出来；直接写在回复里"
             })),

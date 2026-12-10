@@ -207,7 +207,7 @@ pub(crate) async fn invoke(
         }
         c::TOOL_PLUGINS_LIST => {
             let _: NoArgs = parse(tool, args)?;
-            Ok(crate::plugins::plugins::list(app))
+            Ok(compact_plugins_list(crate::plugins::plugins::list(app)))
         }
         c::TOOL_PLUGINS_MARKET => {
             let MarketQueryArgs { query } = if args.is_null() {
@@ -915,6 +915,76 @@ fn collect_system_rig(app: &AppHandle) -> Value {
         },
         "elevated": elevated,
     })
+}
+
+/// 将给界面用的完整插件列表（含大段事件表与风险文案，常超 100 KB）压缩成适合模型阅读的摘要，
+/// 避免单次 `plugins.list` 被截断导致看不到其余插件。
+fn compact_plugins_list(raw: Value) -> Value {
+    let items = raw.as_array().cloned().unwrap_or_default();
+    let plugins: Vec<Value> = items
+        .into_iter()
+        .filter_map(|item| {
+            let manifest = item.get("manifest")?;
+            let id = manifest.get("id")?.as_str()?;
+            let name = manifest.get("name").and_then(Value::as_str).unwrap_or(id);
+            let description = manifest
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let games = manifest
+                .get("games")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let enabled = item
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let remote = item.get("remote");
+            let builtin = remote.is_none();
+            let version = remote
+                .and_then(|r| {
+                    r.get("version")
+                        .or_else(|| r.pointer("/kotoneManifest/manifest/version"))
+                        .and_then(Value::as_str)
+                })
+                .or_else(|| item.pointer("/about/version").and_then(Value::as_str))
+                .unwrap_or("");
+            let source_flags = item.get("sources").and_then(Value::as_object);
+            let sources: Vec<Value> = manifest
+                .get("sources")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| {
+                            let sid = s.get("id")?.as_str()?;
+                            let sname = s.get("name").and_then(Value::as_str).unwrap_or(sid);
+                            let senabled = source_flags
+                                .and_then(|m| m.get(sid))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            Some(json!({
+                                "id": sid,
+                                "name": sname,
+                                "enabled": senabled,
+                            }))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(json!({
+                "id": id,
+                "name": name,
+                "description": description,
+                "builtin": builtin,
+                "enabled": enabled,
+                "version": version,
+                "games": games,
+                "sources": sources,
+            }))
+        })
+        .collect();
+    json!({ "plugins": plugins })
 }
 
 /// 普通重启（`app.restart`）：先让响应送出，再走正常的退出流程（RunEvent::Exit 里收尾）后重启。
