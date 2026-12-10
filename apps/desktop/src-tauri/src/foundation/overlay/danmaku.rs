@@ -405,11 +405,8 @@ pub fn get_danmaku(app: AppHandle) -> Vec<DanmakuPresentation> {
         return Vec::new();
     };
     let now = now_ms();
-    overlay
-        .danmaku
-        .active
-        .lock()
-        .unwrap()
+    let active = overlay.danmaku.active.lock().unwrap();
+    active
         .iter()
         .filter(|p| p.expires_at_ms > now)
         .cloned()
