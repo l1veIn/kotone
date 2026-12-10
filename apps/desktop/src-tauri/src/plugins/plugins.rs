@@ -2188,7 +2188,7 @@ visible_to = ["page"]
             assert!(now.contains(after), "{after}");
             now = now.replace(after, before);
         }
-        // 新装默认设置下内置插件仅开游戏库，其余不进入提示词能力概览
+        // 新装默认设置下内置插件仅开游戏库与网易云音乐，其余不进入提示词能力概览
         let default_builtin_offers = offers_among(
             &kotone_core::settings::Settings::default(),
             builtins(),
@@ -2200,7 +2200,7 @@ visible_to = ["page"]
                 .iter()
                 .map(|o| o.plugin.as_str())
                 .collect::<Vec<_>>(),
-            ["game-library"]
+            ["game-library", "music"]
         );
         // 第 11d 期：主会话多了一句“实时局势直接 state.get”，去掉（后台的提示词里没有这一句）
         assert!(now.contains(PROMPT_ADDED_IN_11D));

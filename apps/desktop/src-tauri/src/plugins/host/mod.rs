@@ -1315,11 +1315,11 @@ mod tests {
                 "interpreter"
             ]
         );
-        assert!(!plugin_enabled_in(
+        assert!(plugin_enabled_in(
             &kotone_core::settings::Settings::default(),
             "music"
         ));
-        // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（只有游戏库开，其余内置均默认关）；第三方算开；玩家改了就照改
+        // 玩家没动过开关：新宿主和插件页一样照那一行的 enabled_by_default（默认开游戏库和网易云音乐，其余内置默认关）；第三方算开；玩家改了就照改
         let mut settings = kotone_core::settings::Settings::default();
         assert!(plugin_enabled_in(&settings, "game-library"));
         assert!(plugin_enabled_in(&settings, "someone-elses"));

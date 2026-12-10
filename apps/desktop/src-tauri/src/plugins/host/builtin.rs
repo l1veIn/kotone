@@ -396,8 +396,8 @@ pub const BUILTINS: &[Builtin] = &[
             kotone_plugin_music::TOOL_PLAYER,
             kotone_plugin_music::TOOL_LYRICS,
         ],
-        // v0.2 引导按需开启：默认关，首次见面引导按需开启并协助登录
-        enabled_by_default: false,
+        // 网易云音乐默认开启：陪玩听歌/每日推荐是高频通用体验，引导收尾即可直接体验
+        enabled_by_default: true,
         // 登录过期提醒（以前的 login 推送）
         automations: kotone_plugin_music::AUTOMATIONS,
         messages: kotone_plugin_music::MESSAGES,
@@ -1619,14 +1619,14 @@ mod tests {
     /// 也关）。插件页的开关（老表的清单）和新宿主（`DesktopServices::plugin_enabled`）都照 [`Builtin::enabled_by_default`]。
     #[test]
     fn builtins_keep_their_old_default_switch() {
-        // v0.2 起只有游戏库默认开（首次见面引导要用它扫游戏）；其余内置插件全部默认关，由首次见面引导按需开启
+        // v0.2 默认开启游戏库（首次见面引导扫游戏）与网易云音乐（通用听歌体验）；其余内置插件默认关，由引导按需开启
         let expected: &[(&str, bool)] = &[
             ("lol", false),
             ("cs2", false),
             ("game-library", true),
             ("voice-input", false),
             ("game-voice", false),
-            ("music", false),
+            ("music", true),
             ("genshin", false),
             ("interpreter", false),
         ];
@@ -1678,10 +1678,10 @@ mod tests {
                 .map(|k| (k.plugin, k.info.name))
                 .collect()
         };
-        // v0.2 起只有游戏库默认开，其余内置插件均默认关，按需打开才有对应技能
+        // v0.2 默认开游戏库和网易云音乐，其余内置插件默认关，按需打开才有对应技能
         let it = |id: &str| (id.to_string(), id.to_string());
-        assert_eq!(names(&settings), [it("game-library")]);
-        for id in ["lol", "cs2", "voice-input", "music", "interpreter"] {
+        assert_eq!(names(&settings), [it("game-library"), it("music")]);
+        for id in ["lol", "cs2", "voice-input", "interpreter"] {
             settings.plugins.entry(id.into()).or_default().enabled = Some(true);
         }
         assert_eq!(
