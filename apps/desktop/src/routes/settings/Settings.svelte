@@ -30,6 +30,7 @@
   import InjectionBlockedDialog from "../../lib/components/InjectionBlockedDialog.svelte";
   import UpdateDialog from "../../lib/components/UpdateDialog.svelte";
   import UpgradeNotesDialog from "../../lib/components/UpgradeNotesDialog.svelte";
+  import CustomSetupBanner, { type CustomSetupTarget } from "../../lib/components/CustomSetupBanner.svelte";
   import { getUpgradeNotes } from "../../lib/upgradeNotes";
   import PluginGrantDialog from "../../lib/components/plugins/PluginGrantDialog.svelte";
   import { appState } from "../../lib/stores/state";
@@ -144,19 +145,64 @@
   }
 
   // ---------- 引导（ADR 028） ----------
-  /** 正在显示的引导（大家都一样，“只用语音输入”的老用户模式删了，ADR 056）；从聊天页 Key 卡片进来时带起始步骤。 */
-  let onboarding = $state<{ initialStep?: "key" | "connected"; result?: DeepSeekSetupResult | null } | null>(null);
+  /** 正在显示的引导（大家都一样，“只用语音输入”的老用户模式删了，ADR 056）；从聊天页 Key 卡片、0.1.x 升级欢迎页或高级自定义配置回来时带起始步骤。 */
+  let onboarding = $state<{
+    initialStep?: "key" | "connected";
+    result?: DeepSeekSetupResult | null;
+    fromUpgrade?: boolean;
+    customConfigured?: boolean;
+  } | null>(null);
+  /** 高级自定义配置引导态：用户选择自行在「设置 → API 连接 / 模型」分别配置大模型、语音合成、语音识别。 */
+  let customSetup = $state<{ fromUpgrade: boolean; target: CustomSetupTarget } | null>(null);
+  /** 本次环境存在 0.1.x → 0.2.0 升级记录：老用户填完 DeepSeek Key 或配完自定义连接后进入老朋友升级引导。 */
+  let upgradedFromLegacy = $state(false);
 
   function openOnboarding() {
+    customSetup = null;
     onboarding = {};
   }
   function onboardingDone(prompt?: PendingPrompt) {
     onboarding = null;
+    customSetup = null;
     openChat(prompt);
   }
   /** 聊天页的 Key 卡片连好了：接着设呼叫键（引导的“已连接”页）。 */
   function keyConnected(result: DeepSeekSetupResult) {
-    onboarding = { initialStep: "connected", result };
+    customSetup = null;
+    onboarding = { initialStep: "connected", result, fromUpgrade: upgradedFromLegacy };
+  }
+  function jumpCustomSetup(target: CustomSetupTarget) {
+    if (customSetup) customSetup = { ...customSetup, target };
+    if (target === "llm") openAdvanced("connections");
+    else openAdvanced("models", `models-${target}`);
+  }
+  function enterCustomSetup(fromUpgrade: boolean) {
+    onboarding = null;
+    upgradeNotesOpen = false;
+    customSetup = { fromUpgrade, target: "llm" };
+    openAdvanced("connections");
+  }
+  async function finishCustomSetup() {
+    const fromUpgrade = customSetup?.fromUpgrade ?? upgradedFromLegacy;
+    try {
+      if (!$settingsStore?.ui.firstRunCompleted) {
+        settingsStore.set(await updateSettings({ ui: { firstRunCompleted: true } }));
+      }
+    } catch {
+      /* 不阻塞进入下一步 */
+    }
+    customSetup = null;
+    onboarding = { initialStep: "connected", customConfigured: true, fromUpgrade };
+  }
+  async function exitCustomSetup() {
+    customSetup = null;
+    try {
+      if (!$settingsStore?.ui.firstRunCompleted) {
+        settingsStore.set(await updateSettings({ ui: { firstRunCompleted: true } }));
+      }
+    } catch {
+      /* 静默退出 */
+    }
   }
 
   // 侧边栏的对话列表与聊天页共用一份状态。
@@ -207,8 +253,8 @@
     elevationNoticeShown = true;
     elevationNotice = reason;
   }
-  /** “0.2.0 变了什么”（ADR 072）：升级以后第一次打开时出来（记下了几笔、还没点过“知道了”）；「关于」里能再打开。 */
-  let upgradeNotesOpen = $state(false);
+  /** “欢迎回到 Kotone 0.2.0”（ADR 072）：升级以后第一次打开时出来（记下了几笔、还没点过“知道了”）；「关于」里能再打开或直达回到旧版。 */
+  let upgradeNotesOpen = $state<false | { section?: "rollback" }>(false);
   /** 模拟输入被系统拦截的排查引导弹窗（SendInput 0/N 时弹出；同一错误只弹一次） */
   let showBlockedDialog = $state(false);
   let blockedDismissedFor = $state<string | null>(null);
@@ -250,9 +296,12 @@
       if (startup.onboarding === "always" || (startup.onboarding === "auto" && !s.ui.firstRunCompleted)) {
         onboarding = {};
       }
-      // 升级过（记下了几笔）、还没点过“知道了”：打开“0.2.0 变了什么”（新装的没有记下的，不出来）
+      // 升级过（记下了几笔）、还没点过“知道了”：打开“欢迎回到 Kotone 0.2.0”（新装的没有记下的，不出来）
       const upgrade = await getUpgradeNotes().catch(() => null);
-      if (upgrade && upgrade.notes.length > 0 && !upgrade.seen) upgradeNotesOpen = true;
+      if (upgrade && upgrade.notes.length > 0) {
+        upgradedFromLegacy = true;
+        if (!upgrade.seen) upgradeNotesOpen = {};
+      }
       // 管理员身份（ADR 044 D1）：还没用现在的说法问过 → 先说明一句再弹 UAC（启动时后端没有自动重开）；
       // 不是管理员身份、这次启动已经发现用不了（窗口打开得晚）→ 补上“用不了什么”。浏览器预览里 supported = false。
       const st = await getElevationStatus().catch(() => null);
@@ -346,6 +395,19 @@
   <main class="relative z-10 min-w-0 flex-1 border-t border-hairline bg-background
     {activePluginFill ? 'overflow-hidden' : 'overflow-y-auto [scrollbar-gutter:stable]'}
     {narrow ? '' : 'rounded-tl-2xl border-l'}" bind:this={mainEl}>
+    {#if customSetup && !loading}
+      <CustomSetupBanner
+        activeTarget={customSetup.target}
+        onJump={jumpCustomSetup}
+        onContinue={() => void finishCustomSetup()}
+        onSwitchDeepSeek={() => {
+          const fromUpgrade = customSetup?.fromUpgrade ?? upgradedFromLegacy;
+          customSetup = null;
+          onboarding = { initialStep: "key", fromUpgrade };
+        }}
+        onExit={() => void exitCustomSetup()}
+      />
+    {/if}
     {#if loading}
       <p class="px-8 py-10 text-sm text-muted-foreground">{m.shell_settings_loading()}</p>
     {:else if page === "advanced"}
@@ -375,7 +437,11 @@
       <!-- 插件的 App 占满内容区（宿主不在下面留白） -->
       {#key page}<PluginPage id={pluginOfPage(page) ?? ""} open={pluginOpen} />{/key}
     {:else}
-      <AboutPage onOpenCharacter={() => (page = "character")} onOpenUpgradeNotes={() => (upgradeNotesOpen = true)} />
+      <AboutPage
+        onOpenCharacter={() => (page = "character")}
+        onOpenUpgradeNotes={() => (upgradeNotesOpen = {})}
+        onOpenUpgradeRollback={() => (upgradeNotesOpen = { section: "rollback" })}
+      />
     {/if}
 
     <!-- 底部留白（提示在右上角，见 Sonner） -->
@@ -385,10 +451,17 @@
   <!-- 左侧栏的“全部页面”（ADR 034 第六节）：侧栏的“⋯”、右键菜单、聊天里“去看看：左侧栏 → ⋯” -->
   <SidebarPagesDialog onOpen={(id) => (id === "assistant" ? openRole() : navigate(id))} />
 
-  <!-- 引导覆盖层（ADR 028）：大家都一样；聊天页 Key 卡片连好后接着设呼叫键 -->
+  <!-- 引导覆盖层（ADR 028）：大家都一样；聊天页 Key 卡片、升级页或高级自定义配置回来后接着设呼叫键 -->
   {#if onboarding && !loading}
     {#key onboarding}
-      <Onboarding initialStep={onboarding.initialStep} initialResult={onboarding.result ?? null} onDone={onboardingDone} />
+      <Onboarding
+        initialStep={onboarding.initialStep}
+        initialResult={onboarding.result ?? null}
+        fromUpgrade={onboarding.fromUpgrade ?? false}
+        customConfigured={onboarding.customConfigured ?? false}
+        onCustomSetup={() => enterCustomSetup(onboarding?.fromUpgrade ?? upgradedFromLegacy)}
+        onDone={onboardingDone}
+      />
     {/key}
   {/if}
 
@@ -396,8 +469,21 @@
   {#if adminExplain && !loading}
     <AdminExplainDialog elevated={adminExplain.elevated} revision={adminExplain.revision} onClose={() => (adminExplain = null)} />
   {:else if upgradeNotesOpen && !loading && !onboarding}
-    <!-- “0.2.0 变了什么”（ADR 072）：管理员身份的说明先说完、新手引导走完再出来 -->
-    <UpgradeNotesDialog onClose={() => (upgradeNotesOpen = false)} onOpenAutomation={(id) => openAutomation("rules", id)} />
+    <!-- “欢迎回到 Kotone 0.2.0”（ADR 072 + 老用户升级欢迎）：管理员身份的说明先说完、新手引导走完再出来 -->
+    <UpgradeNotesDialog
+      initialSection={upgradeNotesOpen.section ?? null}
+      onClose={() => (upgradeNotesOpen = false)}
+      onOpenAutomation={(id) => openAutomation("rules", id)}
+      onSetupKey={() => {
+        upgradeNotesOpen = false;
+        onboarding = { initialStep: "key", fromUpgrade: true };
+      }}
+      onCustomSetup={() => enterCustomSetup(true)}
+      onOpenVoiceInput={() => {
+        upgradeNotesOpen = false;
+        openPlugin({ page: "plugin", id: "voice-input" });
+      }}
+    />
   {:else if elevationNotice && !loading && !onboarding}
     <ElevationNotice reason={elevationNotice} onClose={() => (elevationNotice = null)} />
   {/if}

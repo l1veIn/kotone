@@ -489,13 +489,19 @@ impl RadialMenuConfig {
         next.validate()?;
         *self = next;
 
-        Ok(serde_json::json!({
+        let mut out = serde_json::json!({
             "gameId": target_game_id,
             "slotIndex": slot_index,
             "submenuIndex": submenu_index,
             "slotCount": summary_slot_count,
             "slot": summary_slot,
-        }))
+        });
+        if let Some(gid) = &target_game_id {
+            out["scopeNote"] = serde_json::json!(format!(
+                "该槽位仅在游戏「{gid}」前台运行时呼出可见；在桌面或游戏外按呼出热键看不到这套游戏专属按钮，配置完成后请务必提醒玩家进游戏再试。"
+            ));
+        }
+        Ok(out)
     }
 
     /// 清空单个顶层或 1 级子轮盘槽位（重置为空动作与空标签/图标）；校验失败时不改变原配置。

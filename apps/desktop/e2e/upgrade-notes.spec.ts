@@ -1,6 +1,7 @@
-// “0.2.0 变了什么”（ADR 072“搬完告诉玩家”，第 4 步 10c）：升级以后第一次打开时出来，点“知道了”以后不再自动出来，「关于」里能再看；
-// 新装的不出来、「关于」里也没有入口。浏览器预览里用 `window.__kotoneUpgradeNotesSeed` 装成升级过的（src/lib/upgradeNotes.ts），
-// 不碰真数据。
+// “欢迎回到 Kotone 0.2.0”升级欢迎页（ADR 072“搬完告诉玩家” + 0.1.x 老用户升级体验）：
+// 升级后首次打开显示简洁安心卡（强调原用法完全没变 + 亮出原热键）与 DeepSeek Key 推荐卡；
+// 完整迁移清单、备份与回滚说明默认折叠在下方，展开后每节齐全；点“先只用原来的语音输入”/“知道了”后不再自动弹出，「关于」里可再看；
+// 新装的不出来、「关于」里也没有入口。浏览器预览里用 `window.__kotoneUpgradeNotesSeed` 模拟升级记录，不碰真数据。
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -56,13 +57,46 @@ async function openAbout(page: Page) {
   await expect(page.getByTestId("about-upgrade-checked")).toBeAttached();
 }
 
+async function expandDetails(page: Page) {
+  const toggle = page.getByTestId("upgrade-details-toggle");
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+    await toggle.click();
+  }
+  await expect(page.getByTestId("upgrade-details")).toBeVisible();
+}
+
 const upgraded = { notes: NOTES, backupDir: BACKUP, home: "C:\\Users\\me\\.kotone" };
 
-test("升级以后第一次打开：各节都在，逐条记下的按 kind 进各节、按步骤分组，出错单列带原因，备份路径和打开文件夹", async ({ page }) => {
+test("升级以后第一次打开：首屏简洁展示旧习惯照旧与 DeepSeek Key 推荐，展开后完整迁移清单/备份/回滚齐全", async ({ page }) => {
   await open(page, upgraded);
   const dialog = page.getByTestId("upgrade-notes");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "0.2.0 变了什么" })).toBeVisible();
+  await expect(dialog).toHaveAttribute("data-ready", "true");
+  await expect(dialog.getByRole("heading", { name: zh.system_upgrade_welcome_title })).toBeVisible();
+  await expect(dialog).toContainText(zh.system_upgrade_welcome_subtitle);
+
+  // 首屏安心卡：原热键高亮 + 核心定心丸
+  const reassurance = dialog.getByTestId("upgrade-reassurance");
+  await expect(reassurance).toBeVisible();
+  await expect(reassurance.getByTestId("upgrade-hotkey-highlights")).toContainText("说话键 CapsLock（按住说话）照旧");
+  await expect(reassurance).toContainText(zh.system_upgrade_reassurance_hotkey);
+
+  // 强烈推荐填入 DeepSeek Key 卡片（浏览器预览默认未绑定琴音连接）
+  const cta = dialog.getByTestId("upgrade-deepseek-cta");
+  await expect(cta).toBeVisible();
+  await expect(cta).toContainText(zh.system_upgrade_cta_title);
+  await expect(dialog.getByTestId("upgrade-notes-setup-key")).toBeVisible();
+
+  // 出错了：单列在顶部（不藏在折叠里），带原因
+  const errors = dialog.getByTestId("upgrade-errors");
+  await expect(errors.getByTestId("upgrade-error")).toHaveCount(1);
+  await expect(errors).toContainText("写给她的「英雄联盟」说明没写进她的记忆");
+  await expect(errors).toContainText("原因：拒绝访问");
+
+  // 完整迁移清单默认折叠，点击后展开
+  await expect(dialog.getByTestId("upgrade-details")).toHaveCount(0);
+  await expandDetails(page);
 
   // 照搬了的：固定的名字 + 记下的（游戏库、插件带的自动化和键两组）
   const carried = dialog.getByTestId("upgrade-carried");
@@ -97,14 +131,10 @@ test("升级以后第一次打开：各节都在，逐条记下的按 kind 进�
   await expect(changedGroups.nth(1)).toContainText("其他");
   await expect(changedGroups.nth(1)).toContainText("以前的一句没有步骤的变化");
 
-  // 出错了：单列，带原因；不混进别的节
-  const errors = dialog.getByTestId("upgrade-errors");
-  await expect(errors.getByTestId("upgrade-error")).toHaveCount(1);
-  await expect(errors).toContainText("写给她的「英雄联盟」说明没写进她的记忆");
-  await expect(errors).toContainText("原因：拒绝访问");
+  // 出错条目不混进明细节
   await expect(dialog.getByTestId("upgrade-note").filter({ hasText: "没写进她的记忆" })).toHaveCount(0);
 
-  // 备份在哪：路径、打开文件夹（后端只开数据文件夹里那一个）、备份那一笔
+  // 备份在哪：路径、打开文件夹、备份那一笔
   const backup = dialog.getByTestId("upgrade-backup");
   await expect(backup.getByTestId("upgrade-backup-dir")).toHaveText(BACKUP);
   await expect(backup.getByTestId("upgrade-backup-intro")).toHaveText(zh.system_upgrade_backup_dir);
@@ -112,7 +142,7 @@ test("升级以后第一次打开：各节都在，逐条记下的按 kind 进�
   await backup.getByTestId("upgrade-backup-open").click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __kotoneUpgradeBackupOpened?: number }).__kotoneUpgradeBackupOpened ?? 0)).toBe(1);
 
-  // 不能直接装回旧版本（写明数据文件夹）：先别打开装好的旧版本、整个数据文件夹挪走再拷回备份、模型挪回来、会丢什么
+  // 不能直接装回旧版本（写明数据文件夹）
   const rollback = dialog.getByTestId("upgrade-rollback");
   await expect(rollback).toContainText("不能直接装回 0.2.0 以前的版本");
   await expect(rollback).toContainText("C:\\Users\\me\\.kotone");
@@ -127,7 +157,8 @@ test("升级以后第一次打开：各节都在，逐条记下的按 kind 进�
   await expect(rollback).toContainText("装完先别打开它");
   await expect(rollback).toContainText("upgrade-notes-seen.json");
   await expect(rollback).not.toContainText("恢复默认");
-  // 0.2.0 还有这些变化：6 条全文、照这个先后（第 11b 期：CS2 赛点那一行的颜色恢复了，“不再分颜色”那一条跟着删掉）
+
+  // 0.2.0 还有这些变化：6 条全文、照这个先后
   await expect(dialog.getByTestId("upgrade-more").getByRole("listitem")).toHaveText([
     zh.system_upgrade_more_welcome,
     zh.system_upgrade_more_stop,
@@ -136,12 +167,41 @@ test("升级以后第一次打开：各节都在，逐条记下的按 kind 进�
     zh.system_upgrade_more_lua,
     zh.system_upgrade_more_agent,
   ]);
-  // 没有改写过的自动化：读完了以后这一节不出来
-  await expect(dialog).toHaveAttribute("data-ready", "true");
+  // 没有改写过的自动化：这一节不出来
   await expect(dialog.getByTestId("upgrade-renamed")).toHaveCount(0);
 });
 
-test("点“知道了”以后不再自动出来；「关于」里能再打开", async ({ page }) => {
+test("点“填入 DeepSeek Key”关闭升级页、记下已读并直接进入填 Key 引导步骤", async ({ page }) => {
+  await open(page, upgraded);
+  await expect(page.getByTestId("upgrade-notes")).toBeVisible();
+  await page.getByTestId("upgrade-notes-setup-key").click();
+  await expect(page.getByTestId("upgrade-notes")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-key-step")).toBeVisible();
+
+  await page.reload();
+  await settingsReady(page);
+  await expect(page.getByTestId("upgrade-notes")).toHaveCount(0);
+});
+
+test("点“回到旧版琴音”快捷入口与「关于」里的入口：直接展开并定位到回滚区，带下载旧版与打开数据目录按钮", async ({ page }) => {
+  await open(page, upgraded);
+  const dialog = page.getByTestId("upgrade-notes");
+  await expect(dialog.getByTestId("upgrade-details")).toHaveCount(0);
+  await dialog.getByTestId("upgrade-rollback-shortcut").click();
+  await expect(dialog.getByTestId("upgrade-details")).toBeVisible();
+  await expect(dialog.getByTestId("upgrade-rollback-download")).toBeVisible();
+  await dialog.getByTestId("upgrade-rollback-open-home").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __kotoneUpgradeHomeOpened?: number }).__kotoneUpgradeHomeOpened ?? 0)).toBe(1);
+  await dialog.getByTestId("upgrade-notes-got-it").click();
+
+  await openAbout(page);
+  await page.getByTestId("about-upgrade-rollback").click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByTestId("upgrade-details")).toBeVisible();
+  await expect(dialog.getByTestId("upgrade-rollback")).toBeVisible();
+});
+
+test("点“先只用原来的语音输入”以后不再自动出来；「关于」里能再打开", async ({ page }) => {
   await open(page, upgraded);
   await expect(page.getByTestId("upgrade-notes")).toBeVisible();
   await page.getByTestId("upgrade-notes-got-it").click();
@@ -177,6 +237,7 @@ test("已按新名字改写的自动化列出名字，点了去「自动化」�
   ]);
   const dialog = page.getByTestId("upgrade-notes");
   await expect(dialog).toBeVisible();
+  await expandDetails(page);
   await expect(dialog.getByTestId("upgrade-backup-none")).toBeVisible();
   await expect(dialog.getByTestId("upgrade-backup-open")).toHaveCount(0);
   const renamed = dialog.getByTestId("upgrade-renamed-automation");
@@ -210,12 +271,13 @@ test("备份没做完：换一句（不说“整份备份”），出错那一�
     home: "C:\\Users\\me\\.kotone",
   });
   const dialog = page.getByTestId("upgrade-notes");
+  await expect(dialog.getByTestId("upgrade-errors")).toContainText("没有备份完整");
+  await expect(dialog.getByTestId("upgrade-errors")).toContainText("原因：a.json：拒绝访问");
+  await expandDetails(page);
   const backup = dialog.getByTestId("upgrade-backup");
   await expect(backup.getByTestId("upgrade-backup-intro")).toHaveText(zh.system_upgrade_backup_dir_incomplete);
   await expect(backup).not.toContainText("整份备份");
   await expect(backup.getByTestId("upgrade-backup-dir")).toHaveText(partial);
-  await expect(dialog.getByTestId("upgrade-errors")).toContainText("没有备份完整");
-  await expect(dialog.getByTestId("upgrade-errors")).toContainText("原因：a.json：拒绝访问");
 });
 
 test("读不到升级记录：照实说读不到，不说没有备份、不出空括号", async ({ page }) => {
@@ -224,6 +286,7 @@ test("读不到升级记录：照实说读不到，不说没有备份、不出�
   const dialog = page.getByTestId("upgrade-notes");
   await expect(dialog).toHaveAttribute("data-ready", "true");
   await expect(dialog.getByTestId("upgrade-load-error")).toHaveText("读不到升级记录：upgrade-notes.json 读不了");
+  await expandDetails(page);
   const backup = dialog.getByTestId("upgrade-backup");
   await expect(backup).toContainText("读不到升级记录：upgrade-notes.json 读不了");
   await expect(backup.getByTestId("upgrade-backup-none")).toHaveCount(0);
@@ -231,7 +294,7 @@ test("读不到升级记录：照实说读不到，不说没有备份、不出�
   await expect(dialog.getByTestId("upgrade-rollback-steps")).toContainText(zh.system_upgrade_rollback_step_rename_unknown);
 });
 
-test("“知道了”记不下：照实说下次还会出来，刷新以后真的还出来", async ({ page }) => {
+test("“先只用原来的语音输入”记不下：照实说下次还会出来，刷新以后真的还出来", async ({ page }) => {
   await open(page, { ...upgraded, dismissError: "磁盘满了" });
   await page.getByTestId("upgrade-notes-got-it").click();
   await expect(page.getByText("没记下，下次打开还会出来：磁盘满了")).toBeVisible();

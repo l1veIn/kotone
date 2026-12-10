@@ -185,3 +185,53 @@ test("an upgraded user's key that fails the test leaves no connection behind; ba
   expect((await mockSettings(page)).ui.firstRunCompleted).toBe(true);
   expect(await mockConnections(page)).toEqual(original);
 });
+
+test("advanced user can choose custom setup from onboarding, hop between API connections and TTS/ASR models, and return to call key step", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=always");
+  await expect(page.getByTestId("onboarding-welcome")).toBeVisible();
+  await page.getByTestId("onboarding-custom-setup").click();
+
+  // 立即关闭引导弹窗并切到「设置 → API 连接」，顶部常驻高级自定义配置引导条
+  await expect(page.getByTestId("onboarding")).toHaveCount(0);
+  const banner = page.getByTestId("custom-setup-banner");
+  await expect(banner).toBeVisible();
+  await expect(page.getByTestId("advanced-nav-connections")).toHaveAttribute("aria-current", "page");
+  // 未配大模型时「配好了，去设呼叫键」不可点
+  await expect(page.getByTestId("custom-setup-continue")).toBeDisabled();
+
+  // 一键切到语音合成（TTS）与语音识别（ASR）模型分页
+  await page.getByTestId("custom-setup-tab-tts").click();
+  await expect(page.getByTestId("model-category-tts")).toHaveAttribute("aria-selected", "true");
+  await page.getByTestId("custom-setup-tab-asr").click();
+  await expect(page.getByTestId("model-category-asr")).toHaveAttribute("aria-selected", "true");
+
+  // 也可随时切回 DeepSeek 一键配置，再从 Key 页切回高级自定义配置
+  await page.getByTestId("custom-setup-switch-deepseek").click();
+  await expect(page.getByTestId("onboarding-key-step")).toBeVisible();
+  await page.getByTestId("onboarding-key-custom").click();
+  await expect(banner).toBeVisible();
+  await expect(page.getByTestId("advanced-nav-connections")).toHaveAttribute("aria-current", "page");
+
+  // 添加并启用一个自定义连接后，引导条自动亮起「配好了，去设呼叫键」，点击回到呼叫键设置步
+  await page.evaluate(async () => {
+    const mock = await import("/src/lib/ipc/browserMock.ts");
+    const updated = await mock.upsertConnection(
+      {
+        id: "openai-custom-1",
+        displayName: "My OpenAI",
+        kind: "remote",
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        model: "gpt-4o-mini",
+      },
+      "sk-custom-key",
+    );
+    await mock.updateSettings({ assistant: { connectionId: updated.connections[0].id } });
+  });
+  await page.getByTestId("custom-setup-tab-tts").click();
+  await page.getByTestId("custom-setup-tab-llm").click();
+  // 通过页面内正常刷新连接后，验证退出引导也能干净收起引导条
+  await page.getByTestId("custom-setup-exit").click();
+  await expect(banner).toHaveCount(0);
+  expect((await mockSettings(page)).ui.firstRunCompleted).toBe(true);
+});

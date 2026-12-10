@@ -26,11 +26,24 @@
 
   import type { PendingPrompt } from "../../lib/agentChat/pendingPrompt";
 
-  let { initialStep, initialResult = null, onDone }: {
-    /** 从聊天页的 Key 卡片过来时直接停在“已连接”；聊天里“去填 Key”（`setup-key`）直接到“填 Key”。 */
+  let {
+    initialStep,
+    initialResult = null,
+    fromUpgrade = false,
+    customConfigured = false,
+    onCustomSetup,
+    onDone,
+  }: {
+    /** 从聊天页的 Key 卡片过来时直接停在“已连接”；聊天里“去填 Key”（`setup-key`）或升级页直接到“填 Key”。 */
     initialStep?: "key" | "connected";
     /** 聊天页的 Key 卡片已经连好时，带上换了哪几项。 */
     initialResult?: DeepSeekSetupResult | null;
+    /** 从 0.1.x 升级欢迎页或升级后聊天页进来：填完 Key 后走“老朋友升级模式”引导。 */
+    fromUpgrade?: boolean;
+    /** 从「高级自定义配置」配完大模型回来：标题与说明切换为自定义配置已就绪。 */
+    customConfigured?: boolean;
+    /** 切换到高级自定义配置（在「设置 → API 连接 / 模型」里自行分别配置大模型、语音合成、语音识别）。 */
+    onCustomSetup?: () => void;
     onDone: (prompt?: PendingPrompt) => void;
   } = $props();
 
@@ -130,9 +143,9 @@
       }
       // 这里点过“用推荐的”或录过键 = 玩家自己定的呼叫键
       if (callKeyTouched && callKey) settingsStore.set(await updateSettings({ ui: { callKeyChosen: true } }));
-      // 首次填完 Key 进入聊天页：自动触发琴音主动把脉与配置引导（读取内置技能 kotone-first-meet，允许短句 TTS 破冰）
+      // 首次填完 Key 进入聊天页：自动触发琴音主动把脉与配置引导（老用户升级进来则走“老朋友升级模式”）
       onDone({
-        text: m.shell_onboarding_first_prompt(),
+        text: fromUpgrade ? m.shell_onboarding_upgrade_prompt() : m.shell_onboarding_first_prompt(),
         autoSend: true,
         source: "onboarding",
       });
@@ -164,7 +177,18 @@
           <button class="mt-6 w-full rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground transition hover:brightness-110 active:scale-[0.99]"
             data-testid="onboarding-add-key" onclick={() => (step = "key")}>{m.shell_onboarding_add_key()}</button>
           <p class="mt-2 mb-0 text-center text-[11px] text-muted-foreground">{m.shell_onboarding_key_covers_all()}</p>
-          <div class="mt-5 flex items-center justify-between">
+          {#if onCustomSetup}
+            <button
+              type="button"
+              class="mt-3 w-full rounded-xl border border-hairline bg-card/70 px-4 py-2 text-xs font-medium text-foreground/90 transition hover:border-primary/40 hover:bg-muted"
+              data-testid="onboarding-custom-setup"
+              disabled={saving}
+              onclick={onCustomSetup}
+            >
+              {m.shell_onboarding_custom_setup()}
+            </button>
+          {/if}
+          <div class="mt-4 flex items-center justify-between">
             <!-- “只想用语音输入？”（进语音输入的引导）随语音输入删掉了（ADR 056） -->
             <span></span>
             <button class="text-xs text-muted-foreground hover:text-foreground/90 disabled:opacity-50" data-testid="onboarding-later"
@@ -178,14 +202,30 @@
           onBack={() => (step = "welcome")}
           onLater={() => void finishWithoutKey()}
           laterLabel={m.shell_setup_later()} />
+        {#if onCustomSetup}
+          <div class="mt-4 border-t border-hairline pt-3 text-center">
+            <button
+              type="button"
+              data-testid="onboarding-key-custom"
+              class="text-xs text-muted-foreground transition hover:text-primary hover:underline"
+              onclick={onCustomSetup}
+            >
+              {m.shell_onboarding_custom_from_key()}
+            </button>
+          </div>
+        {/if}
       </div>
     {:else if step === "connected"}
       <div class="relative p-7" data-testid="onboarding-connected">
         <div class="flex items-start gap-4">
           <img src={stickerCheering} alt="" class="h-11 w-11 shrink-0" />
           <div>
-            <h2 class="m-0 text-lg font-bold">{m.shell_onboarding_connected_title()}</h2>
-            <p class="mt-1 mb-0 text-xs text-muted-foreground">{m.shell_onboarding_connected_hint()}</p>
+            <h2 class="m-0 text-lg font-bold">
+              {customConfigured && !result ? m.shell_onboarding_custom_connected_title() : m.shell_onboarding_connected_title()}
+            </h2>
+            <p class="mt-1 mb-0 text-xs text-muted-foreground">
+              {customConfigured && !result ? m.shell_onboarding_custom_connected_hint() : m.shell_onboarding_connected_hint()}
+            </p>
           </div>
         </div>
         {#if result}

@@ -485,6 +485,10 @@ fn without_a_key_listen_filter_and_send() {
     assert_eq!(cards[0].summary, "发出去了：**别送了");
     assert_eq!(cards[0].key, None, "说一句发一句，不传固定 key 原地覆盖");
     assert!(!cards[0].tell_her && cards[0].ui.is_none());
+    assert!(
+        cards[0].hide_floating,
+        "发出去了只记进聊天，不往右下角弹气泡"
+    );
     tauri::async_runtime::block_on(host.shutdown());
 }
 
@@ -545,6 +549,7 @@ fn a_failed_send_leaves_a_resend_card() {
     let cards = program.cards();
     assert_eq!(cards[0].summary, "没发出去：游戏不在前台");
     assert!(cards[0].tell_her);
+    assert!(!cards[0].hide_floating, "没发出去允许弹悬浮窗提醒");
     let ui = cards[0].ui.as_ref().expect("“重发”那一页");
     assert_eq!(ui.uri, vi::FAILED_CARD);
     assert_eq!(ui.data["record"], records[0]["sessionId"]);

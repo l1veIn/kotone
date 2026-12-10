@@ -850,7 +850,8 @@ impl ScriptHost for DesktopHost {
             ));
         if let Some(who) = &who {
             match &result {
-                Ok(_) => crate::bubble::sent(&self.app, who, true, text),
+                // 发送成功：立刻收起“发送中…”进度，不再弹多余的“发出去了”气泡；只有失败时才在气泡里提示原因
+                Ok(_) => crate::bubble::progress_done(&self.app, who),
                 Err(reason) => crate::bubble::sent(&self.app, who, false, reason),
             }
         }

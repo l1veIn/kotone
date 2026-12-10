@@ -495,11 +495,14 @@ pub fn snapshot(app: &AppHandle) -> Option<Snapshot> {
     Some(snap)
 }
 
-/// 录音状态（`kotone://hearing/state`）。只处理归气泡管的会话；自动化的“听一句”（`purpose: "automation"`）写明是谁在听，
-/// 不看“显示悬浮窗”开关（谁在听一定看得见，ADR 056 第 4 期），收尾（idle）和她的一样收起。
+/// 录音状态（`kotone://hearing/state`）。只处理归气泡管的会话；自动化的“听一句”（`purpose: "automation"`）同样遵守“显示悬浮窗”开关
+/// （全屏游戏用户关掉悬浮窗后绝不弹出右下角浮窗），收尾（idle）照常收起。
 pub fn on_state(app: &AppHandle, payload: &Value) {
     let state = payload.get("state").and_then(Value::as_str).unwrap_or("");
     if let Some(who) = automation_listener(payload) {
+        if !enabled(app) {
+            return;
+        }
         match state {
             "listening" => {
                 update(app, |m| Some(m.listening_for(&who).clone()));
@@ -574,6 +577,9 @@ pub fn on_partial(app: &AppHandle, text: &str) {
 
 /// 唤醒后一直没开口。
 pub fn on_no_speech(app: &AppHandle) {
+    if !enabled(app) {
+        return;
+    }
     if let Some(rev) = update(app, |m| {
         matches!(m.snapshot().phase, Phase::Listening).then(|| m.note("没听到，先不打扰啦").clone())
     }) {
@@ -587,11 +593,13 @@ pub fn thinking(app: &AppHandle, label: &str) {
     }
 }
 
-/// 有人在听（ADR 021；ADR 056“‘谁在听’一定显示在悬浮窗上”）：气泡上一条状态（标签，那一行：谁在听什么，
-/// `foundation::hearing::plugin_listen::listening_line` 拼的）。None = 没人在听了，收起提示。
+/// 有人在听（ADR 021）：气泡上一条状态（悬浮窗关着时不显示）。None = 没人在听了，收起提示。
 pub fn listening_to(app: &AppHandle, line: Option<(&str, &str)>) {
     match line {
         Some((label, what)) => {
+            if !enabled(app) {
+                return;
+            }
             // 标签换了（有了 / 没了麦克风那一路）：先收起旧的那一条
             let other = if label == LISTEN_LABEL {
                 crate::foundation::hearing::plugin_listen::MIC_LABEL
@@ -643,8 +651,11 @@ impl Drop for ProgressOwner {
 }
 
 /// 插件在工具调用里报的进度（插件桥 `notifications/progress`，ADR 070 第 2 期：语音输入“润色中”“翻译中”）：有人登记在等这个
-/// 插件（[`progress_owner`]）时画成“{who} · {message}”，没人等的不画（她调的那一次不弹悬浮窗）。地基直接画，不经过脚本。
+/// 插件（[`progress_owner`]）且悬浮窗开着时画成“{who} · {message}”，没人等的不画。地基直接画，不经过脚本。
 pub fn plugin_progress(app: &AppHandle, plugin: &str, message: Option<&str>) {
+    if !enabled(app) {
+        return;
+    }
     let Some(rt) = app.try_state::<BubbleRuntime>() else {
         return;
     };
@@ -660,13 +671,24 @@ pub fn plugin_progress(app: &AppHandle, plugin: &str, message: Option<&str>) {
     update(app, |m| m.progress_for(&who, &what, "").cloned());
 }
 
-/// 正在发到游戏聊天（ADR 070 第 2 期，听过一句的自动化）：“{who} · 发送中…”，正文是要发的话。
+/// 正在发到游戏聊天（ADR 070 第 2 期，听过一句的自动化）：“{who} · 发送中…”，正文是要发的话（悬浮窗关着时不显示）。
 pub fn sending(app: &AppHandle, who: &str, text: &str) {
+    if !enabled(app) {
+        return;
+    }
     update(app, |m| m.progress_for(who, SENDING_LABEL, text).cloned());
 }
 
-/// 发没发出去（`game_chat.send` 的回执）：停一会儿收起。
+/// 收起某条自动化自己的进度气泡（例如语音输入发送成功后直接收起“发送中…”，不再弹多余的“发出去了”气泡）。
+pub fn progress_done(app: &AppHandle, who: &str) {
+    update(app, |m| m.progress_done(who).cloned());
+}
+
+/// 发没发出去（`game_chat.send` 的回执）：停一会儿收起（悬浮窗关着时不显示）。
 pub fn sent(app: &AppHandle, who: &str, ok: bool, text: &str) {
+    if !enabled(app) {
+        return;
+    }
     if let Some(rev) = update(app, |m| m.sent_for(who, ok, text).cloned()) {
         schedule_hide(
             app,
@@ -752,8 +774,11 @@ where
     }
 }
 
-/// 正在念：气泡显示这些字（边生成边念时随念到的句子一次次换成更长的）。返回这次的序号。
+/// 正在念：气泡显示这些字（悬浮窗关着时不显示）。返回这次的序号。
 pub fn speaking(app: &AppHandle, text: &str) -> Option<u64> {
+    if !enabled(app) {
+        return None;
+    }
     update(app, |m| Some(m.speaking(text).clone()))
 }
 
@@ -772,8 +797,11 @@ pub fn spoken(app: &AppHandle, revision: u64) {
     }
 }
 
-/// 显示一句提示（不念），按字数停留后收起。
+/// 显示一句提示（不念），按字数停留后收起（悬浮窗关着时不显示）。
 pub fn note(app: &AppHandle, text: &str) {
+    if !enabled(app) {
+        return;
+    }
     if let Some(rev) = update(app, |m| Some(m.note(text).clone())) {
         schedule_hide(app, rev, dwell(text));
     }

@@ -20,8 +20,16 @@
   import { ChevronRight, RefreshCw } from "@lucide/svelte";
   import { m } from "$lib/paraglide/messages.js";
 
-  /** 角色详情页入口回调：由 Settings 切换至 CharacterPage 全屏档案视图；“0.2.0 变了什么”由 Settings 打开 */
-  let { onOpenCharacter, onOpenUpgradeNotes }: { onOpenCharacter: () => void; onOpenUpgradeNotes: () => void } = $props();
+  /** 角色详情页入口回调：由 Settings 切换至 CharacterPage 全屏档案视图；升级说明与回到旧版由 Settings 打开 */
+  let {
+    onOpenCharacter,
+    onOpenUpgradeNotes,
+    onOpenUpgradeRollback,
+  }: {
+    onOpenCharacter: () => void;
+    onOpenUpgradeNotes: () => void;
+    onOpenUpgradeRollback?: () => void;
+  } = $props();
 
   /** 升级过（记下了几笔）才有“0.2.0 变了什么”的入口；新装的不显示（ADR 072） */
   let upgraded = $state(false);
@@ -161,9 +169,16 @@
     <SettingsSection title={m.system_about_upgrade_section()}>
       <SettingsRow label={m.system_about_upgrade_label()} description={m.system_about_upgrade_description()}>
         {#snippet control()}
-          <Button size="sm" variant="outline" data-testid="about-upgrade-notes" onclick={onOpenUpgradeNotes}>
-            {m.system_about_upgrade_open()}
-          </Button>
+          <div class="flex flex-wrap items-center gap-2">
+            {#if onOpenUpgradeRollback}
+              <Button size="sm" variant="outline" data-testid="about-upgrade-rollback" onclick={onOpenUpgradeRollback}>
+                {m.system_upgrade_rollback_entry()}
+              </Button>
+            {/if}
+            <Button size="sm" variant="outline" data-testid="about-upgrade-notes" onclick={onOpenUpgradeNotes}>
+              {m.system_about_upgrade_open()}
+            </Button>
+          </div>
         {/snippet}
       </SettingsRow>
     </SettingsSection>

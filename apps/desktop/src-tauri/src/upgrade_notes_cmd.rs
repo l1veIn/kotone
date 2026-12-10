@@ -45,6 +45,16 @@ pub(crate) fn upgrade_notes_open_backup() -> Result<(), String> {
     crate::open_in_file_manager(&dir)
 }
 
+/// 在资源管理器里打开 Kotone 数据文件夹（回到旧版时直接定位，不用玩家手动找路径）。
+#[tauri::command]
+pub(crate) fn upgrade_notes_open_home() -> Result<(), String> {
+    let home = kotone_core::settings::kotone_dir();
+    if !home.is_dir() {
+        return Err("数据文件夹不在了".to_string());
+    }
+    crate::open_in_file_manager(&home)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

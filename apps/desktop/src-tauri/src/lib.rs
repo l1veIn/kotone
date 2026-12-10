@@ -492,6 +492,7 @@ pub fn run() {
             upgrade_notes_cmd::upgrade_notes_get,
             upgrade_notes_cmd::upgrade_notes_dismiss,
             upgrade_notes_cmd::upgrade_notes_open_backup,
+            upgrade_notes_cmd::upgrade_notes_open_home,
             open_external,
             get_resource_usage,
             get_resource_usage_detail,

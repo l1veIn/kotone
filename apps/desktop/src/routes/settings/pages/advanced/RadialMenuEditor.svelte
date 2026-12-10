@@ -103,6 +103,11 @@
   });
 
   const gameSetKeys = $derived(Object.keys(draft.gameSets));
+  const activeGameName = $derived(
+    activeSetKey === "__default__"
+      ? ""
+      : (gameList.find((g) => g.id === activeSetKey)?.name ?? activeSetKey),
+  );
   const currentSet = $derived<RadialSet>(
     activeSetKey === "__default__"
       ? draft.defaultSet
@@ -653,6 +658,14 @@
         </Button>
       {/if}
     </div>
+    {#if activeSetKey !== "__default__"}
+      <p
+        class="m-0 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-foreground/90"
+        data-testid="radial-game-scope-hint"
+      >
+        {m.radial_game_scope_hint({ game: activeGameName })}
+      </p>
+    {/if}
   </div>
 
   <!-- 所见即所得轮盘编辑器主体 -->
@@ -700,7 +713,13 @@
           size="sm"
           disabled={saving || !dirty}
           data-testid="radial-save"
-          onclick={() => void persistConfig(draft)}
+          onclick={() =>
+            void persistConfig(
+              draft,
+              activeSetKey === "__default__"
+                ? m.radial_saved_toast()
+                : m.radial_saved_game_toast({ game: activeGameName }),
+            )}
         >
           <Save class="size-3.5" />{m.radial_save_button()}
         </Button>

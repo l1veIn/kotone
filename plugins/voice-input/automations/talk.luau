@@ -83,11 +83,15 @@ local function clip(text, n)
 end
 
 -- 卡片：说一句发一句（不原地覆盖）；“让她知道”开着才带 tell_her；没发出去、有识别记录的带“重发”按钮的那一页
-local function post(summary, failed)
+-- floating = false 时只记进主窗口聊天，不往右下角悬浮窗弹气泡（成功发出去不需要多余的右下角弹窗）
+local function post(summary, failed, floating)
   if not args.card then
     return
   end
   local c = { summary = clip(summary, 40) }
+  if floating == false then
+    c.floating = false
+  end
   if args.tell_her then
     c.tell_her = true
   end
@@ -144,13 +148,14 @@ local function once()
     tool("voice-input.mark", { record = record, result = sent.ok and "sent" or "failed", receipt = sent })
   end
   if sent.ok then
-    post("发出去了：" .. text, nil)
+    -- 发送成功只记进主窗口聊天，不往右下角悬浮窗弹气泡
+    post("发出去了：" .. text, nil, false)
   else
     local failed = nil
     if record ~= nil then
       failed = { record = record, text = text, reason = sent.reason }
     end
-    post("没发出去：" .. tostring(sent.reason or ""), failed)
+    post("没发出去：" .. tostring(sent.reason or ""), failed, true)
   end
   return true
 end

@@ -279,7 +279,7 @@ fn apply(app: &AppHandle) {
             None => return,
         };
         prepare(&window);
-        let suppressed = super::hidden().is_some();
+        let suppressed = !config(&handle).enabled || super::hidden().is_some();
         if stale_focus || !visible || suppressed {
             release_input_focus(&window);
         }
@@ -872,9 +872,17 @@ fn remember_position(app: &AppHandle, window: &tauri::WebviewWindow) {
     }
 }
 
-/// 设置改了（`settings_cmd::update_settings`，设置页和她的 settings.update 都走这里）：小窗的宽度、最高、离边距离变了时
-/// 把新的样子发给界面，界面按新的大小重画、量好报上来，窗口跟着变（显示着的话马上就变）。
+/// 设置改了（`settings_cmd::update_settings`，设置页和她的 settings.update 都走这里）：关掉“显示悬浮窗”时立刻收起；
+/// 小窗的宽度、最高、离边距离变了时把新的样子发给界面，界面按新的大小重画、量好报上来，窗口跟着变（显示着的话马上就变）。
 pub fn settings_changed(app: &AppHandle, old: &BubbleConfig, new: &BubbleConfig) {
+    if old.enabled && !new.enabled {
+        opened(app);
+        apply(app);
+        return;
+    }
+    if !old.enabled && new.enabled {
+        apply(app);
+    }
     let size = |c: &BubbleConfig| (c.mini_width, c.mini_max_height_percent, c.offset_y);
     if size(old) != size(new) {
         let _ = app.emit(EVENT, &current(app));

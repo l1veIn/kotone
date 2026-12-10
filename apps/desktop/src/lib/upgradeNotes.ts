@@ -85,6 +85,13 @@ export async function openUpgradeBackup(): Promise<void> {
   w.__kotoneUpgradeBackupOpened = (w.__kotoneUpgradeBackupOpened ?? 0) + 1;
 }
 
+/** 在资源管理器里打开 Kotone 数据文件夹（回到旧版时直接定位）。 */
+export async function openUpgradeHome(): Promise<void> {
+  if (isTauri) return invoke<void>("upgrade_notes_open_home");
+  const w = globalThis as { __kotoneUpgradeHomeOpened?: number };
+  w.__kotoneUpgradeHomeOpened = (w.__kotoneUpgradeHomeOpened ?? 0) + 1;
+}
+
 /** 一类里的几笔按记下它的那一步分组（步骤的先后；没有步骤的、认不得的放最后），组里照记下的先后。 */
 export function groupByStep(notes: UpgradeNote[]): { step: UpgradeStep | null; notes: UpgradeNote[] }[] {
   const known = (step: string | null | undefined): UpgradeStep | null =>
