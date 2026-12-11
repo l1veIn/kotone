@@ -14,9 +14,10 @@ use super::hearing::HearingManager;
 use super::hotkey::HotkeyManager;
 use crate::SharedState;
 
-const PACKAGE_SCHEMA_VERSION: u32 = 3;
+const PACKAGE_SCHEMA_VERSION: u32 = 4;
 const MAX_PROCESS_EVENTS: usize = 20_000;
 const MAX_HISTORY_RECORDS: usize = 50;
+const MAX_EXPORT_CONVERSATIONS: usize = 100;
 const MAX_LOG_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -26,6 +27,9 @@ pub struct DiagnosticExportResult {
     pub path: String,
     pub event_count: usize,
     pub history_count: usize,
+    pub usage_count: usize,
+    pub conversation_count: usize,
+    pub include_conversations: bool,
     pub window: String,
 }
 
@@ -75,6 +79,10 @@ impl DiagnosticWindow {
             Self::All => None,
         }
     }
+
+    fn cutoff_unix_ms(self) -> Option<u64> {
+        self.cutoff_unix_secs().map(|s| s.saturating_mul(1000))
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -84,9 +92,16 @@ struct Manifest<'a> {
     report_id: &'a str,
     generated_at: String,
     app_version: &'a str,
+    window: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window_start_iso: Option<String>,
     contains_recognition_text: bool,
     contains_audio: bool,
     contains_hotwords: bool,
+    contains_usage: bool,
+    contains_conversations: bool,
+    usage_record_count: usize,
+    conversation_count: usize,
 }
 
 #[derive(serde::Serialize)]
@@ -200,6 +215,7 @@ pub fn export(
     app: &AppHandle,
     requested_path: &Path,
     window: DiagnosticWindow,
+    include_conversations: bool,
 ) -> Result<DiagnosticExportResult, String> {
     let path = with_zip_extension(requested_path);
     let app_version = app.package_info().version.to_string();
@@ -326,42 +342,93 @@ pub fn export(
         kotone_core::process_log::list_since(cutoff_iso.as_deref(), MAX_PROCESS_EVENTS);
     let events_csv = kotone_core::process_log::to_pm4py_csv(&process_events, &app_version);
     let sanitized_log = read_sanitized_log(window.cutoff_unix_secs());
+
+    // 用量账本只含 token / 字数 / 时长 / 估算费用 / 模型与对话 id，不含任何内容，默认随诊断包导出。
+    let cutoff_ms = window.cutoff_unix_ms();
+    let usage_records =
+        kotone_core::usage::UsageLedger::new(kotone_core::usage::UsageLedger::default_path())
+            .read_since(cutoff_ms.unwrap_or(0));
+    let saved_ids: std::collections::HashSet<String> = crate::automation::saved_list(app)
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let usage_summary =
+        kotone_core::usage::summarize_window(&usage_records, window.as_str(), cutoff_ms, |id| {
+            saved_ids.contains(id)
+        });
+    let usage_jsonl = serialize_usage_jsonl(&usage_records);
+
+    // 勾选“包含琴音对话记录”时，按时间窗口导出脱敏后的主对话与子代理对话（已去掉截图、掩码本机路径与常见 Key）。
+    let (conversation_count, conversation_entries) = if include_conversations {
+        let agent_dir = kotone_core::settings::kotone_dir().join("agent");
+        match kotone_ai::agent::store::ConversationStore::open(&agent_dir) {
+            Ok(store) => collect_conversation_entries(&store, cutoff_ms)?,
+            Err(e) => {
+                kotone_core::log::log(&format!("diagnostics: open conversation store failed: {e}"));
+                (0, Vec::new())
+            }
+        }
+    } else {
+        (0, Vec::new())
+    };
+
     let manifest = Manifest {
         schema_version: PACKAGE_SCHEMA_VERSION,
         report_id: &report_id,
         generated_at,
         app_version: &app_version,
+        window: window.as_str(),
+        window_start_iso: cutoff_iso,
         contains_recognition_text: false,
         contains_audio: false,
         contains_hotwords: false,
+        contains_usage: true,
+        contains_conversations: include_conversations,
+        usage_record_count: usage_records.len(),
+        conversation_count,
     };
 
     // 插件桥管的插件（ADR 065：状态、数据源、状态快照、日志最后几行，清单 redact 的键已换成 ***）；没有插件时不加这个文件
     let plugin_host = crate::plugins::host::diagnostics(window.cutoff_unix_secs())
         .map(|value| pretty_json(&value, "序列化插件状态"))
         .transpose()?;
-    let mut entries: Vec<(&str, String)> = vec![
-        ("manifest.json", pretty_json(&manifest, "序列化诊断包清单")?),
+    let mut entries: Vec<(String, String)> = vec![
         (
-            "environment.json",
+            "manifest.json".into(),
+            pretty_json(&manifest, "序列化诊断包清单")?,
+        ),
+        (
+            "environment.json".into(),
             pretty_json(&environment, "序列化环境信息")?,
         ),
         (
-            "runtime.json",
+            "runtime.json".into(),
             pretty_json(&runtime_snapshot, "序列化运行状态")?,
         ),
-        ("models.json", pretty_json(&models, "序列化模型状态")?),
         (
-            "history-metadata.json",
+            "models.json".into(),
+            pretty_json(&models, "序列化模型状态")?,
+        ),
+        (
+            "history-metadata.json".into(),
             pretty_json(&history, "序列化历史元数据")?,
         ),
-        ("events.csv", events_csv),
-        ("kotone.log", sanitized_log),
-        ("README.txt", package_readme(&report_id)),
+        (
+            "usage-summary.json".into(),
+            pretty_json(&usage_summary, "序列化用量汇总")?,
+        ),
+        ("usage.jsonl".into(), usage_jsonl),
+        ("events.csv".into(), events_csv),
+        ("kotone.log".into(), sanitized_log),
+        (
+            "README.txt".into(),
+            package_readme(&report_id, include_conversations),
+        ),
     ];
     if let Some(plugin_host) = plugin_host {
-        entries.push(("plugin-host.json", plugin_host));
+        entries.push(("plugin-host.json".into(), plugin_host));
     }
+    entries.extend(conversation_entries);
     write_zip(&path, &entries)?;
 
     Ok(DiagnosticExportResult {
@@ -369,6 +436,9 @@ pub fn export(
         path: path.to_string_lossy().into_owned(),
         event_count: process_events.len(),
         history_count: history.len(),
+        usage_count: usage_records.len(),
+        conversation_count,
+        include_conversations,
         window: window.as_str().to_string(),
     })
 }
@@ -387,13 +457,13 @@ pub fn clear(app: &AppHandle, stop_recording: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn write_zip(path: &Path, entries: &[(&str, String)]) -> Result<(), String> {
+fn write_zip(path: &Path, entries: &[(String, String)]) -> Result<(), String> {
     let file = std::fs::File::create(path)
         .map_err(|e| format!("创建诊断包 {} 失败：{e}", path.display()))?;
     let mut zip = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default();
     for (name, content) in entries {
-        zip.start_file(*name, options)
+        zip.start_file(name.as_str(), options)
             .map_err(|e| format!("创建诊断包条目 {name} 失败：{e}"))?;
         zip.write_all(content.as_bytes())
             .map_err(|e| format!("写入诊断包条目 {name} 失败：{e}"))?;
@@ -401,6 +471,152 @@ fn write_zip(path: &Path, entries: &[(&str, String)]) -> Result<(), String> {
     zip.finish()
         .map_err(|e| format!("完成诊断包 {} 失败：{e}", path.display()))?;
     Ok(())
+}
+
+fn serialize_usage_jsonl(records: &[kotone_core::usage::UsageRecord]) -> String {
+    let mut out = String::new();
+    for r in records {
+        if let Ok(line) = serde_json::to_string(r) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedConversationIndex {
+    main_count: usize,
+    subagent_count: usize,
+    conversations: Vec<ExportedConversationSummary>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedConversationSummary {
+    id: String,
+    title: String,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    message_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    subagent_count: usize,
+}
+
+fn collect_conversation_entries(
+    store: &kotone_ai::agent::store::ConversationStore,
+    cutoff_ms: Option<u64>,
+) -> Result<(usize, Vec<(String, String)>), String> {
+    use std::collections::HashSet;
+
+    let summaries = store.list();
+    let active_parents: HashSet<String> = summaries
+        .iter()
+        .filter(|s| cutoff_ms.map_or(true, |c| s.updated_at_ms >= c))
+        .filter_map(|s| s.parent.clone())
+        .collect();
+
+    let main_ids: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.parent.is_none())
+        .filter(|s| {
+            cutoff_ms.map_or(true, |c| s.updated_at_ms >= c) || active_parents.contains(&s.id)
+        })
+        .take(MAX_EXPORT_CONVERSATIONS)
+        .map(|s| s.id.clone())
+        .collect();
+
+    let main_id_set: HashSet<&str> = main_ids.iter().map(String::as_str).collect();
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for main_id in &main_ids {
+        if seen.insert(main_id.clone()) {
+            ordered_ids.push(main_id.clone());
+        }
+        for sub in store.load_subagents(main_id) {
+            if seen.insert(sub.conversation_id.clone()) {
+                ordered_ids.push(sub.conversation_id);
+            }
+        }
+    }
+    for s in &summaries {
+        if let Some(parent) = s.parent.as_deref() {
+            if main_id_set.contains(parent) && seen.insert(s.id.clone()) {
+                ordered_ids.push(s.id.clone());
+            }
+        }
+    }
+
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut index_items: Vec<ExportedConversationSummary> = Vec::new();
+    let mut main_count = 0usize;
+    let mut subagent_count = 0usize;
+
+    for id in ordered_ids {
+        let Ok(Some(mut conv)) = store.load(&id) else {
+            continue;
+        };
+        conv.messages
+            .iter_mut()
+            .for_each(kotone_ai::agent::strip_images);
+
+        let subagents = if conv.parent.is_none() {
+            let list = store.load_subagents(&conv.id);
+            if !list.is_empty() {
+                conv.subagents = list.clone();
+                let mut sub_val = serde_json::to_value(&list)
+                    .map_err(|e| format!("序列化后台任务记录失败：{e}"))?;
+                redact_json_value(&mut sub_val);
+                entries.push((
+                    format!("conversations/subagents/{}.json", conv.id),
+                    pretty_json(&sub_val, "序列化后台任务记录")?,
+                ));
+            }
+            list
+        } else {
+            Vec::new()
+        };
+
+        if conv.parent.is_none() {
+            main_count += 1;
+        } else {
+            subagent_count += 1;
+        }
+        index_items.push(ExportedConversationSummary {
+            id: conv.id.clone(),
+            title: redact_text(&conv.title),
+            created_at_ms: conv.created_at_ms,
+            updated_at_ms: conv.updated_at_ms,
+            message_count: conv.messages.len(),
+            parent: conv.parent.clone(),
+            subagent_count: subagents.len(),
+        });
+
+        let mut conv_val =
+            serde_json::to_value(&conv).map_err(|e| format!("序列化对话记录失败：{e}"))?;
+        redact_json_value(&mut conv_val);
+        entries.push((
+            format!("conversations/{}.json", conv.id),
+            pretty_json(&conv_val, "序列化对话记录")?,
+        ));
+    }
+
+    let index = ExportedConversationIndex {
+        main_count,
+        subagent_count,
+        conversations: index_items,
+    };
+    entries.insert(
+        0,
+        (
+            "conversations/index.json".into(),
+            pretty_json(&index, "序列化对话索引")?,
+        ),
+    );
+    Ok((main_count, entries))
 }
 
 fn pretty_json<T: serde::Serialize>(value: &T, label: &str) -> Result<String, String> {
@@ -415,12 +631,20 @@ fn with_zip_extension(path: &Path) -> PathBuf {
     }
 }
 
-fn package_readme(report_id: &str) -> String {
+fn package_readme(report_id: &str, include_conversations: bool) -> String {
+    let conv_note = if include_conversations {
+        "conversations/ 包含时间窗口内脱敏后的琴音对话与后台子代理记录（已移除图片数据并掩码本机路径与常见 Key）。\n"
+    } else {
+        "本包未勾选导出对话记录（不含 conversations/）。\n"
+    };
     format!(
-        "Kotone 脱敏诊断包\n\
+        "Kotone 脱敏诊断包（Schema v{PACKAGE_SCHEMA_VERSION}）\n\
          报告编号：{report_id}\n\n\
-         本包不包含录音、识别文本或热词内容。\n\
+         本包不包含录音、语音识别文本或热词内容。\n\
          history-metadata.json 只保留耗时、结果、错误码和文本长度。\n\
+         usage-summary.json 与 usage.jsonl 包含所选时间窗口内的 token、字数、时长、估算费用、\n\
+         按天 / 按用途 / 按模型 / 按来源 / 按对话汇总（只含统计数字与模型/对话 id，不含文本内容）。\n\
+         {conv_note}\
          runtime.json 包含 VAD 编译、模型就绪、独占全屏、前台/游戏 PID、\n\
          具名热键和修饰键/CapsLock 快照。\n\
          events.csv 可由 PM4Py 直接读取；前三列分别为 case id、activity、timestamp。\n\
@@ -489,6 +713,143 @@ pub(crate) fn redact_home(input: &str) -> String {
         .chars()
         .take(2000)
         .collect()
+}
+
+/// 递归脱敏 JSON 中所有字符串（用于导出对话记录：不截断正文，仅掩码本机主目录路径与常见 Key/Token）。
+fn redact_json_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => {
+            *s = redact_text(s);
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values_mut() {
+                redact_json_value(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn redact_text(input: &str) -> String {
+    let mut out = input.to_string();
+    if let Some(home) = dirs::home_dir() {
+        let raw_home = home.to_string_lossy();
+        if !raw_home.is_empty() {
+            out = replace_home_variants(&out, &raw_home);
+        }
+    }
+    redact_secrets(&out)
+}
+
+fn replace_home_variants(input: &str, raw_home: &str) -> String {
+    let slash_home = raw_home.replace('\\', "/");
+    let mut variants: Vec<String> = vec![raw_home.to_string(), slash_home.clone()];
+    // Windows 盘符大小写（C:\Users\... vs c:\Users\...）
+    for base in [raw_home, slash_home.as_str()] {
+        let mut chars = base.chars();
+        if let (Some(first), Some(':')) = (chars.next(), chars.next()) {
+            let flipped = if first.is_ascii_uppercase() {
+                first.to_ascii_lowercase()
+            } else {
+                first.to_ascii_uppercase()
+            };
+            let rest: String = chars.collect();
+            let candidate = format!("{flipped}:{rest}");
+            if !variants.contains(&candidate) {
+                variants.push(candidate);
+            }
+        }
+    }
+    let mut out = input.to_string();
+    for v in variants {
+        if !v.is_empty() {
+            out = out.replace(&v, "%USERPROFILE%");
+        }
+    }
+    out
+}
+
+fn redact_secrets(input: &str) -> String {
+    const PREFIXES: &[(&str, usize)] = &[
+        ("github_pat_", 12),
+        ("sk-", 12),
+        ("ghp_", 12),
+        ("gho_", 12),
+        ("ghu_", 12),
+        ("ghs_", 12),
+        ("ghr_", 12),
+        ("xoxb-", 12),
+        ("xoxp-", 12),
+        ("xoxa-", 12),
+        ("xoxr-", 12),
+        ("AIza", 20),
+        ("AKIA", 16),
+    ];
+
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let at_boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+
+        // 1. Bearer <token>（大小写不敏感）
+        if at_boundary && i + 7 < bytes.len() && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
+            let tok_start = i + 7;
+            let mut tok_end = tok_start;
+            while tok_end < bytes.len() && is_bearer_token_byte(bytes[tok_end]) {
+                tok_end += 1;
+            }
+            if tok_end - tok_start >= 12 {
+                out.push_str(&input[i..tok_start]);
+                out.push_str("[REDACTED]");
+                i = tok_end;
+                continue;
+            }
+        }
+
+        // 2. 常见前缀 Key（sk-..., ghp_..., github_pat_..., AIza..., AKIA...）
+        if at_boundary {
+            let mut matched = false;
+            for &(prefix, min_rest) in PREFIXES {
+                if input[i..].starts_with(prefix) {
+                    let rest_start = i + prefix.len();
+                    let mut end = rest_start;
+                    while end < bytes.len() && is_secret_token_byte(bytes[end]) {
+                        end += 1;
+                    }
+                    if end - rest_start >= min_rest {
+                        out.push_str(prefix);
+                        out.push_str("[REDACTED]");
+                        i = end;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if matched {
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_secret_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+fn is_bearer_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+' | b'/' | b'=' | b':')
 }
 
 fn serde_label<T: serde::Serialize>(value: &T) -> String {
@@ -593,8 +954,8 @@ mod tests {
         write_zip(
             &path,
             &[
-                ("manifest.json", "{}".into()),
-                ("events.csv", "a,b\n".into()),
+                ("manifest.json".into(), "{}".into()),
+                ("events.csv".into(), "a,b\n".into()),
             ],
         )
         .unwrap();
@@ -602,5 +963,94 @@ mod tests {
         let mut archive = zip::ZipArchive::new(file).unwrap();
         assert!(archive.by_name("manifest.json").is_ok());
         assert!(archive.by_name("events.csv").is_ok());
+    }
+
+    #[test]
+    fn redact_text_masks_secrets_and_home_without_truncating() {
+        let long_body = "长对话内容".repeat(600);
+        let sample = format!(
+            "{long_body} key=sk-1234567890abcdef123456 auth=Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig gh=ghp_abcdefghijklmnopqrstuvwxyz123456 word=disk-abcdefghijklmnop"
+        );
+        let redacted = redact_text(&sample);
+        assert!(
+            redacted.chars().count() > 2500,
+            "should not truncate long conversation text"
+        );
+        assert!(redacted.contains("sk-[REDACTED]"));
+        assert!(!redacted.contains("1234567890abcdef"));
+        assert!(redacted.contains("Bearer [REDACTED]"));
+        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(redacted.contains("ghp_[REDACTED]"));
+        assert!(!redacted.contains("abcdefghijklmnopqrstuvwxyz"));
+        // 正常单词 disk-xxx 不应被误伤
+        assert!(redacted.contains("word=disk-abcdefghijklmnop"));
+
+        let win_home = replace_home_variants(
+            r"读取 C:\Users\Alice\Desktop\kotone 和 c:/Users/Alice/test.txt",
+            r"C:\Users\Alice",
+        );
+        assert_eq!(
+            win_home,
+            r"读取 %USERPROFILE%\Desktop\kotone 和 %USERPROFILE%/test.txt"
+        );
+    }
+
+    #[test]
+    fn collect_conversations_exports_main_subagents_and_strips_secrets() {
+        use kotone_ai::agent::store::{ConversationStore, Subagent, SubagentStatus};
+        use kotone_ai::agent::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+
+        let mut main = store.create();
+        main.messages.push(Message::user(
+            "老朋友升级测试 key sk-secret1234567890abcdef",
+        ));
+        store.save(&mut main).unwrap();
+
+        let mut child = store.create();
+        child.parent = Some(main.id.clone());
+        child.label = Some("配置插件".into());
+        child.messages.push(Message::user("后台任务内容"));
+        store.save(&mut child).unwrap();
+
+        store
+            .save_subagents(
+                &main.id,
+                &[Subagent {
+                    name: "setup-plugins".into(),
+                    label: "配置插件".into(),
+                    conversation_id: child.id.clone(),
+                    status: SubagentStatus::Done,
+                    summary: Some("完成".into()),
+                    started_at_ms: child.created_at_ms,
+                    updated_at_ms: child.updated_at_ms,
+                    steps: 3,
+                    question: None,
+                    reported: true,
+                    turn: None,
+                    taint: None,
+                    taint_approved: false,
+                    tool: None,
+                }],
+            )
+            .unwrap();
+
+        let (main_count, entries) = collect_conversation_entries(&store, Some(0)).unwrap();
+        assert_eq!(main_count, 1);
+        let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"conversations/index.json"));
+        assert!(names.contains(&format!("conversations/{}.json", main.id).as_str()));
+        assert!(names.contains(&format!("conversations/{}.json", child.id).as_str()));
+        assert!(names.contains(&format!("conversations/subagents/{}.json", main.id).as_str()));
+
+        let main_json = entries
+            .iter()
+            .find(|(n, _)| n == &format!("conversations/{}.json", main.id))
+            .map(|(_, c)| c.as_str())
+            .unwrap();
+        assert!(main_json.contains("sk-[REDACTED]"));
+        assert!(!main_json.contains("secret1234567890abcdef"));
     }
 }

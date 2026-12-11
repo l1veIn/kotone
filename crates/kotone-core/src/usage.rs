@@ -1321,6 +1321,124 @@ pub fn summary_since(now_ms: u64) -> u64 {
     month.min(days30)
 }
 
+/// 某段对话在窗口内的用量汇总（导出诊断包时按费用降序排列，方便定位高消耗对话）。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationUsage {
+    pub conversation_id: String,
+    pub totals: UsageTotals,
+    pub by_category: Vec<(CostCategory, UsageTotals)>,
+}
+
+/// 指定时间窗口内的完整用量汇总（写入诊断包 `usage-summary.json`）。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowUsageSummary {
+    pub window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    pub record_count: usize,
+    pub totals: UsageTotals,
+    pub by_day: Vec<DayUsage>,
+    pub by_kind: Vec<(UsageKind, UsageTotals)>,
+    pub by_model: Vec<(String, UsageTotals)>,
+    pub by_source: Vec<SourceUsage>,
+    pub by_conversation: Vec<ConversationUsage>,
+    pub price_source: &'static str,
+}
+
+/// 汇总已按时间窗口筛过的账本记录（供诊断包导出与内测用量核对）。
+pub fn summarize_window(
+    records: &[UsageRecord],
+    window: &str,
+    since_ms: Option<u64>,
+    saved_automation: impl Fn(&str) -> bool,
+) -> WindowUsageSummary {
+    use std::collections::BTreeMap;
+
+    let mut summary = WindowUsageSummary {
+        window: window.to_string(),
+        since_ms,
+        record_count: records.len(),
+        price_source: PRICE_SOURCE,
+        ..Default::default()
+    };
+    let mut by_kind: BTreeMap<String, (UsageKind, UsageTotals)> = BTreeMap::new();
+    let mut by_model: BTreeMap<String, UsageTotals> = BTreeMap::new();
+    #[allow(clippy::type_complexity)]
+    let mut days: BTreeMap<
+        String,
+        (
+            UsageTotals,
+            BTreeMap<String, (UsageKind, UsageTotals)>,
+            BTreeMap<String, UsageTotals>,
+        ),
+    > = BTreeMap::new();
+    let mut conversations: BTreeMap<String, (UsageTotals, BTreeMap<CostCategory, UsageTotals>)> =
+        BTreeMap::new();
+
+    for r in records {
+        summary.totals.add(r);
+        let kind = r.kind.unwrap_or(UsageKind::Other);
+        by_kind
+            .entry(kind.label().to_string())
+            .or_insert_with(|| (kind, UsageTotals::default()))
+            .1
+            .add(r);
+        by_model.entry(model_key(r)).or_default().add(r);
+
+        let day = days.entry(local_day(r.at_ms)).or_default();
+        day.0.add(r);
+        day.1
+            .entry(kind.label().to_string())
+            .or_insert_with(|| (kind, UsageTotals::default()))
+            .1
+            .add(r);
+        day.2.entry(model_key(r)).or_default().add(r);
+
+        if let Some(conv_id) = r.conversation.as_deref().filter(|id| !id.is_empty()) {
+            let entry = conversations.entry(conv_id.to_string()).or_default();
+            entry.0.add(r);
+            entry
+                .1
+                .entry(CostCategory::of_record(r))
+                .or_default()
+                .add(r);
+        }
+    }
+
+    summary.by_kind = by_kind.into_values().collect();
+    summary.by_model = by_model.into_iter().collect();
+    summary.by_source = fold_adhoc(by_source(records), saved_automation);
+    summary.by_day = days
+        .into_iter()
+        .map(|(day, (totals, kinds, models))| DayUsage {
+            day,
+            totals,
+            by_kind: kinds.into_values().collect(),
+            by_model: models.into_iter().collect(),
+        })
+        .collect();
+    let mut by_conversation: Vec<ConversationUsage> = conversations
+        .into_iter()
+        .map(|(conversation_id, (totals, cats))| ConversationUsage {
+            conversation_id,
+            totals,
+            by_category: cats.into_iter().collect(),
+        })
+        .collect();
+    by_conversation.sort_by(|a, b| {
+        let cost_a: f64 = a.totals.cost.values().sum();
+        let cost_b: f64 = b.totals.cost.values().sum();
+        cost_b
+            .total_cmp(&cost_a)
+            .then_with(|| b.totals.requests.cmp(&a.totals.requests))
+            .then_with(|| a.conversation_id.cmp(&b.conversation_id))
+    });
+    summary.by_conversation = by_conversation;
+    summary
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2029,5 +2147,65 @@ mod tests {
         // 来源照 Caller 的写法存（ADR 057）
         let line = serde_json::to_string(&at(Some(plugin_automation()), 0.1)).unwrap();
         assert!(line.contains(r#""source":{"kind":"automation","id":"lol.enemy-item","author":{"kind":"plugin","id":"lol"}}"#), "{line}");
+    }
+
+    #[test]
+    fn summarize_window_aggregates_totals_sources_and_ranks_conversations() {
+        let now = Local::now().timestamp_millis() as u64;
+        let records = vec![
+            UsageRecord {
+                at_ms: now - 10_000,
+                kind: Some(UsageKind::Chat),
+                provider: "deepseek".into(),
+                model: "deepseek-flash".into(),
+                conversation: Some("c-cheap".into()),
+                input_tokens: Some(10_000),
+                cache_hit_tokens: Some(8_000),
+                output_tokens: Some(200),
+                cost: Some(0.02),
+                currency: "CNY".into(),
+                source: Some(Caller::companion()),
+                ..Default::default()
+            },
+            UsageRecord {
+                at_ms: now - 5_000,
+                kind: Some(UsageKind::Chat),
+                provider: "deepseek".into(),
+                model: "deepseek-flash".into(),
+                conversation: Some("c-heavy".into()),
+                background: true,
+                input_tokens: Some(500_000),
+                cache_hit_tokens: Some(450_000),
+                output_tokens: Some(5_000),
+                cost: Some(1.50),
+                currency: "CNY".into(),
+                source: Some(Caller::Companion { background: true }),
+                ..Default::default()
+            },
+            UsageRecord {
+                at_ms: now - 1_000,
+                kind: Some(UsageKind::Tts),
+                provider: "deepseek".into(),
+                model: "tts".into(),
+                conversation: Some("c-heavy".into()),
+                characters: Some(400),
+                cost: Some(0.06),
+                currency: "CNY".into(),
+                source: Some(Caller::companion()),
+                ..Default::default()
+            },
+        ];
+
+        let summary = summarize_window(&records, "7d", Some(now - 60_000), |_| false);
+        assert_eq!(summary.window, "7d");
+        assert_eq!(summary.record_count, 3);
+        assert_eq!(summary.totals.requests, 3);
+        assert!((summary.totals.cost["CNY"] - 1.58).abs() < 1e-12);
+        assert_eq!(summary.by_conversation.len(), 2);
+        assert_eq!(summary.by_conversation[0].conversation_id, "c-heavy");
+        assert!((summary.by_conversation[0].totals.cost["CNY"] - 1.56).abs() < 1e-12);
+        assert_eq!(summary.by_conversation[1].conversation_id, "c-cheap");
+        assert!(!summary.by_day.is_empty());
+        assert_eq!(summary.by_source.len(), 1);
     }
 }

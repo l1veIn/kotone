@@ -207,13 +207,18 @@ export async function unloadOcr(): Promise<OcrUnloadResult> {
   return invoke<OcrUnloadResult>("unload_ocr");
 }
 
-/** 导出诊断 ZIP；包内不含录音、识别文本或热词。 */
+/** 导出诊断 ZIP；包内不含录音、识别文本或热词，默认含用量统计，可选包含脱敏对话记录。 */
 export async function exportDiagnostics(
   path: string,
   window: DiagnosticWindow = "all",
+  includeConversations = false,
 ): Promise<DiagnosticExportResult> {
-  if (!isTauri) return browserMock.exportDiagnostics(path, window);
-  return invoke<DiagnosticExportResult>("export_diagnostics", { path, window });
+  if (!isTauri) return browserMock.exportDiagnostics(path, window, includeConversations);
+  return invoke<DiagnosticExportResult>("export_diagnostics", {
+    path,
+    window,
+    includeConversations,
+  });
 }
 
 /** 清除本地流程事件与 kotone.log。stopRecording 时同时关闭后续记录。 */

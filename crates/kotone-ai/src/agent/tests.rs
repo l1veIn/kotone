@@ -538,6 +538,53 @@ async fn computer_use_tools_extend_the_step_budget() {
 }
 
 #[tokio::test]
+async fn consecutive_identical_tool_errors_stop_early() {
+    let mut model = FakeModel::new(Vec::new());
+    model.repeat = Some(reply("", vec![call("c", "fail", "{}")]));
+    let tools = FakeTools::default();
+    let limits = AgentLimits {
+        max_steps: 10,
+        ..Default::default()
+    };
+    let r = run_with(
+        &model,
+        &tools,
+        Vec::new(),
+        "反复撞墙",
+        limits,
+        &CancellationToken::default(),
+    )
+    .await;
+    assert_eq!(r.stop, StopReason::StepLimit);
+    assert_eq!(model.requests().len(), 3);
+    assert_paired(&r.history);
+}
+
+#[tokio::test]
+async fn consecutive_identical_calls_guard_stops_noop_loop() {
+    let mut model = FakeModel::new(Vec::new());
+    model.repeat = Some(reply("", vec![call("c", "automation.list", "{}")]));
+    let tools = FakeTools::default();
+    let limits = AgentLimits {
+        max_steps: 10,
+        max_consecutive_identical_calls: 4,
+        ..Default::default()
+    };
+    let r = run_with(
+        &model,
+        &tools,
+        Vec::new(),
+        "反复查同一个列表",
+        limits,
+        &CancellationToken::default(),
+    )
+    .await;
+    assert_eq!(r.stop, StopReason::StepLimit);
+    assert_eq!(model.requests().len(), 4);
+    assert_paired(&r.history);
+}
+
+#[tokio::test]
 async fn cancel_during_tool_keeps_conversation_valid() {
     let model = FakeModel::new(vec![calls(
         "",

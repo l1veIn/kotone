@@ -922,6 +922,9 @@ export interface DiagnosticExportResult {
   path: string;
   eventCount: number;
   historyCount: number;
+  usageCount: number;
+  conversationCount: number;
+  includeConversations: boolean;
   window: "24h" | "7d" | "all";
 }
 

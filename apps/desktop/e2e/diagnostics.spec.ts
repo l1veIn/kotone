@@ -36,3 +36,21 @@ test("clear diagnostics asks for confirmation and can stop recording", async ({
   await page.getByTestId("diagnostics-clear-confirm").click();
   await expect(page.getByText("本地诊断信息已清除")).toBeVisible();
 });
+
+test("can export a 7-day diagnostic package with conversations included", async ({
+  page,
+}) => {
+  await page.goto("/#/settings?onboarding=never");
+
+  await page.getByTestId("settings-nav-advanced").click();
+  await page.getByTestId("advanced-nav-system").click();
+
+  await page.getByTestId("diagnostics-window").click();
+  await page.getByRole("option", { name: "最近 7 天" }).click();
+  await page.getByTestId("diagnostics-include-conversations").check();
+  await page.getByTestId("diagnostics-export").click();
+
+  await expect(
+    page.getByText("诊断包已导出（最近 7 天，含 2 段对话）：KT-MOCK"),
+  ).toBeVisible();
+});

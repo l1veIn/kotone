@@ -36,6 +36,7 @@
   let restartingAsAdmin = $state(false);
   let exportingDiagnostics = $state(false);
   let exportWindow = $state<DiagnosticWindow>("24h");
+  let includeConversations = $state(false);
   let clearingDiagnostics = $state(false);
   let confirmClear = $state(false);
   let stopRecordingOnClear = $state(false);
@@ -85,10 +86,19 @@
           })
         : defaultName;
       if (!path) return;
-      const result = await exportDiagnostics(path, exportWindow);
+      const result = await exportDiagnostics(path, exportWindow, includeConversations);
       const windowLabel =
         result.window === "24h" ? m.system_diagnostics_window_24h() : result.window === "7d" ? m.system_diagnostics_window_7d() : m.system_diagnostics_window_all();
-      toast(true, m.system_diagnostics_exported({ range: windowLabel, reportId: result.reportId }));
+      toast(
+        true,
+        result.includeConversations
+          ? m.system_diagnostics_exported_with_conversations({
+              range: windowLabel,
+              count: result.conversationCount,
+              reportId: result.reportId,
+            })
+          : m.system_diagnostics_exported({ range: windowLabel, reportId: result.reportId }),
+      );
     } catch (error) {
       toast(false, m.system_diagnostics_export_failed({ error: errText(error) }));
     } finally {
@@ -241,6 +251,24 @@
             value ? m.system_diagnostics_recording_on() : m.system_diagnostics_recording_off(),
           )}
       />
+    </div>
+    <div class="py-3.5">
+      <label class="flex cursor-pointer items-start gap-2.5">
+        <input
+          data-testid="diagnostics-include-conversations"
+          type="checkbox"
+          class="mt-1 size-4 shrink-0 accent-[var(--color-primary)]"
+          bind:checked={includeConversations}
+        />
+        <span class="min-w-0 space-y-0.5">
+          <span class="block text-[13.5px] font-medium text-foreground">
+            {m.system_diagnostics_include_conversations()}
+          </span>
+          <span class="block text-[12px] leading-relaxed text-muted-foreground">
+            {m.system_diagnostics_include_conversations_hint()}
+          </span>
+        </span>
+      </label>
     </div>
     <div class="flex flex-wrap items-center gap-2 py-3.5">
       <SelectField

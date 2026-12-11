@@ -23,6 +23,7 @@ pub(super) fn chat_limits() -> AgentLimits {
         extended_steps: 30,
         extended_duration: std::time::Duration::from_secs(300),
         compact_at_tokens: kotone_core::agent::DEFAULT_COMPACT_AT_TOKENS,
+        max_consecutive_identical_calls: 6,
         ..AgentLimits::default()
     }
 }

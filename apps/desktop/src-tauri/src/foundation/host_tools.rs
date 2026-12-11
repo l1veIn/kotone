@@ -115,8 +115,9 @@ struct EnabledArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct WindowArgs {
+struct ExportDiagnosticsArgs {
     window: Option<String>,
+    include_conversations: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -598,7 +599,10 @@ pub(crate) async fn invoke(
             Ok(json!({"enabled": crate::get_autostart_enabled()}))
         }
         c::TOOL_DIAGNOSTICS_EXPORT => {
-            let WindowArgs { window } = parse(tool, args)?;
+            let ExportDiagnosticsArgs {
+                window,
+                include_conversations,
+            } = parse(tool, args)?;
             if let Some(w) = window.as_deref() {
                 if !matches!(w, "24h" | "7d" | "all") {
                     return Err(HostError::InvalidArguments(
@@ -618,6 +622,7 @@ pub(crate) async fn invoke(
                 app.clone(),
                 path.to_string_lossy().into_owned(),
                 window,
+                include_conversations,
             )?;
             let mut value = to_json(result)?;
             if let Some(map) = value.as_object_mut() {

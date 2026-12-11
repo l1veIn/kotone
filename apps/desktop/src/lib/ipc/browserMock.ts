@@ -780,16 +780,20 @@ export async function unloadOcr(): Promise<OcrUnloadResult> {
   return { unloaded: wasLoaded, deferred: false };
 }
 
-/** 导出诊断 ZIP；包内不含录音、识别文本或热词。 */
+/** 导出诊断 ZIP；包内不含录音、识别文本或热词，默认含用量统计，可选包含脱敏对话记录。 */
 export async function exportDiagnostics(
   path: string,
   window: DiagnosticWindow = "all",
+  includeConversations = false,
 ): Promise<DiagnosticExportResult> {
   return {
     reportId: "KT-MOCK",
     path: path.endsWith(".zip") ? path : `${path}.zip`,
     eventCount: 0,
     historyCount: mock.history.length,
+    usageCount: 3,
+    conversationCount: includeConversations ? 2 : 0,
+    includeConversations,
     window,
   };
 }

@@ -545,6 +545,10 @@ pub struct AgentLimits {
     /// 没用过工具、正文和工具调用都是空的回复，同样的请求再发一次（默认）。false = 直接收下：自动化 `ask()` 交给她的
     /// 那一轮，她可以故意不说（ADR 050 第 6 条），重发只是多花钱。
     pub retry_empty_reply: bool,
+    /// 连续这么多步发起完全相同的工具调用且每步都有报错时，判定陷入死循环并提前以 `StepLimit` 停下；0 = 不限制。
+    pub max_consecutive_identical_errors: u32,
+    /// 连续这么多步发起完全相同的非 `extend_on` 工具调用时提前停下，防止无意义空转烧 token；0 = 不限制。
+    pub max_consecutive_identical_calls: u32,
 }
 
 impl Default for AgentLimits {
@@ -565,6 +569,8 @@ impl Default for AgentLimits {
             stop_after: Vec::new(),
             stop_after_background: false,
             retry_empty_reply: true,
+            max_consecutive_identical_errors: 3,
+            max_consecutive_identical_calls: 0,
         }
     }
 }
@@ -1020,6 +1026,10 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
     // 空回复（没正文、没工具调用）最多重发一次；这一轮已经调用过工具（例如用 speak 说过了）的不算。
     let mut empty_retried = false;
     let mut used_tools = false;
+    // 防死循环熔断：记录上一步的工具调用签名与连续重复次数（防止失败工具或无意义查询把整轮预算烧光）。
+    let mut last_call_sig: Option<Vec<(String, String)>> = None;
+    let mut consecutive_same_calls: u32 = 0;
+    let mut consecutive_same_errors: u32 = 0;
     loop {
         if step >= max_steps {
             return StopReason::StepLimit;
@@ -1209,6 +1219,7 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
 
         let mut interrupted: Option<StopReason> = None;
         let mut steered = false;
+        let mut any_tool_error = false;
         // 这一步只调用了 `stop_after` 里的工具（或转到后台的调用）、而且都成功：执行完就结束这一轮。
         let mut stop_here = true;
         for (index, call) in calls.iter().enumerate() {
@@ -1268,6 +1279,9 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
                     }
                 },
             };
+            if outcome.is_error {
+                any_tool_error = true;
+            }
             stop_here &= !outcome.is_error
                 && (limits.stop_after.contains(&call.name)
                     || (limits.stop_after_background && outcome.background));
@@ -1309,7 +1323,48 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
         if tokio::time::Instant::now() >= deadline {
             return StopReason::TimeLimit;
         }
+        // 连续完全相同的工具调用熔断：用户插话时重置计数。
+        if steered || inbox.is_some_and(Inbox::has_steer) {
+            last_call_sig = None;
+            consecutive_same_calls = 0;
+            consecutive_same_errors = 0;
+        } else {
+            let sig = step_call_signature(&calls);
+            if last_call_sig.as_ref() == Some(&sig) {
+                consecutive_same_calls += 1;
+                if any_tool_error {
+                    consecutive_same_errors += 1;
+                } else {
+                    consecutive_same_errors = 0;
+                }
+            } else {
+                last_call_sig = Some(sig);
+                consecutive_same_calls = 1;
+                consecutive_same_errors = u32::from(any_tool_error);
+            }
+            let hit_error_loop = limits.max_consecutive_identical_errors > 0
+                && consecutive_same_errors >= limits.max_consecutive_identical_errors;
+            let is_extended_tool = calls.iter().any(|c| limits.extend_on.contains(&c.name));
+            let hit_call_loop = !is_extended_tool
+                && limits.max_consecutive_identical_calls > 0
+                && consecutive_same_calls >= limits.max_consecutive_identical_calls;
+            if hit_error_loop || hit_call_loop {
+                return StopReason::StepLimit;
+            }
+        }
     }
+}
+
+fn step_call_signature(calls: &[ToolCall]) -> Vec<(String, String)> {
+    calls
+        .iter()
+        .map(|c| {
+            let norm_args = serde_json::from_str::<Value>(&c.arguments)
+                .map(|v| v.to_string())
+                .unwrap_or_else(|_| c.arguments.trim().to_string());
+            (c.name.clone(), norm_args)
+        })
+        .collect()
 }
 
 /// 丢弃这次回复已经流出来的内容（空回复重发前）。

@@ -178,9 +178,18 @@
     const autoSend = typeof pending !== "string" && !!pending.autoSend;
     const source = typeof pending !== "string" ? pending.source : undefined;
     if (autoSend && isTauri && !inputBusy) {
-      void submit(text, source).then((ok) => {
+      void (async () => {
+        // 首次见面 / 老朋友升级引导总是开一段干净的新对话，避免接在旧长对话尾巴上导致首轮上下文与 token 费用暴涨。
+        if (source === "onboarding" && (chat.conversation?.messages.length ?? 0) > 0) {
+          try {
+            await chat.newConversation();
+          } catch {
+            // 新建失败仍继续发送，不卡住引导。
+          }
+        }
+        const ok = await submit(text, source);
         if (!ok && !draft) draft = text;
-      });
+      })();
       return;
     }
     draft = text;

@@ -392,10 +392,10 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_DIAGNOSTICS_EXPORT,
-                description: "Export a redacted diagnostics ZIP (process events and logs; no recognized text, audio or hotwords) into <KOTONE_HOME>/exports/ and return its path.",
+                description: "Export a redacted diagnostics ZIP (process events, logs and usage summary/ledger; no recognized text, audio or hotwords; optionally include redacted conversations when includeConversations=true) into <KOTONE_HOME>/exports/ and return its path.",
                 side_effects: &["writes-files"],
                 egress: "none",
-                input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"window": {"enum": ["24h", "7d", "all"], "default": "all"}}}),
+                input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"window": {"enum": ["24h", "7d", "all"], "default": "all"}, "includeConversations": {"type": "boolean", "default": false}}}),
                 output: open("{path, ...导出结果}"),
                 order: 33,
                 ..Def::default()
