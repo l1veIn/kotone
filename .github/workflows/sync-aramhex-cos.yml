@@ -27,8 +27,8 @@ jobs:
       UPSTREAM_RAW: https://raw.githubusercontent.com/czgreat/aramhex-data/main
       COS_BUCKET: kotone-1258931230
       COS_ENDPOINT: cos.ap-guangzhou.myqcloud.com
-      COS_PREFIX: data/aramhex-data
-      COS_PUBLIC_BASE: https://kotone-1258931230.cos.ap-guangzhou.myqcloud.com/data/aramhex-data
+      COS_PREFIX: releases/data/aramhex-data
+      COS_PUBLIC_BASE: https://kotone-1258931230.cos.ap-guangzhou.myqcloud.com/releases/data/aramhex-data
       FORCE_SYNC: ${{ inputs.force == true }}
 
     steps:
