@@ -575,11 +575,11 @@ fn the_six_in_game_automations_are_bundled_and_on_by_default() {
         "8b-2 起推送都删了"
     );
     assert_eq!(lol.id, LOL);
-    // 8b-3：加上四条一键喊话（`lol_shout_tests`）
+    // 加上四条一键喊话与手动“识别海斗海克斯”
     assert_eq!(
         kotone_plugin_lol::AUTOMATIONS.len(),
-        17,
-        "十一条加以前的两条，加四条一键喊话"
+        18,
+        "十一条加以前的两条，加四条一键喊话与手动识别海斗海克斯"
     );
 }
 

@@ -295,10 +295,10 @@ fn the_manifest_is_valid_and_matches_the_tables() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(m.id, crate::ID);
     assert_eq!(m.activation, Some(Activation::Mode(ActivationMode::Always)));
-    // 工具：以前的 16 个（同样的顺序）加上操作客户端偏好的两个
+    // 工具：以前的 16 个（同样的顺序）加上操作客户端偏好的两个与手动海克斯识别
     let names: Vec<&str> = m.tools.iter().map(|t| t.name.as_str()).collect();
     let mut expected: Vec<&str> = OLD_TOOLS.to_vec();
-    expected.extend([TOOL_CONTROL_GET, TOOL_CONTROL_SET]);
+    expected.extend([TOOL_CONTROL_GET, TOOL_CONTROL_SET, TOOL_AUGMENT_SCAN]);
     assert_eq!(names, expected);
     let everyone = [
         Audience::Companion,
@@ -523,7 +523,7 @@ fn the_skill_keeps_the_old_rule() {
 #[test]
 fn the_skill_lists_the_bundled_automations_and_settings() {
     let (_, text) = crate::SKILLS[0];
-    assert_eq!(crate::AUTOMATIONS.len(), 17);
+    assert_eq!(crate::AUTOMATIONS.len(), 18);
     for (file, source) in crate::AUTOMATIONS {
         let header = kotone_plugin::bundle::parse_automation(source).unwrap();
         assert!(

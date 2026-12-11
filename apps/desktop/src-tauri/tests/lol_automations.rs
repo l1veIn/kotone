@@ -488,6 +488,7 @@ fn the_builtin_game_end_automation_fits_the_registered_event() {
             "today",
             "champ-select",
             "augment-pick",
+            "augment-scan",
             "shout-enemy-flash",
             "shout-enemy-records",
             "shout-ally-records",

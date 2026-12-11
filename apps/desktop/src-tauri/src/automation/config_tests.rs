@@ -214,11 +214,11 @@ impl Rig {
             &kotone_core::permissions::Table::default(),
         );
         let lol: &mut PluginBundle = bundles.iter_mut().find(|b| b.plugin == "lol").unwrap();
-        // 第 4 步 8b-2：卡片那五条推送也成了自带的自动化（ADR 068“推送怎么拆”），八条变十三条；8b-3：四条一键喊话也是，十七条
+        // 英雄联盟自带 18 条自动化（含手动触发“识别海斗海克斯”）
         assert_eq!(
             lol.automations.len(),
-            17,
-            "英雄联盟现在带的十七条都读进来了"
+            18,
+            "英雄联盟现在带的十八条都读进来了"
         );
         let enemy_item = lol
             .automations
