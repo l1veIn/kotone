@@ -64,11 +64,11 @@ pub(crate) const AUTOMATION_AUGMENT_PICK: &str = "augment-pick";
 /// 自带的自动化“选英雄时强度和出装”（`automations/champ-select.luau`）：选英雄卡片的数据只有它放。
 pub(crate) const AUTOMATION_CHAMP_SELECT: &str = "champ-select";
 
-/// 看不看海克斯三选一的画面（截屏识别，[`augment_pick`]）：插件设置 `watchAugments` 没写或是 true 时看（默认开），还要“用网上的
-/// 统计”开着（判断要 aramhex-data 的胜率），还要自带的自动化“海斗三选一”开着（收尾小修 11f：没人用就不看；宿主没说过当开着）。
-/// 关着时不截屏、不问要不要下载识别模型、不报 `lol.augment_offer`。
+/// 看不看海克斯三选一的画面（后台高频截屏识别，[`augment_pick`]）：默认关闭（推荐按热键 / 轮盘 / 喊琴音手动触发
+/// `lol.augment_scan`），仅当玩家在插件设置里显式把 `watchAugments` 设为 true、且“用网上的统计”和自带自动化“海斗三选一”
+/// 也开着时才后台定时看画面。
 pub(crate) fn watch_augments(host: &dyn Host) -> bool {
-    host.settings()[SETTING_WATCH_AUGMENTS].as_bool() != Some(false)
+    host.settings()[SETTING_WATCH_AUGMENTS].as_bool() == Some(true)
         && host.source_enabled(SOURCE_STATS)
         && host.automation_enabled(AUTOMATION_AUGMENT_PICK)
 }

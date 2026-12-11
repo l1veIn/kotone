@@ -7,7 +7,8 @@
 use serde_json::Value;
 
 use crate::tools::{
-    TOOL_AUGMENT_OCR, TOOL_CHAMPION, TOOL_GAME, TOOL_PLAYER, TOOL_SCOUT, TOOL_TIER,
+    TOOL_AUGMENT_OCR, TOOL_AUGMENT_SCAN, TOOL_CHAMPION, TOOL_GAME, TOOL_PLAYER, TOOL_SCOUT,
+    TOOL_TIER,
 };
 
 /// 摘要最多几个字（卡片 `summary` 的上限）。
@@ -21,6 +22,7 @@ pub const WITH_CARDS: &[&str] = &[
     TOOL_CHAMPION,
     TOOL_TIER,
     TOOL_AUGMENT_OCR,
+    TOOL_AUGMENT_SCAN,
 ];
 
 /// 这个工具这一次的摘要：`content` 是给她的那份（`{status, text, …}`），`page` 是卡片的数据。没成的（`status` 不是 ok）

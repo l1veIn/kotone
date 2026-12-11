@@ -428,7 +428,7 @@ impl LolPlugin {
     }
 
     /// 游戏资料：还没读就现在读（工具调用时）。
-    async fn ensure_data(&self) -> Option<Arc<GameData>> {
+    pub(crate) async fn ensure_data(&self) -> Option<Arc<GameData>> {
         let lcu = {
             let s = self.state();
             if let Some(data) = &s.data {
@@ -754,7 +754,7 @@ fn client_pid(host: &dyn Host) -> Option<u32> {
 
 impl LolPlugin {
     /// 局内接口（测试换成的假接口，或者照常的那一个）。
-    fn live_api(&self) -> Result<&Live, String> {
+    pub(crate) fn live_api(&self) -> Result<&Live, String> {
         match &self.live {
             Some(live) => Ok(live),
             None => live_client(),
@@ -935,6 +935,10 @@ impl LolPlugin {
             // 海克斯三选一要的本地文字识别模型（下载 / 不用）：不要客户端
             crate::tools::TOOL_AUGMENT_OCR => {
                 return Ok(self.augment_ocr_tool(host, arguments).await)
+            }
+            // 手动触发一次海斗海克斯识别（单次本地文字识别，不后台高频轮询）
+            crate::tools::TOOL_AUGMENT_SCAN => {
+                return Ok(self.augment_scan_tool(host, arguments).await)
             }
             // 选人卡片上的一键导入（ADR 043 B 轮）：自己查“操作客户端”和“读客户端数据”
             crate::tools::TOOL_IMPORT => {

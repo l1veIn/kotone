@@ -190,6 +190,15 @@ effect = "local"
 visible_to = ["companion", "external", "page"]
 input_schema = { type = "object", additionalProperties = false, properties = { autoAccept = { type = "boolean", description = "自动接受对局" }, acceptDelaySeconds = { type = "integer", minimum = 0, description = "接受前等几秒（最多 8）" }, pick = { type = "object", description = "自动选英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = ["integer", "string"] }, maxItems = 200, description = "英雄 id 或英雄名 / 外号，按顺序，第一个能选的" }, lockIn = { type = "boolean", description = "选了就锁定" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } }, ban = { type = "object", description = "自动禁英雄", additionalProperties = false, properties = { enabled = { type = "boolean" }, champions = { type = "array", items = { type = ["integer", "string"] }, maxItems = 200, description = "英雄 id 或英雄名 / 外号，按顺序，第一个能禁的" }, lockIn = { type = "boolean" }, delaySeconds = { type = "integer", minimum = 0, description = "轮到自己以后等几秒（最多 20）" } } } } }
 
+[[tools]]
+name = "lol.augment_scan"
+title = "手动识别海斗海克斯"
+description = "海斗对局里弹出海克斯三选一（或四选一）时，按需截一次画面用本地文字识别读出每张海克斯并按 aramhex-data 给出首选 / 可选 / 可刷新判断（单次识别，不后台高频轮询）。玩家说“帮我看海克斯”“海克斯选哪个”或按热键 / 快捷轮盘触发“识别海斗海克斯”时调用；聊天里会直接弹出评分卡片。"
+effect = "read"
+visible_to = ["companion", "automation", "external", "page"]
+input_schema = { type = "object", additionalProperties = false, properties = { champion = { type = "string", maxLength = 30, description = "选填：英雄名字或外号；不写自动读当前海斗对局里自己的英雄" } } }
+result_card = "ui://lol/cards/augment-pick"
+
 # ---------------------------------------------------------------- 事件
 # 局内的事（ADR 036 D4 起；游戏中心 ADR 069 第 4 期删了，事件直接上总线）：插件报的事件，自动化按它们触发、保存时按这里校验，
 # game.state 和自动化编辑里的选择也从这里来。名字、字段和旧清单一样（第 4 步 8d-2a 只把旧的 data.<字段> = "说明" 换成 JSON Schema：
@@ -566,8 +575,8 @@ description = "照 LeagueAkari：自动接受对局、按你排好的顺序自�
 id = "watch_augments"
 type = "boolean"
 label = "三选一时看画面"
-description = "海斗对局里出现海克斯三选一时，截屏识别三张海克斯给自带的自动化“海斗三选一”用（要本地文字识别模型，没装时问一次要不要下载）。关掉就不截屏识别，也不再问。"
-default = true
+description = "可选自动持续盯屏：开启后海斗对局里每 1–2 秒自动截屏识别海克斯三选一。默认关闭，推荐在弹出海克斯时按热键 / 快捷轮盘触发“识别海斗海克斯”或直接喊琴音看海克斯，更省资源。"
+default = false
 tags = ["英雄联盟", "海斗", "海克斯", "文字识别"]
 
 # ---------------------------------------------------------------- 数据开关（ADR 043 D8；风险说明放进插件的“风险和许可”弹窗）
@@ -627,8 +636,8 @@ links = ["https://www.riotgames.com/en/legal"]
 
 # ---------------------------------------------------------------- 声明（装插件时给玩家看）
 [declares]
-# 本机客户端、局内接口（127.0.0.1）；网上的统计：腾讯 101 / 掌盟（mlol.qt.qq.com、game.gtimg.cn）、aramhex-data（国内镜像
-# cdn.jsdelivr.net / fastly.jsdelivr.net / ghfast.top，官方 raw.githubusercontent.com 兜底）和外号表、OP.GG 官方 MCP
-# （mcp-api.op.gg）；客户端没开时的图片（raw.communitydragon.org）
-network = ["127.0.0.1", "mlol.qt.qq.com", "game.gtimg.cn", "cdn.jsdelivr.net", "fastly.jsdelivr.net", "ghfast.top", "raw.githubusercontent.com", "mcp-api.op.gg", "raw.communitydragon.org"]
+# 本机客户端、局内接口（127.0.0.1）；网上的统计：腾讯 101 / 掌盟（mlol.qt.qq.com、game.gtimg.cn）、aramhex-data（国内广州 COS
+# 镜像 kotone-1258931230.cos.ap-guangzhou.myqcloud.com 优先，ghfast.top / gh-proxy.com / jsdelivr / raw.githubusercontent.com 兜底）
+# 和外号表、OP.GG 官方 MCP（mcp-api.op.gg）；客户端没开时的图片（raw.communitydragon.org）
+network = ["127.0.0.1", "mlol.qt.qq.com", "game.gtimg.cn", "kotone-1258931230.cos.ap-guangzhou.myqcloud.com", "ghfast.top", "gh-proxy.com", "gcore.jsdelivr.net", "cdn.jsdelivr.net", "raw.githubusercontent.com", "mcp-api.op.gg", "raw.communitydragon.org"]
 files = ["英雄联盟客户端进程（LeagueClientUx.exe）的命令行：本机接口的端口和令牌（照 LeagueAkari）"]

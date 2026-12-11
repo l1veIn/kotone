@@ -172,6 +172,10 @@ pub const AUTOMATIONS: &[(&str, &str)] = &[
         "augment-pick.luau",
         include_str!("../automations/augment-pick.luau"),
     ),
+    (
+        "augment-scan.luau",
+        include_str!("../automations/augment-scan.luau"),
+    ),
     // ADR 068 第 8b-3 期：四条一键喊话（以前清单 `[[commands]]` 的热键预设）换成的自带自动化：热键触发，lol.shout_text 拿几行、
     // chat() 发到队伍聊天。实例 id（`lol.<文件名>`）和以前命令的完整名一样，外壳升级时把绑在旧命令上的键改绑过来
     (

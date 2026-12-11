@@ -16,11 +16,17 @@ use sha2::{Digest, Sha256};
 pub const REPO: &str = "github.com/czgreat/aramhex-data";
 pub const LICENSE: &str = "CC BY-NC 4.0";
 pub const RAW: &str = "https://raw.githubusercontent.com/czgreat/aramhex-data/main";
-/// 下载地址优先级：国内 CDN 镜像在前，官方 raw.githubusercontent.com 兜底（所有文件均用 latest.json 里的 SHA-256 校验）。
+/// 国内直连腾讯云广州 COS 镜像（由 GitHub Actions 每 6 小时从上游校验同步，免代理直连）。
+pub const COS_MIRROR: &str =
+    "https://kotone-1258931230.cos.ap-guangzhou.myqcloud.com/data/aramhex-data";
+/// 下载地址优先级：国内广州 COS 镜像第一，其余国内代理/CDN 镜像其次，官方 raw.githubusercontent.com 兜底
+/// （所有文件均用 latest.json 里的 SHA-256 校验）。
 pub const MIRRORS: &[&str] = &[
-    "https://cdn.jsdelivr.net/gh/czgreat/aramhex-data@main",
-    "https://fastly.jsdelivr.net/gh/czgreat/aramhex-data@main",
+    COS_MIRROR,
     "https://ghfast.top/https://raw.githubusercontent.com/czgreat/aramhex-data/main",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/czgreat/aramhex-data/main",
+    "https://gcore.jsdelivr.net/gh/czgreat/aramhex-data@main",
+    "https://cdn.jsdelivr.net/gh/czgreat/aramhex-data@main",
     RAW,
 ];
 /// 平滑用的 k（AGENTS.md 建议 300 左右）。

@@ -1,0 +1,157 @@
+name: Sync aramhex-data to Tencent COS
+
+on:
+  schedule:
+    # 每 6 小时自动同步一次最新海斗海克斯数据到广州 COS，保证国内无代理用户秒开。
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force re-upload even if latest.json is unchanged"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-aramhex-data-to-tencent-cos
+  cancel-in-progress: false
+
+jobs:
+  sync-aramhex:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      UPSTREAM_RAW: https://raw.githubusercontent.com/czgreat/aramhex-data/main
+      COS_BUCKET: kotone-1258931230
+      COS_ENDPOINT: cos.ap-guangzhou.myqcloud.com
+      COS_PREFIX: data/aramhex-data
+      COS_PUBLIC_BASE: https://kotone-1258931230.cos.ap-guangzhou.myqcloud.com/data/aramhex-data
+      FORCE_SYNC: ${{ inputs.force == true }}
+
+    steps:
+      - name: Fetch upstream aramhex-data and verify SHA-256
+        id: fetch
+        shell: pwsh
+        run: |
+          $workDir = Join-Path $env:RUNNER_TEMP "aramhex-sync"
+          New-Item -ItemType Directory -Path $workDir -Force | Out-Null
+
+          $latestPath = Join-Path $workDir "latest.json"
+          Invoke-WebRequest -Uri "$env:UPSTREAM_RAW/latest.json" -OutFile $latestPath -ErrorAction Stop
+          $upstreamHash = (Get-FileHash -LiteralPath $latestPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          if ($env:FORCE_SYNC -ne 'true') {
+            $remotePath = Join-Path $workDir "remote-latest.json"
+            try {
+              $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+              Invoke-WebRequest -Uri "$env:COS_PUBLIC_BASE/latest.json?verify=$stamp" -OutFile $remotePath -ErrorAction Stop
+              $remoteHash = (Get-FileHash -LiteralPath $remotePath -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($remoteHash -eq $upstreamHash) {
+                Write-Host "COS aramhex-data is already up to date (sha256=$upstreamHash)."
+                "changed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+                exit 0
+              }
+            } catch {
+              Write-Host "No existing COS latest.json or failed to probe; proceeding with sync."
+            }
+          }
+
+          $latest = Get-Content -LiteralPath $latestPath -Encoding utf8 -Raw | ConvertFrom-Json
+          $relDir = [string]$latest.path
+          if ([string]::IsNullOrWhiteSpace($relDir) -or $relDir.Contains("..") -or $relDir.StartsWith("/")) {
+            throw "Invalid latest.json path: $relDir"
+          }
+
+          $targetFiles = @("heroes.json", "augments.json", "hero_augments.json", "core_builds.json", "hero_spells.json")
+          $downloaded = @()
+          foreach ($name in $targetFiles) {
+            $entry = $latest.files.$name
+            if ($null -eq $entry) { continue }
+            $expectedSha = ([string]$entry.sha256).ToLowerInvariant()
+            $localFile = Join-Path $workDir $name
+            Invoke-WebRequest -Uri "$env:UPSTREAM_RAW/$relDir/$name" -OutFile $localFile -ErrorAction Stop
+            $actualSha = (Get-FileHash -LiteralPath $localFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $expectedSha) {
+              throw "SHA-256 mismatch for $relDir/$name: expected $expectedSha, got $actualSha"
+            }
+            $downloaded += $name
+            Write-Host "Verified $relDir/$name ($actualSha)"
+          }
+          if ($downloaded.Count -lt 3) {
+            throw "Expected at least 3 core files, got $($downloaded.Count)"
+          }
+
+          # CC BY-NC 4.0 attribution file mirrored alongside the dataset.
+          $attr = @"
+          Source: https://github.com/czgreat/aramhex-data
+          License: CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/)
+          Mirrored unmodified for non-commercial Kotone desktop users in mainland China.
+          Patch: $($latest.patch)
+          Snapshot: $($latest.snapshot_at)
+          "@
+          Set-Content -LiteralPath (Join-Path $workDir "ATTRIBUTION.txt") -Value $attr -Encoding utf8
+
+          "changed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "rel_dir=$relDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "files=$($downloaded -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "latest_sha=$upstreamHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Install pinned Tencent COS CLI
+        if: steps.fetch.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          $coscli = Join-Path $env:RUNNER_TEMP "coscli.exe"
+          Invoke-WebRequest `
+            -Uri "https://github.com/tencentyun/coscli/releases/download/v1.0.8/coscli-v1.0.8-windows-amd64.exe" `
+            -OutFile $coscli
+          $expected = "74F3B5EBBE89BE2C013F9D3B2D8968691372801F2671BB31548EAB4476FE9179"
+          $actual = (Get-FileHash -LiteralPath $coscli -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "coscli checksum mismatch: $actual" }
+
+      - name: Upload verified dataset and latest.json to COS
+        if: steps.fetch.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          COS_SECRET_ID: ${{ secrets.TENCENT_COS_SECRET_ID }}
+          COS_SECRET_KEY: ${{ secrets.TENCENT_COS_SECRET_KEY }}
+          REL_DIR: ${{ steps.fetch.outputs.rel_dir }}
+          FILES_CSV: ${{ steps.fetch.outputs.files }}
+          LATEST_SHA: ${{ steps.fetch.outputs.latest_sha }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:COS_SECRET_ID) -or
+              [string]::IsNullOrWhiteSpace($env:COS_SECRET_KEY)) {
+            throw "Tencent COS repository secrets are missing."
+          }
+          $workDir = Join-Path $env:RUNNER_TEMP "aramhex-sync"
+          $coscli = Join-Path $env:RUNNER_TEMP "coscli.exe"
+
+          function Send-CosObject([string]$source, [string]$key, [string]$meta) {
+            & $coscli cp $source "cos://$env:COS_BUCKET/$key" `
+              --init-skip --disable-log --bucket-type COS `
+              -e $env:COS_ENDPOINT -i $env:COS_SECRET_ID -k $env:COS_SECRET_KEY `
+              --meta $meta
+            if ($LASTEXITCODE -ne 0) { throw "COS upload failed: $key" }
+          }
+
+          $jsonImmutable = "Cache-Control:public,max-age=86400#Content-Type:application/json"
+          foreach ($name in $env:FILES_CSV.Split(',', [System.StringSplitOptions]::RemoveEmptyEntries)) {
+            $src = Join-Path $workDir $name
+            Send-CosObject $src "$env:COS_PREFIX/$env:REL_DIR/$name" $jsonImmutable
+          }
+          Send-CosObject (Join-Path $workDir "ATTRIBUTION.txt") "$env:COS_PREFIX/ATTRIBUTION.txt" "Cache-Control:public,max-age=86400#Content-Type:text/plain; charset=utf-8"
+
+          # Upload latest.json last so clients never see a partial snapshot.
+          Send-CosObject (Join-Path $workDir "latest.json") "$env:COS_PREFIX/latest.json" "Cache-Control:no-cache,max-age=0#Content-Type:application/json"
+
+          # Verify public readability and hash match.
+          $verifyPath = Join-Path $workDir "verify-latest.json"
+          $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+          Invoke-WebRequest -Uri "$env:COS_PUBLIC_BASE/latest.json?verify=$stamp" -OutFile $verifyPath -ErrorAction Stop
+          $gotSha = (Get-FileHash -LiteralPath $verifyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($gotSha -ne $env:LATEST_SHA) {
+            throw "Published COS latest.json hash mismatch: expected $env:LATEST_SHA, got $gotSha"
+          }
+          Write-Host "COS aramhex-data synced and verified live ($env:REL_DIR, sha256=$gotSha)."

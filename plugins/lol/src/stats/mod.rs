@@ -39,6 +39,8 @@ const TTL_OPGG: Duration = Duration::from_secs(24 * 3600);
 /// OP.GG：和 OP.GG 说好的最多同时 2 个请求（issue #26；ADR 043 D9 要真的做到，不只是注释）。
 pub const OPGG_CONCURRENCY: usize = 2;
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// aramhex-data 多镜像切换时的单次超时：避免单个不可达镜像阻塞太久，快速回退到下一个国内可用镜像。
+const ARAMHEX_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// 拿到的数据和它是不是新的（网络失败时用了磁盘上旧的）。
 #[derive(Debug, Clone)]
@@ -148,11 +150,16 @@ impl Stats {
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.download_with_timeout(url, TIMEOUT).await
+    }
+
+    async fn download_with_timeout(&self, url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
         #[cfg(test)]
         self.count_fetch()?;
         let response = self
             .http
             .get(url)
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| format!("连不上 {}：{e}", host_of(url)))?;
@@ -463,7 +470,7 @@ impl Stats {
         let mut errors = Vec::new();
         for base in &self.aramhex_bases {
             let url = format!("{base}/latest.json");
-            match self.download(&url).await {
+            match self.download_with_timeout(&url, ARAMHEX_TIMEOUT).await {
                 Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                     Ok(value) => match aramhex::parse_latest(&value) {
                         Some(parsed) => {
@@ -516,7 +523,7 @@ impl Stats {
         let mut errors = Vec::new();
         for base in bases {
             let url = format!("{base}/{}/{name}", latest.path);
-            match self.download(&url).await {
+            match self.download_with_timeout(&url, ARAMHEX_TIMEOUT).await {
                 Ok(bytes) => {
                     if !aramhex::verify(latest, name, &bytes) {
                         errors.push(format!(

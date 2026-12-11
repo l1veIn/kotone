@@ -202,9 +202,9 @@ test("the plugin info lists its bundled automations with on / off, and the setti
   await expect(page.getByTestId("hotkeys-page")).toBeVisible();
 });
 
-// 第 4 步 8d-2b：“三选一时看画面”成了 0.2 清单声明的设置（宿主照清单画的表单，`plugin.lol.watch_augments`，以前外壳手画的开关
-// watchAugments，升级时改名），改了按“保存”才存（和别的插件的表单一样）。
-test("海斗三选一 looks at the screen by default; the manifest's settings form writes plugins.lol.settings.watch_augments", async ({ page }) => {
+// 第 4 步 8d-2b：“三选一时看画面”成了 0.2 清单声明的设置（宿主照清单画的表单，`plugin.lol.watch_augments`，默认关闭、推荐手动触发），
+// 改了按“保存”才存（和别的插件的表单一样）。
+test("海斗三选一 defaults to manual trigger (watch_augments off); the manifest's settings form writes plugins.lol.settings.watch_augments", async ({ page }) => {
   await open(page);
   await openPlugin(page, "lol");
   await page.getByTestId("plugin-settings-button").click();
@@ -213,14 +213,14 @@ test("海斗三选一 looks at the screen by default; the manifest's settings fo
   await expect(row).toContainText("三选一时看画面");
   const watch = row.getByTestId("plugin-setting-watch_augments");
   await watch.scrollIntoViewIfNeeded();
-  await expect(watch).toBeChecked();
-  const stored = () => page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings()).then((s) => s.plugins?.lol?.settings?.watch_augments ?? null)");
-  await watch.click();
   await expect(watch).not.toBeChecked();
-  await page.getByTestId("plugin-settings-save").click();
-  await expect.poll(stored).toBe(false);
+  const stored = () => page.evaluate("import('/src/lib/ipc.ts').then((ipc) => ipc.getSettings()).then((s) => s.plugins?.lol?.settings?.watch_augments ?? null)");
   await watch.click();
   await expect(watch).toBeChecked();
   await page.getByTestId("plugin-settings-save").click();
   await expect.poll(stored).toBe(true);
+  await watch.click();
+  await expect(watch).not.toBeChecked();
+  await page.getByTestId("plugin-settings-save").click();
+  await expect.poll(stored).toBe(false);
 });

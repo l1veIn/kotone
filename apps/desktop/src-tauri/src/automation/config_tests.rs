@@ -385,23 +385,23 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(scope["page"], "自动化 → 英雄联盟 → 出装提醒");
     let tone = found.fields.iter().find(|f| f["key"] == TONE).unwrap();
     assert_eq!(tone["page"], "插件 → 你好 → 设置");
-    // 真的英雄联盟的那一项（8d-2b 起）
+    // 真的英雄联盟的那一项（8d-2b 起；海斗三选一改为默认手动触发，watch_augments 默认 false）
     let watch = ops::search(&registry, &settings, "三选一 看画面", None, false);
     let watch = watch.fields.iter().find(|f| f["key"] == WATCH).unwrap();
-    assert_eq!(watch["value"], true);
+    assert_eq!(watch["value"], false);
     assert_eq!(watch["settable"], true);
     assert_eq!(watch["page"], "插件 → 英雄联盟 → 设置");
-    // 收尾小修 11c：每条自动化另有一项开关（英雄联盟带十七条），参数照旧 13 个
+    // 每条自动化另有一项开关（英雄联盟带十八条：含手动触发“识别海斗海克斯”），参数 14 个
     let lol_entries: Vec<_> = registry
         .entries()
         .iter()
         .filter(|e| e.key().starts_with("automation.lol."))
         .collect();
-    assert_eq!(lol_entries.iter().filter(|e| e.is_switch()).count(), 17);
+    assert_eq!(lol_entries.iter().filter(|e| e.is_switch()).count(), 18);
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        13 + 17,
-        "开关 17 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；8b-2 起加上加载时双方战绩、这局总结、         选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一的“说选第几个”各 1 个"
+        14 + 18,
+        "开关 18 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；加上加载时双方战绩、这局总结、选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一与识别海斗海克斯的“说选第几个”各 1 个"
     );
 
     // 3. 改两项

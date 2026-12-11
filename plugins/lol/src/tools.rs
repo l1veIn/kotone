@@ -36,6 +36,8 @@ pub const TOOL_CARD: &str = "lol.card";
 /// “操作客户端”的偏好（存插件数据目录的 `control.json`，页面、伙伴和外部 Agent 均可读写）。
 pub const TOOL_CONTROL_GET: &str = "lol.control_get";
 pub const TOOL_CONTROL_SET: &str = "lol.control_set";
+/// 手动触发一次海斗海克斯三选一 / 四选一识别（一次本地文字识别，不后台高频轮询）。
+pub const TOOL_AUGMENT_SCAN: &str = "lol.augment_scan";
 
 /// 第 4 步 8d-2a 以前就有的工具（照这个顺序，清单里也是这个顺序，后面接新加的两个）。
 pub const OLD_TOOLS: &[&str] = &[
@@ -68,6 +70,7 @@ pub const UNTRUSTED_TOOLS: &[&str] = &[
     TOOL_CHAMPION,
     TOOL_TIER,
     TOOL_CARD,
+    TOOL_AUGMENT_SCAN,
 ];
 
 /// 要哪些数据开关开着（有一个关着，这个工具就不出现；清单 0.2 没有这一项）。没写的不要。
@@ -84,6 +87,7 @@ pub const TOOL_NEEDS: &[(&str, &[&str])] = &[
     (TOOL_SHOUT, &["client"]),
     (TOOL_SHOUT_TEXT, &["client"]),
     (TOOL_AUGMENT_OCR, &["stats"]),
+    (TOOL_AUGMENT_SCAN, &["stats"]),
     (TOOL_IMPORT, &["client", "control"]),
     (TOOL_CARD, &["client"]),
 ];

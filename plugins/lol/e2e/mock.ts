@@ -144,9 +144,9 @@ export function lolSettingsForm() {
     version: 1,
     groups: [],
     fields: [
-      { key: `plugin.${LOL_ID}.watch_augments`, kind: "boolean", label: "三选一时看画面", description: "海斗对局里出现海克斯三选一时，截屏识别三张海克斯给自带的自动化“海斗三选一”用（要本地文字识别模型，没装时问一次要不要下载）。关掉就不截屏识别，也不再问。", default: true, required: false, common: true, tags: ["英雄联盟", "海斗", "海克斯", "文字识别"] },
+      { key: `plugin.${LOL_ID}.watch_augments`, kind: "boolean", label: "三选一时看画面", description: "可选自动持续盯屏：开启后海斗对局里每 1–2 秒自动截屏识别海克斯三选一。默认关闭，推荐在弹出海克斯时按热键 / 快捷轮盘触发“识别海斗海克斯”或直接喊琴音看海克斯，更省资源。", default: false, required: false, common: true, tags: ["英雄联盟", "海斗", "海克斯", "文字识别"] },
     ],
-    values: { watch_augments: true },
+    values: { watch_augments: false },
     secrets: {},
     // 去插件某一页的入口（清单 `[[settings.pages]]`，第 4 步 8e）
     pages: [{ uri: "ui://lol/control", label: "操作客户端", description: "照 LeagueAkari：自动接受对局、按你排好的顺序自动选 / 禁英雄。改了马上生效。" }],

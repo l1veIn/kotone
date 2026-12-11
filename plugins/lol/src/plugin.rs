@@ -209,8 +209,8 @@ impl Bridged {
                 Ok(ToolOutput::json(prefs))
             }
             _ => {
-                if name == TOOL_AUGMENT_OCR {
-                    // 卡片上的按钮要看模型现在的样子
+                if name == TOOL_AUGMENT_OCR || name == crate::tools::TOOL_AUGMENT_SCAN {
+                    // 卡片按钮和手动海克斯识别都要看模型现在的样子
                     host.refresh_local_ocr().await;
                 }
                 let host: Arc<dyn Host> = host;

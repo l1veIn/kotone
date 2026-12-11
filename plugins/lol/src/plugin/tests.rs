@@ -345,6 +345,7 @@ fn the_manifest_is_valid_and_matches_the_tables() {
         (TOOL_CHAMPION, "ui://lol/cards/champion"),
         (TOOL_TIER, "ui://lol/cards/tier"),
         (TOOL_AUGMENT_OCR, "ui://lol/cards/augment-ocr"),
+        (TOOL_AUGMENT_SCAN, "ui://lol/cards/augment-pick"),
     ] {
         assert_eq!(card(tool).as_deref(), Some(uri), "{tool}");
     }

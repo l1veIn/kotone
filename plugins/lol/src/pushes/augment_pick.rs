@@ -48,7 +48,7 @@ use crate::log;
 use serde_json::{json, Map, Value};
 
 use super::rules::{self, CardVerdict, Verdict};
-use super::{now_ms, watch_augments, PushState, PAGE_AUGMENT_OCR};
+use super::{now_ms, watch_augments, PushState, PAGE_AUGMENT_OCR, PAGE_AUGMENT_PICK};
 use crate::client::GameData;
 use crate::stats::aramhex;
 use crate::LolPlugin;
@@ -1012,6 +1012,181 @@ impl LolPlugin {
         ToolResult::content(json!({"status": "ok", "text": text})).with_page(PAGE_AUGMENT_OCR, card)
     }
 
+    /// `lol.augment_scan`：手动触发一次海斗海克斯三选一 / 四选一识别（单次本地文字识别，不后台高频轮询）。
+    /// 支持热键 / 快捷轮盘（`augment-scan.luau`）或直接对琴音说“海克斯选哪个”。
+    pub(crate) async fn augment_scan_tool(
+        &self,
+        host: &Arc<dyn Host>,
+        arguments: &Value,
+    ) -> ToolResult {
+        if !host.source_enabled(crate::SOURCE_STATS) {
+            return ToolResult::content(json!({
+                "status": "disabled",
+                "reason": "英雄联盟插件的“用网上的统计”已关闭（插件 → 英雄联盟 里可以打开）",
+            }));
+        }
+        match host.local_ocr() {
+            LocalOcr::Ready { .. } => {}
+            LocalOcr::Missing { name, bytes, .. } => {
+                // 手动触发时若没装本地模型，弹出下载确认卡片方便一键安装。
+                let card = ocr_card("ask", &name, bytes, None);
+                if !declined(host.as_ref()) {
+                    let should_ask = {
+                        let mut p = self.pushes.lock().unwrap();
+                        if p.pick.asked || p.pick.download != Download::Idle {
+                            false
+                        } else {
+                            p.pick.asked = true;
+                            true
+                        }
+                    };
+                    if should_ask {
+                        let mut data = Map::new();
+                        data.insert("state".into(), json!("ocr_missing"));
+                        data.insert("model".into(), card["model"].clone());
+                        data.insert("sizeMb".into(), card["sizeMb"].clone());
+                        offer_event(host.as_ref(), data);
+                    }
+                }
+                return ToolResult::content(json!({
+                    "status": "ocr_missing",
+                    "reason": "海克斯评分需要先下载本地文字识别模型（已在聊天里弹出下载卡片）",
+                    "model": card["model"],
+                    "sizeMb": card["sizeMb"],
+                }));
+            }
+            LocalOcr::Failed { reason } => {
+                return ToolResult::content(json!({
+                    "status": "ocr_failed",
+                    "reason": format!("本地文字识别用不了：{reason}"),
+                }));
+            }
+        }
+
+        let data = match self.ensure_data().await {
+            Some(d) => Some(d),
+            None => self.loaded_data(),
+        };
+        let explicit = arguments
+            .get("champion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let hero = self
+            .resolve_scan_hero(host.as_ref(), data.as_deref(), explicit)
+            .await;
+        let Some((hero_id, hero_short)) = hero else {
+            return ToolResult::content(json!({
+                "status": "not_in_game",
+                "reason": "没读到当前对局的英雄：请在海斗对局里使用，或直接说明英雄名",
+            }));
+        };
+
+        let hex = match self.stats_for(host.as_ref()).aramhex().await {
+            Ok(d) => d,
+            Err(e) => {
+                log::log(&format!("lol: 手动海克斯识别拉不到 aramhex-data：{e}"));
+                return ToolResult::content(json!({
+                    "status": "stats_failed",
+                    "reason": format!("海克斯数据没拉下来（检查网络）：{e}"),
+                }));
+            }
+        };
+
+        let lines = match host.screen_text(GAME_EXE, NAME_STRIP, true).await {
+            Ok(lines) => lines,
+            Err(e) => {
+                let (st, reason) = match trouble(&e) {
+                    Trouble::Away => ("not_foreground", "请先切回英雄联盟游戏画面再按识别".into()),
+                    Trouble::Fullscreen => {
+                        ("fullscreen", "截到纯色画面，请把游戏改成无边框窗口".into())
+                    }
+                    Trouble::NoModel => ("ocr_missing", "还没有装好本地文字识别模型".into()),
+                    Trouble::Failed => ("ocr_failed", format!("文字识别失败：{e}")),
+                };
+                return ToolResult::content(json!({
+                    "status": st,
+                    "reason": reason,
+                }));
+            }
+        };
+
+        let Some(view) = view_of(&lines, &hex, hero_id) else {
+            return ToolResult::content(json!({
+                "status": "not_found",
+                "reason": "当前画面没有看到海克斯三选一，请在弹出选择界面时再试",
+            }));
+        };
+
+        let card = view.card(
+            &hex,
+            data.as_deref(),
+            json!({"id": hero_id, "short": hero_short}),
+            false,
+        );
+        let (summary, speak) = summarize_pick(&card);
+        ToolResult::content(json!({
+            "status": "ok",
+            "champion": hero_short,
+            "championId": hero_id,
+            "count": card["count"],
+            "best": view.best,
+            "weak": view.weak,
+            "slots": card["slots"],
+            "source": "aramhex",
+            "patch": hex.patch,
+            "text": summary,
+            "speak": speak,
+            "card": card,
+        }))
+        .with_page(PAGE_AUGMENT_PICK, card)
+    }
+
+    async fn resolve_scan_hero(
+        &self,
+        host: &dyn Host,
+        data: Option<&GameData>,
+        explicit: Option<&str>,
+    ) -> Option<(i64, String)> {
+        if let Some(name) = explicit {
+            let id = self.champion_id_for_client(host, name).await?;
+            let short = data
+                .and_then(|d| d.champions.iter().find(|c| c.id == id))
+                .map(|c| c.short().to_string())
+                .unwrap_or_else(|| name.to_string());
+            return Some((id, short));
+        }
+        let mut alias = self
+            .pushes
+            .lock()
+            .unwrap()
+            .pick
+            .live
+            .as_ref()
+            .filter(|l| Instant::now().saturating_duration_since(l.at) < LIVE_STALE)
+            .map(|l| l.alias.clone())
+            .filter(|a| !a.is_empty());
+        if alias.is_none() {
+            if let Ok(live) = self.live_api() {
+                if let Ok(raw) = live.all_game_data().await {
+                    if let Some(game) = crate::client::live::parse_all_game_data(&raw) {
+                        alias = game.me().map(|p| p.alias.clone()).filter(|a| !a.is_empty());
+                    }
+                }
+            }
+        }
+        let alias = alias?;
+        if let Some(hero) = data.and_then(|d| d.champion_by_alias(&alias)) {
+            return Some((hero.id, hero.short().to_string()));
+        }
+        let id = self.champion_id_for_client(host, &alias).await?;
+        let short = data
+            .and_then(|d| d.champions.iter().find(|c| c.id == id))
+            .map(|c| c.short().to_string())
+            .unwrap_or(alias);
+        Some((id, short))
+    }
+
     /// 那张卡片现在该是什么样。
     fn ocr_card_now(&self, host: &dyn Host) -> Value {
         let download = self.pushes.lock().unwrap().pick.download.clone();
@@ -1028,6 +1203,45 @@ impl LolPlugin {
             (LocalOcr::Failed { reason }, _) => ocr_card("failed", "", 0, Some(&reason)),
         }
     }
+}
+
+/// 把识别好的海克斯卡片压成一句摘要（给聊天卡片）和一句口语播报（给语音/热键自动化）。
+fn summarize_pick(card: &Value) -> (String, String) {
+    const ORDINALS: [&str; 4] = ["第一个", "第二个", "第三个", "第四个"];
+    let best = card["best"].as_u64().map(|i| i as usize);
+    let weak = card["weak"].as_bool().unwrap_or(false);
+    let nth = best.map(|i| ORDINALS[i.min(ORDINALS.len() - 1)]);
+    let best_name = best.and_then(|i| {
+        card["slots"]
+            .get(i)
+            .and_then(|s| s.get("name"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    });
+    let summary = if weak {
+        match nth {
+            Some(n) => format!("都一般，可以刷新，不然选{n}"),
+            None => "都一般，可以刷新".into(),
+        }
+    } else if let Some(n) = nth {
+        match best_name {
+            Some(name) => format!("{n}最好：{name}"),
+            None => format!("{n}最好"),
+        }
+    } else {
+        "这几张都没有数据".into()
+    };
+    let speak = if weak {
+        match nth {
+            Some(n) => format!("都一般，可以刷新，不然选{n}"),
+            None => "都一般，可以刷新".into(),
+        }
+    } else if let Some(n) = nth {
+        format!("选{n}")
+    } else {
+        "这几张都没有数据".into()
+    };
+    (summary, speak)
 }
 
 /// 在后台下推荐的本地模型（已经在下就什么都不做）：状态先是“正在下载”，下完是“下好了”或“没下成”（页面用 status 看）。
@@ -1712,7 +1926,8 @@ pub(crate) mod tests {
         fn new(ocr: LocalOcr) -> Arc<Self> {
             Arc::new(Self {
                 ocr: Mutex::new(ocr),
-                settings: Mutex::new(json!({})),
+                // 后台自动盯屏测试默认开启 watchAugments（正式默认改为关闭，优先手动触发 lol.augment_scan）。
+                settings: Mutex::new(json!({"watchAugments": true})),
                 events: Mutex::new(Vec::new()),
                 stats: true,
                 augment_on: std::sync::atomic::AtomicBool::new(true),
@@ -1879,15 +2094,14 @@ pub(crate) mod tests {
         assert_eq!(done["best"], card["best"]);
     }
 
-    /// 第 4 步 8b-2：“看海克斯三选一”（`watchAugments`）关着、或者“用网上的统计”关着——不问要不要下载、不截屏（没有模型也不报
-    /// 用不了）；没写（默认）、写 true 时照常。
+    /// “三选一时看画面”（`watchAugments`）默认关（不后台高频截屏），仅当显式开启且“用网上的统计”也开着时才后台定时看画面。
     #[tokio::test]
     async fn watch_augments_off_means_no_screen_and_no_question() {
         for (settings, stats, watching) in [
-            (json!({}), true, true),
+            (json!({}), true, false),
             (json!({"watchAugments": true}), true, true),
             (json!({"watchAugments": false}), true, false),
-            (json!({}), false, false),
+            (json!({"watchAugments": true}), false, false),
         ] {
             let plugin = Arc::new(LolPlugin::new());
             let fake = Arc::new(FakeHost {
@@ -1998,5 +2212,26 @@ pub(crate) mod tests {
         plugin.pick_tick(&host).await;
         assert_eq!(fake.screens.load(SeqCst), 1);
         assert!(fake.events().is_empty(), "{:?}", fake.events());
+    }
+
+    #[tokio::test]
+    async fn manual_augment_scan_reports_missing_model_and_not_foreground() {
+        let plugin = LolPlugin::new();
+        // 1. 没装本地模型时：返回 ocr_missing 且主动弹出一次下载卡片
+        let fake = FakeHost::new(missing());
+        fake.settings.lock().unwrap()["watchAugments"] = json!(false);
+        let host: Arc<dyn Host> = fake.clone();
+        let res = plugin.augment_scan_tool(&host, &json!({})).await;
+        assert_eq!(res.content["status"], "ocr_missing");
+        assert_eq!(fake.states(), ["ocr_missing"]);
+
+        // 2. 模型就绪但不在对局且未传英雄名：返回 not_in_game
+        let fake_ready = FakeHost::new(LocalOcr::Ready {
+            model: "ppocrv5-ch-mobile".into(),
+            name: "PP-OCRv5 mobile".into(),
+        });
+        let host_ready: Arc<dyn Host> = fake_ready.clone();
+        let res = plugin.augment_scan_tool(&host_ready, &json!({})).await;
+        assert_eq!(res.content["status"], "not_in_game");
     }
 }
