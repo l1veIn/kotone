@@ -75,7 +75,7 @@ jobs:
             Invoke-WebRequest -Uri "$env:UPSTREAM_RAW/$relDir/$name" -OutFile $localFile -ErrorAction Stop
             $actualSha = (Get-FileHash -LiteralPath $localFile -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($actualSha -ne $expectedSha) {
-              throw "SHA-256 mismatch for $relDir/$name: expected $expectedSha, got $actualSha"
+              throw "SHA-256 mismatch for $relDir/${name}: expected $expectedSha, got $actualSha"
             }
             $downloaded += $name
             Write-Host "Verified $relDir/$name ($actualSha)"
