@@ -1422,8 +1422,9 @@ fn plugins_hear_their_switches_from_config_set_and_undo() {
         json!({"greet-aloud": true, "greet-ask": false, "greet-card": true, "greet-chat": false});
     assert!(rig.hello_saw_switches(&initial), "接上以后收到一份全量");
     let lol = rig.host.automation_switches("lol").expect("英雄联盟也交了");
-    assert_eq!(lol.len(), 17);
+    assert_eq!(lol.len(), 18);
     assert!(lol["augment-pick"]);
+    assert!(lol["augment-scan"]);
     assert!(!lol["scout-on-loading"]);
 
     // 她 config.set 关掉“打招呼的卡片”
