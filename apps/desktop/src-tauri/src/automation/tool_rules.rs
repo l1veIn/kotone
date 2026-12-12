@@ -75,16 +75,14 @@ pub(crate) struct ToolRules {
     catalog: Catalog,
     /// 插件带的自动化（ADR 067 第 3 期）：按那个插件的一行判（插件 id、这一刻的权限表），不借她那一行。None = 别的作者。
     plugin: Option<(String, kotone_core::permissions::Table)>,
+    /// 来自已登记实例或真实运行者，不能从工具参数、程序文本或实例的显示名推断。
+    instance_id: Option<String>,
 }
 
 impl ToolRules {
     pub(crate) fn of(settings: Settings) -> Self {
         let catalog = crate::foundation::hotkey_bind::catalog(&settings);
-        Self {
-            settings,
-            catalog,
-            plugin: None,
-        }
+        Self::from_parts(settings, catalog)
     }
 
     /// 已经有设置和工具目录时（热键表一行一行算，`hotkeys::automation_state`）。
@@ -93,33 +91,44 @@ impl ToolRules {
             settings,
             catalog,
             plugin: None,
+            instance_id: None,
         }
     }
 
     /// 这段程序是插件带的（调用方的作者是插件）：照这一刻存着的权限表里那个插件的一行判（[`Self::for_plugin`]）。别的照旧。
     pub(crate) fn for_caller(self, caller: &Caller) -> Self {
-        match grants::plugin_of(caller) {
-            Some(plugin) => {
-                let plugin = plugin.to_string();
-                self.for_plugin(
-                    &plugin,
-                    kotone_core::permissions::store::table().into_table(),
-                )
-            }
-            None => self,
+        if grants::plugin_of(caller).is_none() {
+            return self;
         }
+        self.for_caller_in(caller, &kotone_core::permissions::store::table())
+    }
+
+    pub(super) fn for_caller_in(
+        self,
+        caller: &Caller,
+        table: &kotone_core::permissions::Table,
+    ) -> Self {
+        if let (Caller::Automation { id, .. }, Some(plugin)) = (caller, grants::plugin_of(caller)) {
+            self.for_instance(plugin, id, table.clone())
+        } else {
+            self
+        }
+    }
+
+    fn for_instance(self, plugin: &str, id: &str, table: kotone_core::permissions::Table) -> Self {
+        let mut rules = self.for_plugin(plugin, table);
+        rules.instance_id = Some(id.to_owned());
+        rules
     }
 
     /// 这条自动化是插件带的（实例）：照那个插件的一行判（这一刻存着的表）。别的照旧。
     pub(crate) fn for_automation(self, automation: &Automation) -> Self {
         match &automation.instance {
-            Some(instance) => {
-                let plugin = instance.plugin.clone();
-                self.for_plugin(
-                    &plugin,
-                    kotone_core::permissions::store::table().into_table(),
-                )
-            }
+            Some(instance) => self.for_instance(
+                &instance.plugin,
+                &automation.id,
+                kotone_core::permissions::store::table().into_table(),
+            ),
             None => self,
         }
     }
@@ -131,6 +140,7 @@ impl ToolRules {
         table: kotone_core::permissions::Table,
     ) -> Self {
         self.plugin = Some((plugin.to_string(), table));
+        self.instance_id = None;
         self
     }
 
@@ -159,11 +169,7 @@ impl ToolRules {
         capabilities: &kotone_core::catalog::CapabilityCatalog,
     ) -> Self {
         let catalog = crate::foundation::hotkey_bind::catalog_from(&settings, capabilities);
-        Self {
-            settings,
-            catalog,
-            plugin: None,
-        }
+        Self::from_parts(settings, catalog)
     }
 
     pub(crate) fn now(app: &AppHandle) -> Self {
@@ -183,8 +189,19 @@ impl ToolRules {
         tool: &str,
         confirmed: Option<&Confirmed>,
     ) -> Result<&ToolEntry, ToolState> {
-        let plugin = self.plugin.as_ref().map(|(p, t)| (p.as_str(), t));
+        let plugin = self
+            .plugin
+            .as_ref()
+            .map(|(p, t)| (p.as_str(), t, self.instance_id.as_deref()));
         self.entry_as(tool, confirmed, plugin)
+    }
+
+    pub(super) fn program_view(
+        &self,
+        entry: &ToolEntry,
+    ) -> Option<crate::plugins::host::builtin::ProgramView> {
+        let (plugin, table) = self.plugin.as_ref()?;
+        own_program_view(entry, plugin, table, self.instance_id.as_deref())
     }
 
     /// [`Self::entry`]，插件带的自动化照 `plugin`（插件 id、权限表）判。
@@ -192,15 +209,16 @@ impl ToolRules {
         &self,
         tool: &str,
         confirmed: Option<&Confirmed>,
-        plugin: Option<(&str, &kotone_core::permissions::Table)>,
+        plugin: Option<(&str, &kotone_core::permissions::Table, Option<&str>)>,
     ) -> Result<&ToolEntry, ToolState> {
         let Some(entry) = self.catalog.get(tool) else {
             return Err(self.missing(tool));
         };
-        program_callable(entry).map_err(ToolState::Blocked)?;
-        if let Some((plugin, table)) = plugin {
-            return plugin_tool_state(plugin, table, entry).map(|()| entry);
+        if let Some((plugin, table, id)) = plugin {
+            let projected = own_program_view(entry, plugin, table, id).is_some();
+            return plugin_tool_state(plugin, table, entry, projected).map(|()| entry);
         }
+        program_callable(entry).map_err(ToolState::Blocked)?;
         let policy = &self.settings.agent.permissions;
         let seen: Option<Vec<&str>> = confirmed
             .and_then(|map| map.get(tool))
@@ -298,7 +316,7 @@ impl ToolRules {
                         .entry_as(
                             &name,
                             Some(&automation.confirmed),
-                            Some((&instance.plugin, &table)),
+                            Some((&instance.plugin, &table, Some(&automation.id))),
                         )
                         .map_or_else(|state| state, |_| ToolState::Ready),
                     name,
@@ -394,12 +412,29 @@ fn plugin_uses(plugin: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// 只接受内置实例读取同一插件的工具。调用者、工具和投影函数三者都必须匹配。
+fn own_program_view(
+    entry: &ToolEntry,
+    plugin: &str,
+    table: &kotone_core::permissions::Table,
+    automation: Option<&str>,
+) -> Option<crate::plugins::host::builtin::ProgramView> {
+    let kotone_agent::catalog::Source::Plugin { plugin: owner } = &entry.source else {
+        return None;
+    };
+    if !entry.untrusted || owner != plugin || !table.plugin_automations.get(plugin)?.builtin {
+        return None;
+    }
+    crate::plugins::host::builtin::program_view(plugin, automation?, &entry.name)
+}
+
 /// 插件带的自动化调这个工具（ADR 067 第 3 期）：照那个插件的一行——只读的、内置插件的直接调；第三方动本机 / 动游戏 / 对外的要玩家
 /// 在插件页或「设置 → 权限」里确认过（确认记在那一行，副作用多了要重新确认）；没点过“好”的什么都调不了。
 fn plugin_tool_state(
     plugin: &str,
     table: &kotone_core::permissions::Table,
     entry: &ToolEntry,
+    projected: bool,
 ) -> Result<(), ToolState> {
     let caller = Caller::automation(
         format!("{plugin}.tool"),
@@ -408,7 +443,12 @@ fn plugin_tool_state(
         },
     );
     let empty = Value::Object(Default::default());
-    let request = kotone_agent::permissions::request(entry, &empty);
+    // program_standing 仍做完整的 program_callable 和权限检查；只把这次看到的结果按投影后的数据判断。
+    // 目录条目本身始终保留 untrusted，调用失败也仍然拿不到原始错误文本。
+    let mut request = kotone_agent::permissions::request(entry, &empty);
+    if projected {
+        request.untrusted = false;
+    }
     let seen = table.plugin_confirmed(plugin, &entry.name);
     match table.program_standing(&caller, &request, seen.as_deref(), true) {
         Standing::Run => Ok(()),

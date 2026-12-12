@@ -144,6 +144,13 @@ fn apply_update(
             next.assistant.validate()?;
             next.output.validate()?;
             next.radial_menu.validate()?;
+            super::hotkey_bind::validate_new_bindings(&previous, next, |id| {
+                if let Some(automation) = crate::automation::saved_get(id) {
+                    crate::automation::check_manual_binding(&automation)
+                        .map_err(|why| format!("配置项不合法：{why}"))?;
+                }
+                Ok(())
+            })?;
             // 新造成的热键冲突不让存（和别的热键、Esc、往游戏里按的键；已经冲突着、这次没动的不拦，ADR 040 D6）
             if let Some(error) = super::hotkey_table_cmd::new_conflict(
                 &previous,

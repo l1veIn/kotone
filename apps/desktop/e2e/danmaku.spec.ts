@@ -35,6 +35,7 @@ test("danmaku moves right to left at the configured speed without a plate or poi
   expect(second!.y).toBeLessThan(1080 * .25);
   await expect(page.locator(".stage")).toHaveCSS("pointer-events", "none");
   await expect(message(page)).toHaveCSS("pointer-events", "none");
+  await expect(message(page)).toHaveCSS("opacity", "1");
   await expect(message(page)).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(message(page)).toHaveCSS("box-shadow", "none");
   await expect(message(page)).toHaveCSS("white-space", "nowrap");
@@ -172,6 +173,7 @@ for (const cancel of [false, true]) {
       const bridge = {
         snapshotRequested: false,
         resolveSnapshot: (_payload: unknown) => {},
+        started: [] as number[],
         finished: [] as number[],
         send(payload: unknown) {
           const handler = listeners.get("kotone://danmaku");
@@ -196,6 +198,7 @@ for (const cancel of [false, true]) {
               bridge.snapshotRequested = true;
               return new Promise((resolve) => { bridge.resolveSnapshot = resolve; });
             }
+            if (command === "danmaku_started") bridge.started.push(args.id!);
             if (command === "finish_danmaku") bridge.finished.push(args.id!);
             return Promise.resolve(null);
           },
@@ -206,7 +209,7 @@ for (const cancel of [false, true]) {
     await page.waitForFunction(() => (window as Window & { nativeDanmakuTest: { snapshotRequested: boolean } }).nativeDanmakuTest.snapshotRequested);
     await page.evaluate((cancel) => {
       const bridge = (window as Window & { nativeDanmakuTest: { send(value: unknown): void; resolveSnapshot(value: unknown): void } }).nativeDanmakuTest;
-      const presentation = { id: 11, text: "正在滑动", startedAtMs: Date.now() - 2000, expiresAtMs: Date.now() + 60_000, speedPxPerSec: 160, fontSize: 32, topOffsetPx: 310, color: "#FFFFFF", emote: "none" };
+      const presentation = { id: 11, text: "正在滑动", startedAtMs: Date.now() - 2000, expiresAtMs: Date.now() + 60_000, speedPxPerSec: 160, fontSize: 32, opacityPercent: 37, topOffsetPx: 310, color: "#FFFFFF", emote: "none" };
       bridge.send(presentation);
       if (cancel) bridge.send(null);
       bridge.resolveSnapshot(cancel ? { ...presentation, id: 10, text: "旧快照" } : null);
@@ -217,12 +220,61 @@ for (const cancel of [false, true]) {
       await expect(message(page)).toHaveText("正在滑动");
       await expect(message(page)).toHaveAttribute("data-duration-ms", /\d/);
       await expect(message(page)).toHaveCSS("top", "310px");
+      await expect(message(page)).toHaveCSS("opacity", "0.37");
       await message(page).evaluate((element) => element.getAnimations()[0].finish());
       await expect(message(page)).toHaveCount(0);
       expect(await page.evaluate(() => (window as Window & { nativeDanmakuTest: { finished: number[] } }).nativeDanmakuTest.finished)).toEqual([11]);
     }
+    expect(await page.evaluate(() => (window as Window & { nativeDanmakuTest: { started: number[] } }).nativeDanmakuTest.started)).toEqual(cancel ? [] : [11]);
   });
 }
+
+test("opacity previews during a drag, saves on release and applies per message including the emote and outline", async ({ page }) => {
+  await page.goto("/#/settings?onboarding=never");
+  await openSettingsTab(page, "reply");
+  const slider = page.getByRole("slider", { name: "弹幕不透明度" });
+  const sample = page.getByTestId("danmaku-style-preview");
+  const saved = () => page.evaluate(async () => (await (await import("/src/lib/ipc.ts")).getSettings()).output.danmaku);
+  await expect(slider).toHaveValue("100");
+  await expect(slider).toHaveAttribute("min", "10");
+  await expect(slider).toHaveAttribute("max", "100");
+  await page.getByRole("button", { name: "弹幕表情加油", exact: true }).click();
+  await expect(sample.locator("img")).toHaveCount(1);
+  await slider.evaluate((element: HTMLInputElement) => {
+    element.value = "37";
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(sample).toHaveCSS("opacity", "0.37");
+  await expect(sample).not.toHaveCSS("text-shadow", "none");
+  await expect(page.getByTestId("danmaku-screen")).toHaveCSS("opacity", "1");
+  expect((await saved()).opacityPercent).toBe(100);
+  await slider.dispatchEvent("change");
+  await expect.poll(async () => (await saved()).opacityPercent).toBe(37);
+  await openElsewhere(page);
+  await openSettingsTab(page, "reply");
+  await expect(slider).toHaveValue("37");
+  await expect(sample).toHaveCSS("opacity", "0.37");
+
+  const config = await saved();
+  await page.goto("/#/overlay");
+  await expect(message(page)).toHaveCount(1);
+  await page.evaluate(async (config) => {
+    const { showDanmakuPreview } = await import("/src/lib/danmaku.ts");
+    const now = Date.now();
+    const item = { ...config, startedAtMs: now, expiresAtMs: now + 60_000 };
+    showDanmakuPreview([
+      { ...item, id: 2, track: 0, text: "当前设置" },
+      { ...item, id: 3, track: 1, text: "最低不透明度", opacityPercent: 10 },
+      { ...item, id: 4, track: 2, text: "旧快照", opacityPercent: undefined },
+    ]);
+  }, config);
+  await expect(message(page)).toHaveCount(3);
+  await expect(message(page).nth(0)).toHaveCSS("opacity", "0.37");
+  await expect(message(page).nth(0).locator("img")).toHaveCount(1);
+  await expect(message(page).nth(0)).not.toHaveCSS("text-shadow", "none");
+  await expect(message(page).nth(1)).toHaveCSS("opacity", "0.1");
+  await expect(message(page).nth(2)).toHaveCSS("opacity", "1");
+});
 
 test("appearance settings persist speed, font, exact top offset, color and built-in emote", async ({ page }, testInfo) => {
   await page.goto("/#/settings?onboarding=never");

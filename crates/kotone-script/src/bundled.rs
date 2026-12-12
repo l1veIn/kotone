@@ -118,6 +118,9 @@ pub struct Bundled {
     pub dependencies: Vec<PluginDependency>,
     /// 参数（键是 `automation.<插件>.<自动化>.<短名>`，ADR 073）。
     pub params: Vec<FieldSpec>,
+    /// 旧枚举拆成多个开关时，按玩家存过的选择初始化，未改过的沿用新默认值。
+    #[serde(skip)]
+    flags_from_choice: BTreeMap<String, LegacyChoice>,
     /// 运行的程序（说明后面那段）。
     pub body: String,
     /// 整个文件（给玩家和伙伴看）。
@@ -204,11 +207,20 @@ struct ParamDecl {
     #[serde(default)]
     show_if: Option<ShowIfDecl>,
     #[serde(default)]
+    from_choice: Option<LegacyChoice>,
+    #[serde(default)]
     group: Option<String>,
     #[serde(default = "yes")]
     common: bool,
     #[serde(default)]
     tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyChoice {
+    field: String,
+    equals: String,
 }
 
 #[derive(Deserialize)]
@@ -376,6 +388,23 @@ pub fn parse(
         }
         None => None,
     };
+    let mut flags_from_choice = BTreeMap::new();
+    for param in &header.params {
+        if let Some(old) = &param.from_choice {
+            if param.kind != FieldKind::Boolean
+                || !valid_param_id(&old.field)
+                || header.params.iter().any(|p| p.id == old.field)
+                || blank(&old.equals)
+                || chars(&old.equals) > MAX_LABEL_CHARS
+            {
+                return Err(format!(
+                    "参数 {}：from_choice 只用于把已移除的枚举选项转换成开关",
+                    param.id
+                ));
+            }
+            flags_from_choice.insert(param.id.clone(), old.clone());
+        }
+    }
     let params = params(&instance_id(plugin, &header.id), header.params)?;
     if body.trim().is_empty() || chars(body.trim()) > MAX_SOURCE_CHARS {
         return Err(format!(
@@ -413,6 +442,7 @@ pub fn parse(
         requires,
         dependencies: Vec::new(),
         params,
+        flags_from_choice,
         body,
         file: text.trim_start_matches('\u{FEFF}').replace("\r\n", "\n"),
     })
@@ -726,6 +756,20 @@ impl Instance {
     pub fn migrate(&mut self, version: &str, bundled: &Bundled) -> bool {
         let mut changed = false;
         let mut reset: Vec<String> = Vec::new();
+        // 旧参数接下来会删掉。已经设置过的新开关优先，下一次同步不会重新转换。
+        for (name, old) in &bundled.flags_from_choice {
+            if self.params.contains_key(name)
+                || self.param_kinds.get(&old.field) != Some(&FieldKind::Enum)
+            {
+                continue;
+            }
+            if let Some(choice) = self.params.get(&old.field).and_then(Value::as_str) {
+                let enabled = choice == old.equals;
+                self.params.insert(name.clone(), Value::Bool(enabled));
+                self.param_kinds.insert(name.clone(), FieldKind::Boolean);
+                changed = true;
+            }
+        }
         let names: Vec<String> = self.params.keys().cloned().collect();
         for name in names {
             let field = bundled.params.iter().find(|f| f.short() == name);
@@ -1035,6 +1079,39 @@ mod tests {
         assert_eq!(spec.default, Some(json!("line")));
         let checked = crate::library::validate_args(&[spec], &Map::new()).unwrap();
         assert_eq!(checked["how"], "line");
+    }
+
+    #[test]
+    fn from_choice_only_initializes_new_flags_from_saved_retired_options() {
+        let header = r#"[[params]]
+id = "speak"
+type = "boolean"
+label = "朗读"
+description = "念出提醒"
+default = true
+from_choice = { field = "how", equals = "say" }"#;
+        let parse_flag = |header: &str| parse("farm", "a", &with_header(header), true);
+        let v2 = parse_flag(header).unwrap();
+        for bad in [
+            header.replace("boolean", "string"),
+            header.replace("field = \"how\"", "field = \"speak\""),
+            header.replace("equals = \"say\"", "equals = \"\""),
+        ] {
+            assert!(parse_flag(&bad).unwrap_err().contains("from_choice"));
+        }
+        let mut player = Instance::new("farm", "1", &v2);
+        player.migrate("2", &v2);
+        assert!(player.params.is_empty());
+        player.params.insert("how".into(), json!("line"));
+        player.param_kinds.insert("how".into(), FieldKind::Enum);
+        assert!(player.migrate("2", &v2));
+        assert_eq!(player.values(&v2)["speak"], false);
+        assert!(!player.params.contains_key("how"));
+        player
+            .set_params(&v2, json!({"speak":true}).as_object().unwrap())
+            .unwrap();
+        assert!(!player.migrate("2", &v2));
+        assert_eq!(player.values(&v2)["speak"], true);
     }
 
     #[test]

@@ -135,7 +135,9 @@
         {#if view.fields.length}<span data-testid="plugin-automation-values">{form.fields.map((f) => {
           const short = f.key.split(".").pop() ?? f.key;
           const value = view.values[short];
-          return m.auto_plugin_value({ label: f.label, value: typeof value === "string" ? (f.optionLabels?.[value] ?? value) : JSON.stringify(value ?? "") });
+          const shown = typeof value === "boolean" ? (value ? m.system_config_search_on() : m.system_config_search_off())
+            : typeof value === "string" ? (f.optionLabels?.[value] ?? value) : String(value ?? "");
+          return m.auto_plugin_value({ label: f.label, value: shown });
         }).join(listSeparator())}</span>{/if}
       </p>
       {#if view.blocked}

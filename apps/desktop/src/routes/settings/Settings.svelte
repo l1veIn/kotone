@@ -5,6 +5,7 @@
    * 共享 settingsStore / toast（lib/stores/ui.ts）；IPC 全部走 lib/ipc.ts。
    */
   import { onDestroy, onMount, tick } from "svelte";
+  import { MonitorOff, X } from "@lucide/svelte";
   import { listen } from "@tauri-apps/api/event";
   import {
     getSettings,
@@ -360,15 +361,13 @@
     return () => unlisten?.();
   });
 
-  // 独占全屏下后端会拦截浮窗显示，并发送持久到共享 store 的提示事件。
+  // 游戏里不能抢焦点。提示保留到玩家回到主窗口，关闭后本次运行不再提醒。
+  let fullscreenDismissed = $state(false);
   // 监听放在设置根组件，不依赖用户当时是否停留在「通用」分页。
   onMount(() => {
     if (!isTauri) return;
-    let unlisten: (() => void) | undefined;
-    void listen("kotone://fullscreen-warning", () => fullscreenWarningStore.set(true)).then(
-      (un) => (unlisten = un),
-    );
-    return () => unlisten?.();
+    const stop = listen("kotone://fullscreen-warning", () => fullscreenWarningStore.set(true));
+    return () => { void stop.then((unlisten) => unlisten()); };
   });
 </script>
 
@@ -380,6 +379,18 @@
   <!-- 自绘标题栏（decorations:false）：侧边栏开关 + 本地识别状态（只在用本地识别时）+ 窗口控制 -->
   <Titlebar onOpenAsrSettings={() => openAdvanced("models", "models-asr")} onToggleSidebar={toggleSidebar}
     brandWidth={narrow ? "auto" : rail ? "3.5rem" : "14.75rem"} />
+  {#if $fullscreenWarningStore && !fullscreenDismissed && !loading && !onboarding}
+    <div class="flex shrink-0 items-center gap-2 border-y border-warning/25 bg-warning/10 px-4 py-1.5 text-xs leading-relaxed"
+      data-testid="fullscreen-overlay-warning">
+      <MonitorOff class="size-4 shrink-0 text-warning" aria-hidden="true" />
+      <span role="status" class="min-w-0 flex-1">{m.shell_fullscreen_overlay_warning()}</span>
+      <button type="button" aria-label={m.shell_fullscreen_overlay_dismiss()} title={m.shell_fullscreen_overlay_dismiss()}
+        class="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-warning/15 hover:text-foreground"
+        onclick={() => (fullscreenDismissed = true)}>
+        <X class="size-4" aria-hidden="true" />
+      </button>
+    </div>
+  {/if}
   <div class="relative flex min-h-0 flex-1 overflow-hidden">
   {#if !narrow}
     <AppSidebar {page} {chatActive} {rail} onNavigate={navigate} onOpenChat={() => openChat()} onOpenRole={openRole} />

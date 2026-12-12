@@ -1,8 +1,5 @@
 //! 弹幕（ADR 061；ADR 074 起是覆盖层穿透层上的 `danmaku` 图层）：从右往左飘的一行字，画在整块屏幕大的透明、点击穿透的
-//! 穿透层（[`super::PASSTHROUGH`]）顶上。全局只有一个弹幕位置
-//! （[`Slot`]）：投递的弹幕（只出弹幕的、语音 + 弹幕的、说不出来改弹幕的）一次一条、飘完再下一条，照以前。弹幕不出声，
-//! 不排说话队列：语音 + 弹幕的那句念完就让出说话队列，弹幕接着飘、占着弹幕位置。她边生成边念时的弹幕
-//! （[`show`]）照以前直接换掉正在飘的那条。
+//! 穿透层（[`super::PASSTHROUGH`]）顶上。多轨异步播放，入队即返回。诊断按编号关联投递和前端开始动画的回执。
 //!
 //! 这里不碰任何业务（谁说的、她的设置）：样子由调用方给（[`Style`]）。穿透层的显隐（这一层有没有内容）、铺在哪块屏、
 //! 那条道让开避让区都交给覆盖层（[`super`]）；“停下”经覆盖层的 `clear_transient()` 调 [`clear`] 清屏。原来在
@@ -33,6 +30,7 @@ pub struct DanmakuPresentation {
     expires_at_ms: u64,
     speed_px_per_sec: u32,
     font_size: u32,
+    opacity_percent: u32,
     top_offset_px: u32,
     color: String,
     emote: String,
@@ -40,11 +38,12 @@ pub struct DanmakuPresentation {
     track: u8,
 }
 
-/// 弹幕的样子（速度、字号、位置、颜色、表情）。
+/// 弹幕的样子（速度、字号、不透明度、位置、颜色、表情）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Style {
     pub speed_px_per_sec: u32,
     pub font_size: u32,
+    pub opacity_percent: u32,
     pub top_offset_px: u32,
     pub color: String,
     pub emote: String,
@@ -194,13 +193,43 @@ fn pick_track(active: &[DanmakuPresentation]) -> u8 {
     best_track
 }
 
-/// 立刻发一条弹幕（多轨并发、发后即忘，不阻塞调用方），返回它的编号。
-/// 独占全屏的游戏上显示不了；轨道压到避让区时自动向下挪（[`super::lane_offset`]）。
-pub fn enqueue(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
+const FULLSCREEN: &str = "独占全屏游戏无法使用弹幕提醒，请切换为无边框全屏或窗口化，或使用语音提醒";
+const CANCELLED: &str = "提醒已取消";
+
+/// 只记内部运行编号和预定义原因。消息、调用方名称、系统错误详情都不进这条日志。
+fn diagnostic(run: Option<&str>, via: &'static str, result: &Result<u64, String>) -> String {
+    let run = run
+        .and_then(|id| id.strip_prefix("run-"))
+        .and_then(|id| id.parse::<u64>().ok())
+        .map_or_else(|| "-".into(), |n| format!("run-{n}"));
+    let status = match result {
+        Ok(id) => format!("queued id={id}"),
+        Err(e) if e == FULLSCREEN => "blocked reason=exclusive_fullscreen".into(),
+        Err(e) if e == CANCELLED => "cancelled".into(),
+        Err(e) if e == "弹幕窗口不可用" || e == "弹幕不可用" => {
+            "blocked reason=unavailable".into()
+        }
+        Err(_) => "failed reason=overlay".into(),
+    };
+    format!("danmaku: run={run} via={via} {status}")
+}
+
+/// 立刻发一条弹幕。入队、界面播放、玩家实际看到是三个不同阶段。
+pub(crate) fn enqueue(
+    app: &AppHandle,
+    text: &str,
+    style: &Style,
+    run: Option<&str>,
+    via: &'static str,
+) -> Result<u64, String> {
+    let result = try_enqueue(app, text, style);
+    kotone_core::log::log(&diagnostic(run, via, &result));
+    result
+}
+
+fn try_enqueue(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
     if super::exclusive_fullscreen() {
-        return Err(
-            "独占全屏游戏无法使用弹幕提醒，请切换为无边框全屏或窗口化，或使用语音提醒".into(),
-        );
+        return Err(FULLSCREEN.into());
     }
     let overlay = state(app).ok_or("弹幕不可用")?;
     let window = app
@@ -229,6 +258,7 @@ pub fn enqueue(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String
             expires_at_ms: started_at_ms + LIFETIME.as_millis() as u64,
             speed_px_per_sec: style.speed_px_per_sec,
             font_size: style.font_size,
+            opacity_percent: style.opacity_percent,
             top_offset_px,
             color: style.color.clone(),
             emote: style.emote.clone(),
@@ -251,7 +281,7 @@ pub fn enqueue(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String
 
 /// 显示一条弹幕（兼容旧入口，直接走多轨非阻塞入队）。
 pub fn show(app: &AppHandle, text: &str, style: &Style) -> Result<u64, String> {
-    enqueue(app, text, style)
+    enqueue(app, text, style, None, "stream")
 }
 
 /// 收起这一条（已经不在屏上就什么都不做）。注意：先释放 `active` 锁再操作图层与事件，避免锁序风险。
@@ -374,11 +404,14 @@ pub async fn deliver(
     text: &str,
     style: &Style,
     cancel: &CancellationToken,
+    run: Option<&str>,
+    via: &'static str,
 ) -> Result<(), String> {
     if cancel.is_cancelled() {
-        return Err("提醒已取消".into());
+        kotone_core::log::log(&diagnostic(run, via, &Err(CANCELLED.into())));
+        return Err(CANCELLED.into());
     }
-    enqueue(app, text, style).map(|_| ())
+    enqueue(app, text, style, run, via).map(|_| ())
 }
 
 /// 投递被丢下（取消、停下、调用方不等了）：它显示的那条也收起。
@@ -392,6 +425,23 @@ impl Drop for HideOnDrop {
     fn drop(&mut self) {
         hide(&self.app, self.id);
     }
+}
+
+#[tauri::command]
+pub fn danmaku_started(app: AppHandle, window: tauri::WebviewWindow, id: u64) {
+    if window.label() != super::PASSTHROUGH {
+        return;
+    }
+    let Some(overlay) = state(&app) else { return };
+    let active = overlay.danmaku.active.lock().unwrap();
+    let Some(item) = active.iter().find(|p| p.id == id) else {
+        return;
+    };
+    let elapsed = now_ms().saturating_sub(item.started_at_ms);
+    drop(active);
+    kotone_core::log::log(&format!(
+        "danmaku: id={id} animation_started delay_ms={elapsed}"
+    ));
 }
 
 #[tauri::command]
@@ -418,6 +468,20 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn diagnostics_link_runs_to_animation_ids_without_logging_private_data() {
+        assert_eq!(
+            diagnostic(Some("run-303"), "fallback_expired", &Ok(44)),
+            "danmaku: run=run-303 via=fallback_expired queued id=44"
+        );
+        assert!(diagnostic(None, "direct", &Err(FULLSCREEN.into()))
+            .ends_with("blocked reason=exclusive_fullscreen"));
+        assert_eq!(
+            diagnostic(Some("run-1\nprivate"), "direct", &Err("private".into())),
+            "danmaku: run=- via=direct failed reason=overlay"
+        );
+    }
 
     /// 一次一条：第二条等第一条让出位置；等着的也算“正在输出”；清屏停的是拿着位置的那条；取消就不等了。
     #[tokio::test]
@@ -466,6 +530,7 @@ mod tests {
                 expires_at_ms: 61_000,
                 speed_px_per_sec: 160,
                 font_size: 32,
+                opacity_percent: 100,
                 top_offset_px: 120,
                 color: "#FFFFFF".into(),
                 emote: "none".into(),

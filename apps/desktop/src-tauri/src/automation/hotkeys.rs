@@ -19,6 +19,35 @@ use kotone_script::upgrade::two_kinds_of_hotkeys;
 
 use super::{ToolRules, ToolState};
 
+/// 插件只声明了事件入口：事件数据由宿主提供，手动绑定没有那些字段。
+/// 同时声明热键或定时的程序本来就支持无事件运行。玩家自己的程序也仍可在多个入口复用。
+pub(super) fn requires_event(automation: &Automation) -> bool {
+    automation
+        .instance
+        .as_ref()
+        .is_some_and(|i| i.hotkey.is_none())
+        && automation.schedule.is_none()
+        && automation
+            .on
+            .as_ref()
+            .is_some_and(|on| on.as_event().is_some())
+}
+
+pub(crate) fn check_manual_binding(automation: &Automation) -> Result<(), String> {
+    if requires_event(automation) {
+        return Err(format!(
+            "「{}」需要游戏事件才能运行。请选择支持手动触发的自动化。",
+            automation.name
+        ));
+    }
+    Ok(())
+}
+
+/// 关着的自动化仍然不抢热键。轮盘能显示具体原因，区分插件关闭和其中一条自动化关闭。
+pub(crate) fn manual_off_reason(id: &str) -> Option<String> {
+    super::saved_get(id).and_then(|a| super::instance_runs(&a).err())
+}
+
 /// 运行一条自动化（`id`）的热键能不能按（[`automation_state`]）；没有这条自动化为 None。
 pub(crate) fn saved_hotkey_state(
     settings: &Settings,
@@ -50,6 +79,9 @@ pub(super) fn automation_state_in(rules: &ToolRules, automation: &Automation) ->
         if !instance.enabled || instance.blocked.is_some() {
             return CustomState::Off;
         }
+    }
+    if let Err(reason) = check_manual_binding(automation) {
+        return CustomState::Blocked(reason);
     }
     let Ok(tools) = tools_called(automation.action.source()) else {
         return CustomState::Ready;

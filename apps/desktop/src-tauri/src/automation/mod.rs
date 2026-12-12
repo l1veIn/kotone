@@ -47,7 +47,9 @@ pub use dispatch::{
     start, start_schedules, ProgramRequest,
 };
 // 热键碰到自动化的那两处（地基只调这两个函数，不碰自动化的 crate）
-pub(crate) use hotkeys::{hotkeys_to_automations_in, saved_hotkey_state};
+pub(crate) use hotkeys::{
+    check_manual_binding, hotkeys_to_automations_in, manual_off_reason, saved_hotkey_state,
+};
 pub use live::{LaunchesClosed, Programs};
 pub use on_event::start as start_triggers;
 pub use on_when::start as start_state_triggers;

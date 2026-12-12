@@ -61,6 +61,7 @@ export function bundledInstance(file: string, plugin: { id: string; name: string
       ...pick(p, ["options", "min", "max", "default"]) })),
     action: { kind: "program", source: body },
     on: on?.event ? { ...base.on, event: on.event } : null,
+    requiresEvent: !!on?.event && !hotkey && !header.schedule,
     instance: {
       ...base.instance,
       plugin: plugin.id, pluginName: plugin.name, automation: id, pluginVersion: plugin.version,

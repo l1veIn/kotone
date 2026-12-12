@@ -100,7 +100,7 @@ const DIFFERENT: &[(&str, &str)] = &[
     ),
     (
         ITEM,
-        "同一帧几件：以前并成一行一句，现在一件一行（一行字更多），说的几句由说话队列用“；”并成一句；过时了改弹幕的那句和已经显示的一行重复",
+        "同一帧几件：每件各留一条聊天记录。自己、队友和敌方的提醒方式相同，跟随全局或指定输出，不额外弹出悬浮行",
     ),
     (
         OBJECTIVE,
@@ -188,12 +188,15 @@ pub(super) struct LolHost {
     clock: Mutex<u64>,
     out: Mutex<Vec<Out>>,
     live: Mutex<Live>,
+    scan: Mutex<Option<ToolReply>>,
 }
 
 /// 假的这一局（程序里 `state("lol")` 读到的：阶段、这局的编号、现在的游戏时间；第 4 步 8d-3 以前“资源刷新提醒”调 `lol.match`）。
 #[derive(Debug, Clone, Default)]
 struct Live {
     game_id: i64,
+    /// 不指定时用仅语音，和冻结样例对照。
+    delivery: Option<(bool, bool)>,
     /// 触发那一刻的游戏时间。
     start: f64,
     /// 程序跑到第几毫秒时这局结束了（之后状态表的阶段是结算）。
@@ -284,8 +287,14 @@ impl ScriptHost for LolHost {
     fn mouse(&self, _: MouseAction) -> Result<(), String> {
         Err("测试不点鼠标".into())
     }
-    fn say(&self, say: &Say, _: bool) -> Result<(), String> {
+    fn default_delivery(&self) -> (bool, bool) {
+        self.live.lock().unwrap().delivery.unwrap_or((true, false))
+    }
+    fn say(&self, say: &Say, danmaku: bool) -> Result<(), String> {
         let at = self.now();
+        if danmaku {
+            self.danmaku(&say.text)?;
+        }
         self.out.lock().unwrap().push(Out::Said(
             at,
             say.text.clone(),
@@ -319,8 +328,11 @@ impl ScriptHost for LolHost {
             .push(Out::Asked(at, text.to_string()));
         Ok(true)
     }
-    /// 这几条自动化不调工具（“资源刷新提醒”第 4 步 8d-3 起改读状态表，以前调 `lol.match`）。
+    /// 只有手动识别会调工具，每次触发仅允许读一帧。
     fn tool(&self, name: &str, _: &Value) -> Result<ToolReply, String> {
+        if name == "lol.augment_scan" {
+            return Ok(self.scan.lock().unwrap().take().expect("只识别一次"));
+        }
         Err(format!("不调 {name}"))
     }
     /// 英雄联盟插件的状态表（每秒一份，ADR 075；字段照插件清单 `[state]`）：对局中是阶段、这局的编号、现在的游戏时间（取整），
@@ -681,9 +693,13 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                         assert_eq!(tone, Some(wanted), "{name} {case} {at}：{l}");
                     }
                 }
-                // 以前不出声的（只有队友、你自己的成装）现在也不出声；以前出声的现在至少说一句
+                // 出装提醒按玩家选择的输出方式，己方普通成装也说。
                 let speaking = outs.iter().filter(|o| !said(o).is_empty()).count();
-                assert_eq!(speaking > 0, !voice.is_empty(), "{name} {case} {at}");
+                if name == ITEM {
+                    assert_eq!(speaking, outs.len(), "{name} {case} {at}");
+                } else {
+                    assert_eq!(speaking > 0, !voice.is_empty(), "{name} {case} {at}");
+                }
                 continue;
             }
             let out = outs[0];
@@ -704,7 +720,13 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
             );
             let spoken = said(out);
             let ways = voices(push);
-            if ways.is_empty() {
+            if ways.is_empty() && name == ITEM {
+                let event = events_of[&(case.clone(), at.to_bits())][0];
+                assert_eq!(event.data["kind"], "completed");
+                assert_ne!(event.data["team"], "enemy");
+                assert_eq!(spoken.len(), 1);
+                assert_eq!((spoken[0].2, spoken[0].3, spoken[0].4), (0, 5, false));
+            } else if ways.is_empty() {
                 assert!(spoken.is_empty(), "{name} {case} {at}：以前不说");
             } else {
                 assert_eq!(spoken.len(), 1, "{name} {case} {at}");
@@ -721,7 +743,11 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                     urgency_of(priority)
                 };
                 assert_eq!(*urgency, wanted, "{name} {case} {at}");
-                assert_eq!((*expires, *fallback), (5, true), "{name} {case} {at}");
+                assert_eq!(
+                    (*expires, *fallback),
+                    (5, name != ITEM),
+                    "{name} {case} {at}"
+                );
             }
             assert!(danmakus(out).is_empty());
             matched += 1;
@@ -963,9 +989,7 @@ fn first(events: &[Frozen], case: &str, kind: &str, pick: impl Fn(&Value) -> boo
         .clone()
 }
 
-/// 出成装了的参数：只报关键装备（`scope = key`）时成装不报、关键装备和重伤照报；只报对面（`whose = enemy`）时队友和你自己的不报；
-/// 交付方式（`delivery`，管要说的那些）：弹幕只出一条弹幕（不说、不留一行），只一行就只一行；不出声的（你自己、队友的成装）
-/// 照样只显示一行。默认（每件、双方、说 + 一行）和以前一样。
+/// 归属只影响选中哪些事件，输出方式对全部选中的事件一视同仁。
 #[test]
 fn enemy_item_params_change_what_is_reported_and_how() {
     let rig = rig();
@@ -985,43 +1009,113 @@ fn enemy_item_params_change_what_is_reported_and_how() {
     let mine = first(&events, "rift-completed-items", &kind("item"), |d| {
         d["me"] == true
     });
+    let mut teammate = mine.clone();
+    teammate.data["me"] = json!(false);
+    let cases = [&teammate, &mine, &completed];
     let defaults = rig.auto(ITEM);
-    for e in [&completed, &key_item, &grievous, &mine] {
-        assert_eq!(lines(&LolHost::on(&defaults, e).unwrap()).len(), 1);
+    let params = &defaults.instance.as_ref().unwrap().values;
+    assert_eq!(params["delivery"], "default");
+    for name in ["include_allies", "include_self", "include_enemies"] {
+        assert_eq!(params[name], true);
     }
-    assert_eq!(said(&LolHost::on(&defaults, &completed).unwrap()).len(), 1);
-    assert!(
-        said(&LolHost::on(&defaults, &mine).unwrap()).is_empty(),
-        "你自己的成装只显示一行"
-    );
+    for (mode, global, expected) in [
+        ("default", (true, false), (true, false)),
+        ("default", (false, true), (false, true)),
+        ("default", (true, true), (true, true)),
+        ("say", (false, true), (true, false)),
+        ("danmaku", (true, false), (false, true)),
+        ("both", (false, true), (true, true)),
+        ("line", (true, true), (false, false)),
+    ] {
+        let auto = rig.with(ITEM, json!({"delivery": mode}));
+        for event in cases.into_iter().chain([&key_item, &grievous]) {
+            let (out, _) =
+                LolHost::on_with(&auto, event, |live| live.delivery = Some(global)).unwrap();
+            assert_eq!(lines(&out).len(), 1, "{mode} {out:?}");
+            assert!(matches!(&out[0], Out::Card(_, card) if card.hide_floating));
+            assert_eq!(said(&out).len(), usize::from(expected.0), "{mode} {out:?}");
+            assert_eq!(
+                danmakus(&out).len(),
+                usize::from(expected.1),
+                "{mode} {out:?}"
+            );
+            assert!(said(&out).iter().all(|s| !s.4), "{mode} 不应额外兜底");
+            if expected == (true, true) {
+                assert_eq!(danmakus(&out)[0], said(&out)[0].1);
+            }
+        }
+    }
+    // 包括三项全关、全开和所有子集。只发弹幕时，自己和队友的普通成装也要发。
+    for mask in 0..8 {
+        let auto = rig.with(
+            ITEM,
+            json!({
+                "delivery":"danmaku",
+                "include_allies": mask & 1 != 0,
+                "include_self": mask & 2 != 0,
+                "include_enemies": mask & 4 != 0
+            }),
+        );
+        for (i, event) in cases.iter().enumerate() {
+            let out = LolHost::on(&auto, event).unwrap();
+            if mask & (1 << i) == 0 {
+                assert!(out.is_empty(), "{mask} {i} {out:?}");
+            } else {
+                assert_eq!(danmakus(&out), [lines(&out)[0].1.clone()]);
+            }
+        }
+    }
 
-    let key_only = rig.with(ITEM, json!({"scope": "key"}));
+    let key_only = rig.with(ITEM, json!({"scope":"key", "delivery":"say"}));
     assert!(LolHost::on(&key_only, &completed).unwrap().is_empty());
     assert!(LolHost::on(&key_only, &mine).unwrap().is_empty());
     assert_eq!(lines(&LolHost::on(&key_only, &key_item).unwrap()).len(), 1);
     assert_eq!(said(&LolHost::on(&key_only, &grievous).unwrap()).len(), 1);
+}
 
-    let enemy_only = rig.with(ITEM, json!({"scope": "every", "whose": "enemy"}));
-    assert!(LolHost::on(&enemy_only, &mine).unwrap().is_empty());
-    assert_eq!(
-        lines(&LolHost::on(&enemy_only, &completed).unwrap()).len(),
-        1
-    );
-
-    let danmaku = rig.with(ITEM, json!({"whose": "all", "delivery": "danmaku"}));
-    let out = LolHost::on(&danmaku, &completed).unwrap();
-    let plain = LolHost::on(&defaults, &completed).unwrap();
-    assert_eq!(danmakus(&out), [lines(&plain)[0].1.clone()]);
-    assert!(lines(&out).is_empty() && said(&out).is_empty());
-    // 8b-1 审查：不出声的（你自己、队友的成装）不管怎么提醒都只显示一行，不出弹幕
-    let out = LolHost::on(&danmaku, &mine).unwrap();
-    assert_eq!(lines(&out), lines(&LolHost::on(&defaults, &mine).unwrap()));
-    assert!(danmakus(&out).is_empty() && said(&out).is_empty());
-
-    let line_only = rig.with(ITEM, json!({"delivery": "line"}));
-    let out = LolHost::on(&line_only, &completed).unwrap();
-    assert_eq!(lines(&out), lines(&plain));
-    assert!(said(&out).is_empty() && danmakus(&out).is_empty());
+#[test]
+fn old_item_choices_migrate_once_and_missing_delivery_follows_global() {
+    for (whose, delivery) in [
+        ("all", Some("say")),
+        ("enemy", Some("danmaku")),
+        ("all", Some("line")),
+        ("enemy", None),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("automations.json");
+        let mut params = json!({"scope":"key", "whose":whose});
+        let mut kinds = json!({"scope":"enum", "whose":"enum"});
+        if let Some(mode) = delivery {
+            params["delivery"] = json!(mode);
+            kinds["delivery"] = json!("enum");
+        }
+        let saved = json!({
+            "version":1, "nextId":1, "automations":[],
+            "instances":[{"plugin":LOL,"automation":ITEM,"enabled":false,
+                "pluginVersion":"0.2.0","params":params,"paramKinds":kinds}]
+        });
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let library = AutomationLibrary::open(file.clone()).unwrap();
+        let item = synced(&library, &on(), ITEM);
+        let view = item.instance.unwrap();
+        assert!(!view.enabled);
+        assert_eq!(view.values["scope"], "key");
+        assert_eq!(view.values["delivery"], delivery.unwrap_or("default"));
+        assert_eq!(view.values["include_enemies"], true);
+        assert_eq!(view.values["include_allies"], whose == "all");
+        assert_eq!(view.values["include_self"], whose == "all");
+        assert!(library.changed_params()[&instance(ITEM)]
+            .get("whose")
+            .is_none());
+        let change = json!({"include_self": whose != "all"});
+        library
+            .set_instance(&item.id, None, change.as_object())
+            .unwrap();
+        let reopened = AutomationLibrary::open(file).unwrap();
+        let next = synced(&reopened, &on(), ITEM).instance.unwrap();
+        assert_eq!(next.values["include_self"], whose != "all");
+        assert_eq!(next.values["include_allies"], whose == "all");
+    }
 }
 
 /// 出装提醒说的那一句多要紧（玩家 2026-12-05 定，第 11a 期）：关键装备（复活甲、中娅、水银……，`kind = key`）和第一次出重伤
@@ -1973,6 +2067,185 @@ fn card_automation_params_change_what_they_do() {
     let silent = LolHost::on(&rig.with(AUGMENT, json!({"speak": false})), &event).unwrap();
     assert!(said(&silent).is_empty());
     assert_eq!(cards(&silent), cards(&spoken), "卡片照放");
+}
+
+#[test]
+fn manual_bindings_require_an_entry_point_without_event_data() {
+    use super::hotkeys::{automation_state_in, check_manual_binding};
+    use kotone_core::hotkey_custom::CustomState;
+    let rig = rig();
+    let event = rig.auto(AUGMENT);
+    let scan = rig.auto("augment-scan");
+    let caller = Caller::automation(&scan.id, super::program::author_of(&scan));
+    let rules = super::ToolRules::of(on()).for_caller_in(&caller, &table());
+    assert_eq!(super::automation_json(&event, false)["requiresEvent"], true);
+    assert_eq!(super::automation_json(&scan, false)["requiresEvent"], false);
+    assert!(
+        matches!(automation_state_in(&rules, &event), CustomState::Blocked(why) if why.contains("游戏事件"))
+    );
+    assert_eq!(automation_state_in(&rules, &scan), CustomState::Ready);
+    let mut settings = on();
+    settings
+        .plugins
+        .get_mut(LOL)
+        .unwrap()
+        .sources
+        .insert("stats".into(), false);
+    let off = super::ToolRules::of(settings).for_caller_in(&caller, &table());
+    assert!(
+        matches!(automation_state_in(&off, &scan), CustomState::Blocked(why) if why.contains("统计"))
+    );
+
+    let mut both = event.clone();
+    both.instance.as_mut().unwrap().hotkey = scan.instance.unwrap().hotkey;
+    check_manual_binding(&both).unwrap();
+    let mut timed = event.clone();
+    timed.schedule = Some(serde_json::from_value(json!({"cron":"@daily"})).unwrap());
+    check_manual_binding(&timed).unwrap();
+    let mut state = event.clone();
+    state.on =
+        Some(serde_json::from_value(json!({"state":"lol","when":"true","enabled":true})).unwrap());
+    check_manual_binding(&state).unwrap();
+    let mut custom = event;
+    custom.instance = None;
+    check_manual_binding(&custom).unwrap();
+}
+
+#[test]
+fn manual_augment_scan_reports_failures_and_shows_a_card_on_success() {
+    use super::program::{program_reply, program_tool, Waited};
+    use crate::foundation::catalog::Reply;
+    use kotone_core::hotkey_hold::{Press, ThisKey};
+    let rig = rig();
+    let scan = rig.auto("augment-scan");
+    let caller = Caller::automation(&scan.id, super::program::author_of(&scan));
+    let source = program(&scan);
+    let prepare = |by: &Caller, permission: &Table| {
+        super::prepare(
+            super::ProgramRequest {
+                name: &scan.name,
+                source: &source,
+                automation_id: Some(scan.id.clone()),
+                args: Map::new(),
+            },
+            Some(&scan.confirmed),
+            super::Cause::hotkey(ThisKey::pressed_now(Press::Tap)),
+            by,
+            true,
+            super::ToolRules::of(on()),
+            permission,
+            || Err("扫描工具自行检查游戏画面".into()),
+        )
+    };
+    prepare(&caller, &table()).unwrap();
+    for other in [
+        Caller::automation(&scan.id, Author::Player),
+        Caller::automation("lol.other", super::program::author_of(&scan)),
+        Caller::automation(
+            &scan.id,
+            Author::Plugin {
+                id: "another".into(),
+            },
+        ),
+    ] {
+        assert!(
+            prepare(&other, &table()).is_err(),
+            "不应把卡片交给 {other:?}"
+        );
+    }
+    let mut third = table();
+    third.plugin_automations.get_mut(LOL).unwrap().builtin = false;
+    assert!(prepare(&caller, &third).is_err());
+    let rules = super::ToolRules::of(on()).for_caller_in(&caller, &table());
+    let entry = program_tool(
+        &kotone_script::library::tools_called(&source).unwrap(),
+        &rules,
+        "lol.augment_scan",
+        Some(&scan.confirmed),
+    )
+    .unwrap();
+    assert!(entry.untrusted, "普通程序仍然拿不到外部文本");
+    let project = |data: Value| {
+        // 插件桥的真实返回形状：有卡片时 structuredContent 就是卡片，失败时只有 JSON 文字。
+        let reply = match data.get("card") {
+            Some(card) => Reply {
+                content: json!(format!("推荐摘要\n{data}")),
+                structured: Some(card.clone()),
+            },
+            None => Reply {
+                content: json!(data.to_string()),
+                structured: None,
+            },
+        };
+        program_reply(
+            &entry.name,
+            entry.untrusted,
+            rules.program_view(&entry),
+            Waited::Done(Ok(reply)),
+            |_| {},
+        )
+        .unwrap()
+    };
+    let run = |reply, speak| {
+        let host = Arc::new(LolHost::default());
+        *host.scan.lock().unwrap() = Some(reply);
+        let args = kotone_script::library::validate_args(
+            &scan.params,
+            json!({"speak":speak}).as_object().unwrap(),
+        )
+        .unwrap();
+        let report = kotone_script::run_with_args(
+            &program(&scan),
+            &args,
+            host.clone() as Arc<dyn ScriptHost>,
+            Limits::default(),
+            Cancel::default(),
+        );
+        assert_eq!(report.outcome, Outcome::Finished, "{report:?}");
+        assert!(host.scan.lock().unwrap().is_none());
+        let out = host.out.lock().unwrap().clone();
+        out
+    };
+    for (reply, expected) in [
+        (ToolReply::Failed("无权访问".into()), "无权访问"),
+        (project(json!({"status":"ocr_missing"})), "下载"),
+        (project(json!({"status":"client_disabled"})), "读客户端数据"),
+        (
+            ToolReply::Value(json!({"status":"not_found","reason":"未看到选择界面"})),
+            "未看到",
+        ),
+        (
+            ToolReply::Value(json!({"status":"disabled","reason":"请打开网上统计"})),
+            "网上统计",
+        ),
+    ] {
+        let out = run(reply, false);
+        assert!(lines(&out)[0].1.contains(expected));
+        assert!(said(&out).is_empty() && cards(&out).is_empty());
+    }
+    let out = run(ToolReply::Failed("长错误\n".repeat(50)), true);
+    assert!(lines(&out)[0].1.chars().count() <= 40);
+    assert_eq!(said(&out).len(), 1);
+    let result = project(json!({
+        "status":"ok", "text":"不可透传", "speak":"不可透传", "ocr":"不可透传",
+        "championId":1, "card":{"champion":{"id":1, "short":"安妮"},
+            "source":"aramhex","ended":false,"best":1,"count":3,"slots":[
+            {"id":10,"name":"破晓","verdict":"ok"},
+            {"id":11,"name":"火焰","verdict":"best","ocr":"不可透传"},
+            {"unread":true}
+        ]}
+    }));
+    assert!(!format!("{result:?}").contains("不可透传"));
+    let out = run(result.clone(), true);
+    assert_eq!(said(&out)[0].1, "选第二个");
+    let shown = cards(&out);
+    assert_eq!(shown.len(), 1);
+    let ui = shown[0].ui.as_ref().unwrap();
+    assert_eq!(ui.uri, "ui://lol/cards/augment-pick");
+    assert_eq!(ui.data["best"], 1);
+    let silent = run(result, false);
+    assert!(said(&silent).is_empty());
+    assert_eq!(cards(&silent), shown);
 }
 
 /// 三选一她说的话照插件给的 `seq`（这局第几件）轮着挑：都是以前的说法之一，挨着的两件不一样。

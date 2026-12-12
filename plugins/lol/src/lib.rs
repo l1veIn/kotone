@@ -80,7 +80,10 @@ pub const SKILLS: &[(&str, &str)] = &[("lol", include_str!("../skills/lol/SKILL.
 
 /// 清单、自带的自动化里给玩家看的字的翻译（中文原文 → 译文，照 CS2 / 原神；第 4 步 8e 起就在标准的 `messages/en.json`，以前在
 /// `messages/bridge/en.json`）。页面上的字是 App 自己的（`app/messages/<语言>.json`，`plugin_lol_*` 键，打进 App；外壳不再编它）。
-pub const MESSAGES: &[(&str, &str)] = &[("en", include_str!("../messages/en.json"))];
+pub const MESSAGES: &[(&str, &str)] = &[
+    ("en", include_str!("../messages/en.json")),
+    ("zh", include_str!("../messages/zh.json")),
+];
 
 /// 插件管的游戏（游戏库的游戏 id）：和清单的 `games` 一样（第 4 步 9e-1，测试对着）。9e-1 审查：产品代码里已经没人用它（宿主照
 /// 清单认），只留给插件和外壳的测试对齐游戏 id。

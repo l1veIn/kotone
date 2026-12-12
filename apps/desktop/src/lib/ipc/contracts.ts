@@ -309,6 +309,8 @@ export interface OverlayMonitorInfo {
 export interface DanmakuConfig {
   speedPxPerSec: number;
   fontSize: number;
+  /** 文字、描边和表情整体的不透明度，10–100%。 */
+  opacityPercent: number;
   /** 距当前屏幕顶部的逻辑/CSS像素；实际呈现会限制在屏幕内。 */
   topOffsetPx: number;
   color: string;

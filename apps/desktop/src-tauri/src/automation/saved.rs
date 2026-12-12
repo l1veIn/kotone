@@ -95,6 +95,10 @@ pub fn automation_json(automation: &Automation, with_source: bool) -> Value {
         // 插件带的自动化（实例）：谁带来的看 `instance`，不给 `createdBy`（ADR 067 第 2 期审查）
         if automation.instance.is_some() {
             object.remove("createdBy");
+            object.insert(
+                "requiresEvent".into(),
+                json!(super::hotkeys::requires_event(automation)),
+            );
         }
         object.insert("usesWindow".into(), json!(uses.window));
         object.insert("asks".into(), json!(uses.asks));

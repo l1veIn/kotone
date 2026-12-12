@@ -17,7 +17,7 @@ import { m } from "../paraglide/messages.js";
 export const settingsStore = writable<Settings | null>(null);
 /**
  * 本进程曾检测到游戏处于独占全屏。放在设置页共享 store 中，
- * 即使当时正在其它分页或窗口隐藏，回到通用页也不会丢失提示。
+ * 即使当时正在其它分页或窗口隐藏，回到主窗口也能看到提示。
  */
 export const fullscreenWarningStore = writable(false);
 

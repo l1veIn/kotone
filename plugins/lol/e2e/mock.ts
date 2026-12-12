@@ -4,6 +4,7 @@
 // 存在这个模块里，和真的一样不在设置 `plugins.lol.settings`）。工具的示例数据在旁边的 lolMock.ts、lolStatsMock.ts
 // （9e-1 审查从 apps/desktop/src/lib/ipc/ 挪来；按工具名回哪一份还在 apps/desktop/src/lib/ipc/pluginsMock.ts），页面本身由 vite.config.ts 的 mcpAppsDevServer 给（plugins/lol/app/dist）。
 import en from "../messages/en.json";
+import zh from "../messages/zh.json";
 import lolZh from "../app/messages/zh-CN.json";
 import type { PluginManifest, PluginToolResult } from "$lib/plugins";
 import type { AgentMessage } from "$lib/agent";
@@ -38,7 +39,7 @@ const TO_MATCH_CARDS = ["opening", "match"];
 
 /** 插件页要的、走插件桥的内置插件多出来的那些（和桌面端 `builtin::describe` 一样）。 */
 export const lolBridge = {
-  i18n: { default: "zh-CN", messages: { en } },
+  i18n: { default: "zh-CN", messages: { en, zh } },
   pages: PAGES.map(([page, title]) => ({ uri: `ui://lol/${page}`, title, ...(PAGE_NEEDS[page] ? { needs: [PAGE_NEEDS[page]] } : {}) })),
   cards: CARDS.map(([card, title]) => ({
     uri: `ui://lol/cards/${card}`, title, ...(TO_MATCH_CARDS.includes(card) ? { page: "ui://lol/match" } : {}),

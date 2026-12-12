@@ -179,7 +179,9 @@ pub(super) fn prepare(
     } = cause;
     let source = check_source(request.source)?;
     if !library::tools_called(source)?.is_empty() {
-        rules.for_caller(program).check(source, confirmed)?;
+        rules
+            .for_caller_in(program, table)
+            .check(source, confirmed)?;
     }
     // 插件带的自动化自己按键、点鼠标：第三方要玩家确认过（ADR 067 第 3 期）
     grants::input_allowed(table, program, source)?;
@@ -358,6 +360,10 @@ fn run_saved_on(
         .get(id)
         .ok_or_else(|| format!("找不到自动化 {id}"))?;
     instance_runs(&automation)?;
+    // 热键和轮盘不携带游戏事件。登记后程序也可能因插件更新变为仅由事件触发。
+    if cause.hotkey.is_some() {
+        super::check_manual_binding(&automation)?;
+    }
     let args = match (&automation.instance, &cause.event) {
         // 插件带的自动化由事件触发（ADR 067 第 2 期审查）：参数（玩家调的值）加上事件 data 的全部字段，同名的以参数为准
         (Some(_), Some(event)) => library::instance_event_args(&automation.params, event)?,

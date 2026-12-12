@@ -137,6 +137,54 @@ pub(crate) fn has_tool_bindings(settings: &Settings) -> bool {
         .any(|b| b.action().is_some_and(|a| !matches!(a, Action::Say(_))))
 }
 
+/// 保存设置的所有入口（包括 radial.set_slot 和改配置）共用这道检查。只拦新增的绑定，
+/// 旧的仍能删、换、改名，也不妨碍保存其它字段。运行时另查当前这一版程序。
+pub(crate) fn validate_new_bindings(
+    before: &Settings,
+    after: &Settings,
+    check: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
+    use kotone_core::radial::{RadialAction, RadialLeafAction};
+    use std::collections::BTreeMap;
+
+    fn counts(settings: &Settings) -> BTreeMap<&str, usize> {
+        let mut ids = BTreeMap::new();
+        for binding in &settings.hotkeys.bindings {
+            if let Some(Action::Automation { id, .. }) = binding.action() {
+                *ids.entry(id).or_default() += 1;
+            }
+        }
+        let menu = &settings.radial_menu;
+        for set in std::iter::once(&menu.default_set).chain(menu.game_sets.values()) {
+            for slot in &set.slots {
+                match &slot.action {
+                    RadialAction::Automation { id, .. } => *ids.entry(id.trim()).or_default() += 1,
+                    RadialAction::Submenu { slots, .. } => {
+                        for sub in slots {
+                            if let RadialLeafAction::Automation { id, .. } = &sub.action {
+                                *ids.entry(id.trim()).or_default() += 1;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ids
+    }
+
+    if before.hotkeys.bindings != after.hotkeys.bindings || before.radial_menu != after.radial_menu
+    {
+        let old = counts(before);
+        for (id, count) in counts(after) {
+            if count > old.get(id).copied().unwrap_or_default() {
+                check(id)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 这个工具在保存的自动化的程序里调得了调不了（ADR 063 第 2 期升级时，以前的“调一个工具”热键能不能变成一条自动化）：
 /// 工具目录里没有的（第三方插件还没连上、插件关着）说不准（`Unknown`，原样留着，下次启动再看）；不能绑、`program_callable`
 /// 过不了的调不了（`Refused`）；能调的照她那一行的权限看要不要在「自动化」页允许（`NeedsAllow`，没确认过的保存的自动化）。
@@ -335,6 +383,43 @@ pub(crate) fn remove_custom_hotkey(app: AppHandle, id: String) -> Result<Setting
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn new_manual_bindings_are_checked_without_blocking_edits_to_legacy_settings() {
+        let before = Settings::default();
+        let mut legacy = before.clone();
+        legacy.hotkeys.bindings.push(Binding(
+            json!({"id":"old","key":"F7","automation":"demo.event"}),
+        ));
+        let check = |id: &str| {
+            if id == "demo.event" {
+                Err("需要游戏事件".into())
+            } else {
+                Ok(())
+            }
+        };
+        assert!(validate_new_bindings(&before, &legacy, check).is_err());
+        let mut next = legacy.clone();
+        next.hotkeys.bindings.last_mut().unwrap().0["label"] = json!("旧名字");
+        next.radial_menu.default_set.slots[0].action =
+            kotone_core::radial::RadialAction::Automation {
+                id: "demo.manual".into(),
+                args: Value::Null,
+            };
+        validate_new_bindings(&legacy, &next, check).unwrap();
+        let mut added = next.clone();
+        added.radial_menu.game_sets.insert(
+            "other".into(),
+            serde_json::from_value(json!({
+                "slots":[{"action":{"type":"submenu","title":"二级","slots":[
+                    {"action":{"type":"automation","id":"demo.event"}}
+                ]}}]
+            }))
+            .unwrap(),
+        );
+        assert!(validate_new_bindings(&next, &added, check).is_err());
+        validate_new_bindings(&added, &before, check).unwrap();
+    }
 
     /// 「设置 → 热键」改一条（表单不带 `press`、`when`）：原来按住的还是按住，什么时候管用不变；换成别的种类不带 `press`；
     /// 表单写了的以表单为准。

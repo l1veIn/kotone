@@ -116,6 +116,9 @@ pub const PUSH_OFF_NOTES: &[(&str, &str)] = &[
 /// 识别，升级后照旧不截屏（8b-2，待玩家定：要不要改成只记一笔、照默认开）。玩家已经写了这一项的不动。
 pub const WATCH_AUGMENTS_PUSH: &str = "augment-pick";
 
+/// 0.2.3 的手动绑定可能指向事件处理程序。只把热键和轮盘改到单次识别，事件仍由原程序处理。
+pub const MANUAL_AUGMENT_MOVE: (&str, &str) = ("augment-pick", crate::tools::MANUAL_AUGMENT);
+
 /// 以前的四条一键喊话的命令 id（清单 `[[commands]]`，完整名 `<插件 id>.<命令 id>`）。第 4 步 8b-3 起就是自带的那四条自动化的文件名
 /// （`automations/<命令 id>.luau`），完整名就是实例 id。外壳把绑在旧命令上的键改绑到同名的实例（ADR 072 搬迁表“英雄联盟一键喊话的
 /// 键”那一行）。

@@ -135,6 +135,8 @@ export interface Automation {
   schedule?: Schedule | null;
   /** 游戏事件触发或状态条件触发。 */
   on?: Trigger | null;
+  /** 只靠宿主注入的事件数据运行，不能绑热键或轮盘。 */
+  requiresEvent?: boolean;
   /** 定时的下一次（列表里才有）。 */
   nextRunAtMs?: number | null;
   /** 程序里用到游戏窗口（按键、看屏幕……）：▶ 先倒数让你切到游戏，运行时绑那个窗口（ADR 045 D4）。 */
@@ -151,6 +153,12 @@ export interface Automation {
   forkedFrom?: ForkedFrom | null;
   /** 升级时按对照表改写过程序里的旧名字（ADR 072：“0.2.0 变了什么”那一页列“已按新名字改写”）；再存一次就没了。 */
   renamedIn?: string | null;
+}
+
+/** 旧列表和浏览器预览没有 requiresEvent，照桌面端 automation::hotkeys 的规则判断。 */
+export function canBindManually(a: Automation): boolean {
+  if (a.requiresEvent != null) return !a.requiresEvent;
+  return !a.instance || !!a.instance.hotkey || !!a.schedule || !a.on || isStateTrigger(a.on);
 }
 
 /** 插件带的自动化现在为什么不跑：插件关着 / 第三方插件要等权限里允许（ADR 067 第 3 期）。 */

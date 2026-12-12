@@ -165,6 +165,7 @@ pub fn style(config: &DanmakuConfig) -> danmaku::Style {
     danmaku::Style {
         speed_px_per_sec: config.speed_px_per_sec,
         font_size: config.font_size,
+        opacity_percent: config.opacity_percent,
         top_offset_px: config.top_offset_px,
         color: config.color.clone(),
         emote: config.emote.clone(),
@@ -201,6 +202,29 @@ pub async fn deliver_with(
     by: By,
     cancel: CancellationToken,
 ) -> Result<Vec<DeliveryKind>, String> {
+    deliver_traced(app, text, kinds, by, cancel, None).await
+}
+
+/// 跟随执行记录编号，不把玩家写的自动化名称或播报内容放进投递日志。
+pub(crate) async fn deliver_automation(
+    app: &AppHandle,
+    text: String,
+    kinds: Vec<DeliveryKind>,
+    by: By,
+    cancel: CancellationToken,
+    run_id: &str,
+) -> Result<Vec<DeliveryKind>, String> {
+    deliver_traced(app, text, kinds, by, cancel, Some(run_id)).await
+}
+
+async fn deliver_traced(
+    app: &AppHandle,
+    text: String,
+    kinds: Vec<DeliveryKind>,
+    by: By,
+    cancel: CancellationToken,
+    run: Option<&str>,
+) -> Result<Vec<DeliveryKind>, String> {
     let delivery = if kinds.is_empty() {
         config(app).default_delivery
     } else {
@@ -211,7 +235,8 @@ pub async fn deliver_with(
     if !use_voice {
         // 弹幕不排说话队列、也不等待飘完（发后即忘，多轨并发）；记进最近的输出（ADR 073 第 2 期）
         if with_danmaku {
-            let shown = danmaku::deliver(app, &text, &current_style(app), &cancel).await;
+            let shown =
+                danmaku::deliver(app, &text, &current_style(app), &cancel, run, "direct").await;
             let status = match &shown {
                 Ok(()) => OutputStatus::Delivered,
                 Err(_) if cancel.is_cancelled() => OutputStatus::Stopped,
@@ -222,15 +247,23 @@ pub async fn deliver_with(
         }
         return Ok(delivery);
     }
-    let runtime = runtime(app)?;
     let offer = by.offer(text.clone(), !with_danmaku);
     let fallback = offer.fallback;
-    let granted = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err("提醒已取消".into()),
-        granted = runtime.take_turn(offer) => granted,
+    let granted = match runtime(app) {
+        Ok(runtime) => tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("提醒已取消".into()),
+            granted = runtime.take_turn(offer) => granted,
+        },
+        Err(error) if with_danmaku => Err(Unspoken::Failed(error)),
+        Err(error) => return Err(error),
     };
-    speak_and_show(app, granted, &text, with_danmaku, fallback, &cancel, None).await?;
+    let display = VoiceDisplay {
+        with_danmaku,
+        fallback_to_danmaku: fallback,
+        run,
+    };
+    speak_and_show(app, granted, &text, display, &cancel, None).await?;
     Ok(delivery)
 }
 
@@ -257,8 +290,11 @@ pub async fn deliver_in_turn_mirrored(
         app,
         Ok(Granted::Turn(turn)),
         &text,
-        with_danmaku,
-        true,
+        VoiceDisplay {
+            with_danmaku,
+            fallback_to_danmaku: true,
+            run: None,
+        },
         &CancellationToken::default(),
         mirror_device,
     )
@@ -280,37 +316,68 @@ pub async fn her_stream_turn(app: &AppHandle) -> Result<Turn, Unspoken> {
         .await
 }
 
+struct VoiceDisplay<'a> {
+    with_danmaku: bool,
+    fallback_to_danmaku: bool,
+    run: Option<&'a str>,
+}
+
+impl VoiceDisplay<'_> {
+    /// 语音队列按文字去重，不比较来源或输出方式。即使同文语音已在播，
+    /// 这次自动化明确要求的弹幕也可能是这一条消息唯一的屏幕提示。
+    fn route_without_turn(&self, reason: &Unspoken) -> Option<&'static str> {
+        match reason {
+            Unspoken::Stopped => None,
+            Unspoken::Refused(kotone_core::output::Refused::Duplicate)
+            | Unspoken::Dropped(kotone_core::output::Dropped::Replaced) => {
+                (self.with_danmaku && self.run.is_some()).then_some("voice_dedup")
+            }
+            _ if self.with_danmaku => Some("with_voice_unspoken"),
+            _ if self.fallback_to_danmaku && reason.falls_back() => Some(fallback_reason(reason)),
+            _ => None,
+        }
+    }
+}
+
+fn fallback_reason(reason: &Unspoken) -> &'static str {
+    match reason {
+        Unspoken::Cut => "fallback_interrupted",
+        Unspoken::TooLate => "fallback_expired",
+        Unspoken::Failed(_) => "fallback_voice_error",
+        _ => "fallback_queue",
+    }
+}
+
 /// 说（拿到一轮的话）、发弹幕（发后即忘、不阻塞也不卡住下一条）、说不出来改弹幕（调用方标了 `fallback` 才改，ADR 061）。
 async fn speak_and_show(
     app: &AppHandle,
     granted: Result<Granted, Unspoken>,
     own_text: &str,
-    with_danmaku: bool,
-    fallback_to_danmaku: bool,
+    display: VoiceDisplay<'_>,
     cancel: &CancellationToken,
     mirror_device: Option<String>,
 ) -> Result<(), String> {
+    let VoiceDisplay {
+        with_danmaku,
+        fallback_to_danmaku,
+        run,
+    } = display;
     let style = current_style(app);
     let mut errors = Vec::new();
-    let mut fallback: Option<String> = None;
-    let fire_danmaku = |text: &str, errors: &mut Vec<String>| {
-        if with_danmaku {
-            if let Err(error) = danmaku::enqueue(app, text, &style) {
-                errors.push(error);
-            }
-        }
-    };
+    let mut fallback = None;
     match granted {
         Err(Unspoken::Stopped) => return Err("提醒输出已停止".into()),
-        Err(Unspoken::Refused(kotone_core::output::Refused::Duplicate))
-        | Err(Unspoken::Dropped(kotone_core::output::Dropped::Replaced)) => return Ok(()),
         Err(unspoken) => {
-            errors.push(format!("语音未完成：{}", unspoken.reason()));
-            if with_danmaku {
-                fire_danmaku(own_text, &mut errors);
-            } else if fallback_to_danmaku && unspoken.falls_back() {
-                fallback = Some(own_text.to_string());
+            if !matches!(
+                unspoken,
+                Unspoken::Refused(kotone_core::output::Refused::Duplicate)
+                    | Unspoken::Dropped(kotone_core::output::Dropped::Replaced)
+            ) {
+                errors.push(format!("语音未完成：{}", unspoken.reason()));
             }
+            fallback = display
+                .route_without_turn(&unspoken)
+                .map(|via| (own_text.to_string(), via));
         }
         Ok(Granted::Merged(rx)) => {
             // 合并进别的一句里一起念：等那句念完（念不出来由领头的那条改弹幕）
@@ -333,7 +400,9 @@ async fn speak_and_show(
                 if turn.stop_token().is_cancelled() {
                     return Err("提醒输出已停止".into());
                 }
-                fire_danmaku(&text, &mut errors);
+                if let Err(error) = danmaku::enqueue(app, &text, &style, run, "with_voice") {
+                    errors.push(error);
+                }
             }
             let result = match voice::speaker_and_request(app, &text) {
                 Ok((speaker, request)) => {
@@ -353,14 +422,14 @@ async fn speak_and_show(
                 Err(unspoken) => {
                     errors.push(format!("语音未完成：{}", unspoken.reason()));
                     if !with_danmaku && fallback_to_danmaku && !cancel.is_cancelled() {
-                        fallback = Some(text);
+                        fallback = Some((text, fallback_reason(&unspoken)));
                     }
                 }
             }
         }
     }
-    if let Some(text) = fallback {
-        if let Err(error) = danmaku::deliver(app, &text, &style, cancel).await {
+    if let Some((text, reason)) = fallback {
+        if let Err(error) = danmaku::deliver(app, &text, &style, cancel, run, reason).await {
             if cancel.is_cancelled() {
                 return Err(error);
             }
@@ -449,6 +518,8 @@ pub async fn preview_reminder(app: AppHandle, kind: String) -> Result<(), String
             "打野有闪了。",
             &current_style(&app),
             &CancellationToken::default(),
+            None,
+            "preview",
         )
         .await;
     }
@@ -533,6 +604,46 @@ mod tests {
     use kotone_core::output::Refused;
 
     use super::*;
+
+    #[test]
+    fn fallback_logs_distinguish_interruption_expiry_and_voice_failure() {
+        assert_eq!(fallback_reason(&Unspoken::Cut), "fallback_interrupted");
+        assert_eq!(fallback_reason(&Unspoken::TooLate), "fallback_expired");
+        assert_eq!(
+            fallback_reason(&Unspoken::Failed("private".into())),
+            "fallback_voice_error"
+        );
+    }
+
+    #[test]
+    fn voice_dedup_cannot_swallow_an_explicit_automation_danmaku() {
+        let mut display = VoiceDisplay {
+            with_danmaku: true,
+            fallback_to_danmaku: false,
+            run: Some("run-3"),
+        };
+        let duplicate = Unspoken::Refused(Refused::Duplicate);
+        assert_eq!(display.route_without_turn(&duplicate), Some("voice_dedup"));
+        assert_eq!(
+            display.route_without_turn(&Unspoken::Dropped(kotone_core::output::Dropped::Replaced)),
+            Some("voice_dedup")
+        );
+        assert_eq!(
+            display.route_without_turn(&Unspoken::TooLate),
+            Some("with_voice_unspoken")
+        );
+        assert_eq!(display.route_without_turn(&Unspoken::Stopped), None);
+        display.run = None;
+        assert_eq!(display.route_without_turn(&duplicate), None);
+        display.with_danmaku = false;
+        assert_eq!(display.route_without_turn(&Unspoken::TooLate), None);
+        display.fallback_to_danmaku = true;
+        assert_eq!(
+            display.route_without_turn(&Unspoken::TooLate),
+            Some("fallback_expired")
+        );
+        assert_eq!(display.route_without_turn(&duplicate), None);
+    }
 
     /// 唤醒应答、追问没说出来时的说法照以前：通话追问靠“取消 / 正在录音”判断玩家是不是抢着说了（`voice_ask.rs`），
     /// 唤醒应答靠“取消”判断（`wake.rs`）。

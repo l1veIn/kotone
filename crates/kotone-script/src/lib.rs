@@ -144,6 +144,10 @@ pub trait ScriptHost: Send + Sync {
     fn image(&self, id: &str) -> Result<Pixels, String>;
     /// 鼠标；只作用于游戏窗口，坐标由宿主换成屏幕位置。
     fn mouse(&self, action: MouseAction) -> Result<(), String>;
+    /// 玩家当前的默认输出方式（语音、弹幕）。只读这两个开关，投递仍走对应输出的授权。
+    fn default_delivery(&self) -> (bool, bool) {
+        (true, false)
+    }
     /// 说一句（≤300 字，ADR 061 的 `say`：`urgency`、`expires`、`fallback`）：阻塞到说完。`danmaku = true` 时语音和弹幕同时
     /// 出现（一次投递）。排地基唯一的说话队列、麦克风开着先等、过时和语音失败改弹幕、超时和停下由宿主负责；停下以后返回的
     /// 错误记成“已取消”。
@@ -1358,6 +1362,15 @@ fn install(lua: &Lua, state: Arc<State>) -> mlua::Result<()> {
         })?,
     )?;
 
+    // local voice, overlay = default_delivery()。只返回两项偏好，不替程序执行输出。
+    let s = state.clone();
+    g.set(
+        "default_delivery",
+        lua.create_function(move |_, ()| {
+            s.deadline_check()?;
+            Ok(s.host.default_delivery())
+        })?,
+    )?;
     // say(text, {urgency, expires, fallback, danmaku}) / say{text = …, …}：她开口说，阻塞到说完（ADR 061 的 `say`）；
     // danmaku = true 时语音和弹幕同时出现。
     let s = state.clone();

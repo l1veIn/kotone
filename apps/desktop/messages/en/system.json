@@ -659,6 +659,7 @@
   "hotkeys_custom_say_label": "With a line",
   "hotkeys_custom_say_placeholder": "Check what my teammates said",
   "hotkeys_custom_automation_label": "Which automation",
+  "hotkeys_event_only": "This automation requires a game event. Choose one that can run manually.",
   "hotkeys_custom_automation_none": "No saved automations yet: save one in Automation first",
   "hotkeys_custom_automation_detail": "Run automation “{name}”",
   "hotkeys_custom_automation_gone": "The automation it runs was deleted ({id}): pick another or remove this one",

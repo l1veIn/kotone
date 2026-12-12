@@ -276,6 +276,8 @@ pub fn speech_entries() -> Vec<crate::config::registry::Entry> {
 pub struct DanmakuConfig {
     pub speed_px_per_sec: u32,
     pub font_size: u32,
+    /// 文字、描边和表情整体的不透明度，10–100%。
+    pub opacity_percent: u32,
     /// 离屏幕上边多远（逻辑像素，CSS px）。
     pub top_offset_px: u32,
     /// `#RRGGBB`。
@@ -289,6 +291,7 @@ impl Default for DanmakuConfig {
         Self {
             speed_px_per_sec: 160,
             font_size: 32,
+            opacity_percent: 100,
             top_offset_px: 120,
             color: "#FFFFFF".into(),
             emote: "none".into(),
@@ -424,6 +427,9 @@ impl DanmakuConfig {
         if !(16..=72).contains(&self.font_size) {
             return Err("弹幕字号必须在 16 到 72 之间".into());
         }
+        if !(10..=100).contains(&self.opacity_percent) {
+            return Err("弹幕不透明度必须在 10% 到 100% 之间".into());
+        }
         if self.top_offset_px > 2_160 {
             return Err("弹幕距顶部必须在 0 到 2160 像素之间".into());
         }
@@ -489,6 +495,7 @@ mod tests {
         // 没写弹幕滚动那几项的旧配置：拿到滚动的默认值
         let older = output(serde_json::json!({"danmaku": {"color": "#FFFFFF"}}));
         assert_eq!(older.danmaku.speed_px_per_sec, 160);
+        assert_eq!(older.danmaku.opacity_percent, 100);
         assert_eq!(older.danmaku.top_offset_px, 120);
         assert_eq!(older.danmaku.color, "#FFFFFF");
         older.validate().unwrap();
@@ -513,6 +520,8 @@ mod tests {
             serde_json::json!({"speedPxPerSec":601}),
             serde_json::json!({"fontSize":15}),
             serde_json::json!({"fontSize":73}),
+            serde_json::json!({"opacityPercent":9}),
+            serde_json::json!({"opacityPercent":101}),
             serde_json::json!({"topOffsetPx":2161}),
             serde_json::json!({"color":"#FFFFFG"}),
             serde_json::json!({"color":"颜色"}),
@@ -523,6 +532,23 @@ mod tests {
                 .validate()
                 .is_err());
         }
+    }
+
+    #[test]
+    fn danmaku_opacity_round_trips_integer_percentages() {
+        for value in [10, 37, 100] {
+            let config = output(serde_json::json!({"danmaku": {"opacityPercent": value}}));
+            config.validate().unwrap();
+            assert_eq!(config.danmaku.opacity_percent, value);
+            assert_eq!(
+                serde_json::to_value(config).unwrap()["danmaku"]["opacityPercent"],
+                value
+            );
+        }
+        assert!(serde_json::from_value::<OutputConfig>(
+            serde_json::json!({"danmaku": {"opacityPercent": 37.5}})
+        )
+        .is_err());
     }
 
     #[test]

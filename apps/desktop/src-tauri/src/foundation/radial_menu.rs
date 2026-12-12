@@ -226,6 +226,21 @@ fn binding_for_automation(id: &str, args: &Value) -> Binding {
     Binding(Value::Object(obj))
 }
 
+fn automation_availability(
+    settings: &Settings,
+    catalog: &Catalog,
+    id: &str,
+    args: &Value,
+) -> (bool, Option<String>) {
+    let state = super::hotkey_bind::state(settings, catalog, &binding_for_automation(id, args));
+    if state == CustomState::Off {
+        if let Some(reason) = crate::automation::manual_off_reason(id) {
+            return (false, Some(reason));
+        }
+    }
+    state_to_availability(state)
+}
+
 fn binding_for_tool(name: &str, args: &Value) -> Binding {
     let mut obj = Map::new();
     obj.insert("tool".into(), Value::String(name.to_string()));
@@ -310,12 +325,7 @@ fn evaluate_leaf_slot(
             } else if lookup_automation.is_some() && auto_name.is_none() {
                 (false, Some(format!("找不到自动化 {trimmed_id}")))
             } else {
-                let state = super::hotkey_bind::state(
-                    settings,
-                    catalog,
-                    &binding_for_automation(trimmed_id, args),
-                );
-                state_to_availability(state)
+                automation_availability(settings, catalog, trimmed_id, args)
             };
             RadialSlotView {
                 index,
@@ -905,9 +915,7 @@ fn dispatch_leaf_action(app: &AppHandle, action: RadialLeafAction) {
         RadialLeafAction::Automation { id, args } => {
             let settings = settings_snapshot(app);
             let catalog = super::hotkey_bind::catalog(&settings);
-            let binding = binding_for_automation(&id, &args);
-            let (available, blocked) =
-                state_to_availability(super::hotkey_bind::state(&settings, &catalog, &binding));
+            let (available, blocked) = automation_availability(&settings, &catalog, &id, &args);
             if !available {
                 let reason = blocked.unwrap_or_else(|| "当前权限或插件状态不允许运行".into());
                 crate::companion::companion::tell_keyed(

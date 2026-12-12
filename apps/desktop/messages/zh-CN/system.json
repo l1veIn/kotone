@@ -659,6 +659,7 @@
   "hotkeys_custom_say_label": "带一句话",
   "hotkeys_custom_say_placeholder": "帮我看看队友说了什么",
   "hotkeys_custom_automation_label": "运行哪个自动化",
+  "hotkeys_event_only": "这条自动化需要游戏事件才能运行。请选择支持手动触发的自动化。",
   "hotkeys_custom_automation_none": "还没有保存的自动化：先去「自动化」里存一个",
   "hotkeys_custom_automation_detail": "运行自动化「{name}」",
   "hotkeys_custom_automation_gone": "要运行的自动化已经删了（{id}）：改一个或者删掉这一条",

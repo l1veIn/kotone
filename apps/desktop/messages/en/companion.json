@@ -193,6 +193,7 @@
   "companion_danmaku_font_size_aria": "Floating text font size",
   "companion_danmaku_font_size_small": "Small",
   "companion_danmaku_font_size_large": "Large",
+  "companion_danmaku_opacity": "Danmaku opacity",
   "companion_danmaku_top": "Distance from top",
   "companion_danmaku_top_px_aria": "Floating text distance from top, in pixels",
   "companion_danmaku_top_aria": "Floating text distance from top",

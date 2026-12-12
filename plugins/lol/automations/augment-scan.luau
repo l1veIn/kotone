@@ -13,21 +13,36 @@ description = "识别出三选一时她说一句（“选第二个”“都一�
 default = true
 tags = ["语音", "提醒"]
 ]]
+-- 文字提示先于语音。没有语音许可、关掉播报或语音过期，也能在聊天里看到原因。
+local function brief(text)
+  local s = string.gsub(tostring(text), "[\r\n]+", " ")
+  if utf8.len(s) > 40 then
+    return string.sub(s, 1, utf8.offset(s, 40) - 1) .. "…"
+  end
+  return s
+end
+local function failed(reason)
+  local text = brief(reason)
+  line(text, { tone = "bad" })
+  if args.speak ~= false then
+    say(text, { urgency = 1, expires = 5 })
+  end
+end
 local r, why = tool("lol.augment_scan", {})
 if r == nil then
-  say("海克斯识别没成：" .. tostring(why or "出错了"), { urgency = 1, expires = 4 })
+  failed("海克斯识别没成：" .. tostring(why or "出错了"))
   return
 end
 if r.status == "ocr_missing" then
-  say("海克斯评分要先下载本地文字识别模型，在聊天里点一下下载就行", { urgency = 1, expires = 5 })
+  failed("海克斯评分需要本地文字识别模型，请先下载模型")
   return
 end
 if r.status ~= "ok" then
-  say(tostring(r.reason or "当前画面没有看到海克斯三选一"), { urgency = 1, expires = 4 })
+  failed(r.reason or "当前画面没有看到海克斯三选一")
   return
 end
 card{
-  summary = tostring(r.text or "海克斯推荐"),
+  summary = brief(r.text or "海克斯推荐"),
   key = "augment-scan:" .. tostring(r.championId or "lol"),
   ui = {
     uri = "ui://lol/cards/augment-pick",

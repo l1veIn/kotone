@@ -37,6 +37,43 @@ async function pick(page: Page, testid: string, option: string) {
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+test("manual bindings hide event-only plugin handlers and keep explicit multi-trigger actions", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    const event = { event: ["game.offer"], enabled: true };
+    const item = (id: string, name: string, on: typeof event | null, hotkey: boolean) => ({
+      id: "game." + id, name, on, action: { kind: "program", source: "return true" },
+      instance: { plugin: "game", automation: id, enabled: true, fields: [], values: {}, changed: [],
+        hotkey: hotkey ? { press: "tap" } : null },
+      params: [], tools: [], createdAtMs: 0, updatedAtMs: 0,
+    });
+    Object.assign(window, {
+      __kotonePluginAutomationSeed: [
+        item("pick", "仅事件处理", event, false),
+        item("scan", "单次识别", null, true),
+        item("both", "热键和事件", event, true),
+      ],
+      __kotoneAutomationSeed: [{ name: "自定义兼用", source: "return true", on: event }],
+    });
+  });
+  await open(page);
+  async function chooseScan(selector: string) {
+    await page.getByTestId(selector).click();
+    await expect(page.getByRole("option", { name: "仅事件处理" })).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "热键和事件" })).toBeVisible();
+    await expect(page.getByRole("option", { name: "自定义兼用" })).toBeVisible();
+    await page.getByRole("option", { name: "单次识别" }).click();
+    await expect(page.getByTestId(selector)).toContainText("单次识别");
+  }
+  await startAdding(page);
+  await page.getByTestId("custom-kind-automation").click();
+  await chooseScan("custom-automation");
+  await page.getByTestId("custom-cancel").click();
+  await page.getByTestId("radial-editor-sector-0").click();
+  await page.getByTestId("radial-kind-automation").click();
+  await chooseScan("radial-automation-select");
+});
+
 /** 把一条热键直接放进表里（她或外部 Agent 经 settings.update 写的、0.2.0 以前留下的）。真窗口里各窗口收到
  * kotone://settings-changed 刷新设置，这里直接放进界面的设置。 */
 async function putBinding(page: Page, binding: Binding, rules: Record<string, string> = {}) {

@@ -237,6 +237,44 @@ fn moved_but_stopped(
     notes
 }
 
+/// 0.2.3 把事件处理程序也列在了手动触发列表中。仅换手动引用，不碰自动化库、
+/// 数据开关或用户填写的名称、参数、按法。子轮盘的叶子和根动作是两种类型。
+fn retarget_augment_inputs(settings: &mut Settings, from: &str, to: &str) -> bool {
+    use kotone_core::hotkey_custom::{Action, AUTOMATION_FIELD};
+    use kotone_core::radial::{RadialAction, RadialLeafAction};
+
+    let mut changed = false;
+    for binding in &mut settings.hotkeys.bindings {
+        if matches!(binding.action(), Some(Action::Automation { id, .. }) if id == from) {
+            binding.0[AUTOMATION_FIELD] = json!(to);
+            changed = true;
+        }
+    }
+    let menu = &mut settings.radial_menu;
+    let mut replace = |id: &mut String| {
+        if id.trim() == from {
+            to.clone_into(id);
+            changed = true;
+        }
+    };
+    for set in std::iter::once(&mut menu.default_set).chain(menu.game_sets.values_mut()) {
+        for slot in &mut set.slots {
+            match &mut slot.action {
+                RadialAction::Automation { id, .. } => replace(id),
+                RadialAction::Submenu { slots, .. } => {
+                    for sub in slots {
+                        if let RadialLeafAction::Automation { id, .. } = &mut sub.action {
+                            replace(id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    changed
+}
+
 /// [`move_shout_hotkeys`] 的本体（不要 `AppHandle`，测试直接调；`table` 是这一刻的权限表）：
 /// - 热键表里绑在旧命令 `lol.shout-*` 上的键，在一次设置事务里原地换成运行同名实例（[`retarget`]，补上 `id`）；键是空的旧条目
 ///   直接去掉。这一次还没有那条实例的（插件带的自动化没读进来）原样留着，下次再搬。换完过一遍自己加的热键的规矩（和设置页保存
@@ -258,12 +296,22 @@ pub(crate) fn move_shout_hotkeys_in(
             && library.get(command).is_some_and(|a| a.instance.is_some()))
         .then(|| command.to_string())
     };
-    let before = repo.snapshot();
+    let mut before = repo.snapshot();
+    let (old, new) = upgrade::MANUAL_AUGMENT_MOVE;
+    let old = format!("{ID}.{old}");
+    let new = format!("{ID}.{new}");
+    // 两条都还在、确实是这个插件带的才搬。目标关闭时也保留其关闭状态，不自动开启。
+    let move_augment = [&old, &new].iter().all(|id| {
+        library
+            .get(id)
+            .and_then(|a| a.instance)
+            .is_some_and(|i| i.plugin == ID)
+    }) && retarget_augment_inputs(&mut before, &old, &new);
     let all_there = shouts
         .iter()
         .all(|s| library.get(s).is_some_and(|a| a.instance.is_some()));
     let check = all_there && !shouts_checked(&before);
-    if !check && !before.hotkeys.bindings.iter().any(|b| ready(b).is_some()) {
+    if !check && !move_augment && !before.hotkeys.bindings.iter().any(|b| ready(b).is_some()) {
         return MovedShouts::default();
     }
     let mut moved: Vec<(String, String)> = Vec::new();
@@ -271,6 +319,9 @@ pub(crate) fn move_shout_hotkeys_in(
     let mut invalid = None;
     let saved = repo.update(|next| {
         moved.clear();
+        if move_augment {
+            retarget_augment_inputs(next, &old, &new);
+        }
         // 看这一次存进去的那一份（读的那一刻以后又改过的照新的）
         refused = check && !shouts_checked(next) && shout_was_refused(next);
         let mut kept = Vec::new();
@@ -655,6 +706,67 @@ mod tests {
                 "{id}"
             );
         }
+    }
+
+    #[test]
+    fn only_manual_augment_references_move_in_place_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = repo_with(
+            dir.path(),
+            json!([
+                {"key":"F8","id":"pick","automation":"lol.augment-pick","args":{"speak":false},
+                 "when":"game:lol","label":"看看","press":"tap"},
+                {"key":"F9","id":"other","automation":"other.augment-pick"}
+            ]),
+        );
+        let before = repo.update(|settings| {
+            let plugin = settings.plugins.entry(ID.into()).or_default();
+            plugin.enabled = Some(false);
+            plugin.settings.insert(SHOUTS_CHECKED.into(), true.into());
+            plugin.settings.insert(upgrade::WATCH_AUGMENTS.into(), false.into());
+            settings.radial_menu = serde_json::from_value(json!({
+                "enabled": false,
+                "defaultSet": {"slots":[
+                    {"label":"我的选择","icon":"eye","action":{"type":"automation","id":"lol.augment-pick","args":{"speak":false}}},
+                    {"action":{"type":"ask","text":"lol.augment-pick"}}
+                ]},
+                "gameSets":{"lol":{"slots":[
+                    {"action":{"type":"submenu","title":"自定义","slots":[
+                        {"action":{"type":"automation","id":"lol.augment-pick"}},
+                        {"action":{"type":"automation","id":"lol.shout-premade"}}
+                    ]}},
+                    {"action":{"type":"automation","id":"lol.augment-pick"}}
+                ]}}
+            })).unwrap();
+            Ok(())
+        }).unwrap();
+        let library = library_in(dir.path(), &before);
+        let old = library.get("lol.augment-pick").unwrap();
+        let scan = library
+            .set_instance("lol.augment-scan", Some(false), None)
+            .unwrap();
+        let after = move_shout_hotkeys_in(&repo, &library, &table())
+            .saved
+            .unwrap();
+        let mut expected = serde_json::to_value(&before.radial_menu).unwrap();
+        for pointer in [
+            "/defaultSet/slots/0/action/id",
+            "/gameSets/lol/slots/0/action/slots/0/action/id",
+            "/gameSets/lol/slots/1/action/id",
+        ] {
+            *expected.pointer_mut(pointer).unwrap() = json!("lol.augment-scan");
+        }
+        assert_eq!(serde_json::to_value(&after.radial_menu).unwrap(), expected);
+        let mut expected = before.hotkeys;
+        expected.bindings[0].0["automation"] = json!("lol.augment-scan");
+        assert_eq!(after.hotkeys, expected);
+        assert_eq!(after.plugins[ID].enabled, Some(false));
+        assert_eq!(after.plugins[ID].settings, before.plugins[ID].settings);
+        assert_eq!(library.get(&old.id).unwrap().on, old.on);
+        assert!(!library.get(&scan.id).unwrap().instance.unwrap().enabled);
+        assert!(move_shout_hotkeys_in(&repo, &library, &table())
+            .saved
+            .is_none());
     }
 
     /// 验收（ADR 072 搬迁表“英雄联盟一键喊话的键”）：绑在旧命令上的键改绑到同名实例（按一下），键、`when`、玩家起的名字照搬，

@@ -12,6 +12,8 @@ export interface DanmakuPresentation {
   expiresAtMs: number;
   speedPxPerSec: number;
   fontSize: number;
+  /** 旧事件和快照未提供时保持完全不透明。 */
+  opacityPercent?: number;
   topOffsetPx: number;
   color: string;
   emote: DanmakuEmote;
@@ -38,11 +40,17 @@ export function danmakuText(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-export function danmakuStyle(presentation: Pick<DanmakuPresentation, "text" | "fontSize" | "color" | "emote">) {
+export function danmakuStyle(
+  presentation: Pick<DanmakuPresentation, "text" | "fontSize" | "opacityPercent" | "color" | "emote">,
+  scale = 1,
+) {
   const requestedSize = clamp(presentation.fontSize, 32, 16, 72);
+  const edge = 1.5 * scale;
   return {
     fontSize: Array.from(danmakuText(presentation.text)).length > 100
       ? Math.min(requestedSize, 24) : requestedSize,
+    opacity: clamp(presentation.opacityPercent ?? 100, 100, 10, 100) / 100,
+    textShadow: `-${edge}px -${edge}px 0 #000, ${edge}px -${edge}px 0 #000, -${edge}px ${edge}px 0 #000, ${edge}px ${edge}px 0 #000, 0 ${2 * scale}px ${6 * scale}px #000c`,
     color: /^#[\da-f]{6}$/i.test(presentation.color) ? presentation.color : "#FFFFFF",
     emote: DANMAKU_EMOTES.find((item) => item.id === presentation.emote) ?? DANMAKU_EMOTES[0],
   };

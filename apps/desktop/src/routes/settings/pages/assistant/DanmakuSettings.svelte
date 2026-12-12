@@ -35,13 +35,17 @@
   let saving = $state(false);
   let topError = $state("");
   const config = $derived($settingsStore?.output?.danmaku);
+  // 拖动时只更新预览，松开后保存一次。
+  let opacityDraft = $state<number | null>(null);
+  const opacityPercent = $derived(opacityDraft ?? config?.opacityPercent ?? 100);
   const sample = m.companion_danmaku_sample();
   const preview = $derived(danmakuStyle({
     text: sample,
     fontSize: config?.fontSize ?? 32,
+    opacityPercent,
     color: config?.color ?? "#FFFFFF",
     emote: (config?.emote ?? "none") as DanmakuEmote,
-  }));
+  }, scale));
   const colors = [
     { value: "#FFFFFF", label: m.companion_danmaku_color_white() },
     { value: "#00E5FF", label: m.companion_danmaku_color_cyan() },
@@ -56,6 +60,13 @@
       return await patchSettings({ output: { danmaku: patch } }, m.companion_danmaku_saved());
     } finally {
       saving = false;
+    }
+  }
+  async function saveOpacity(value: number) {
+    try {
+      if (value !== config?.opacityPercent) await save({ opacityPercent: value });
+    } finally {
+      opacityDraft = null;
     }
   }
   async function saveTop(value: number) {
@@ -92,6 +103,13 @@
         <span class="flex justify-between text-[10px] text-muted-foreground/80"><span>{m.companion_danmaku_font_size_small()}</span><span>{m.companion_danmaku_font_size_large()}</span></span>
       </label>
     </div>
+
+    <label class="block space-y-2 text-xs text-muted-foreground">
+      <span class="flex justify-between"><span>{m.companion_danmaku_opacity()}</span><span class="text-foreground/85">{opacityPercent}%</span></span>
+      <input aria-label={m.companion_danmaku_opacity()} type="range" min="10" max="100" step="1" value={opacityPercent} disabled={saving}
+        oninput={(event) => (opacityDraft = event.currentTarget.valueAsNumber)}
+        onchange={(event) => void saveOpacity(event.currentTarget.valueAsNumber)} class="w-full accent-primary" />
+    </label>
 
     <div class="space-y-2 text-xs text-muted-foreground">
       <div class="flex items-center justify-between gap-3">
@@ -146,6 +164,7 @@
           {#key `${preview.fontSize}|${preview.emote.id}|${preview.color}`}
             <div class="sample" use:scroll={(config.speedPxPerSec ?? 160) * scale}
               style:top={`${Math.max(0, Math.min(config.topOffsetPx * scale, screenWidth * 9 / 16 - preview.fontSize * scale * 1.4))}px`}
+              style:opacity={preview.opacity} style:text-shadow={preview.textShadow}
               style:color={preview.color} style:font-size={`${Math.max(8, preview.fontSize * scale)}px`} data-testid="danmaku-style-preview">
               {#if preview.emote.src}<img src={preview.emote.src} alt="" />{/if}
               <span>{sample}</span>
@@ -165,6 +184,6 @@
   button:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 3px; }
   .screen { position: relative; width: 100%; max-width: 30rem; aspect-ratio: 16 / 9; overflow: hidden; border-radius: .75rem; border: 1px solid var(--color-hairline); background-color: #11111c; background-size: cover; background-position: center; }
   .screen::after { content: ""; position: absolute; inset: 0; background: linear-gradient(#0006, #0003); pointer-events: none; }
-  .sample { position: absolute; left: 0; z-index: 1; display: inline-flex; align-items: center; gap: .2em; width: max-content; white-space: nowrap; font-weight: 700; line-height: 1.35; text-shadow: 1px 1px 2px #000, -1px -1px 2px #000, 0 2px 4px #0009; will-change: transform; }
+  .sample { position: absolute; left: 0; z-index: 1; display: inline-flex; align-items: center; gap: .2em; width: max-content; white-space: nowrap; font-weight: 700; line-height: 1.35; will-change: transform; }
   .sample img { width: 1.4em; height: 1.4em; object-fit: contain; }
 </style>

@@ -743,6 +743,20 @@ pub(super) fn game_act_in_scope_with(
     }
 }
 
+/// 有专用结果处理的内置自动化也只拿到它能用的字段。失败、取消及其它程序仍走原来的不可信结果过滤。
+pub(super) fn program_reply(
+    name: &str,
+    untrusted: bool,
+    view: Option<crate::plugins::host::builtin::ProgramView>,
+    waited: Waited<Result<catalog::Reply, String>>,
+    log: impl FnOnce(&str),
+) -> Result<ToolReply, String> {
+    if let (Some(view), Waited::Done(Ok(reply))) = (view, &waited) {
+        return Ok(ToolReply::Value(view(reply.for_program())));
+    }
+    tool_reply(name, untrusted, waited, log)
+}
+
 /// 工具回来以后交给程序的（ADR 046 D1、D4）：做成了给 [`program_view`]（不可信的只有 `{status}`）；工具自己说没成、超时
 /// 是 `nil, 原因`（不可信的只有“没成”，完整原因交给 `log`）；停下了返回错误（脚本引擎看得到停下，记成已取消）。
 pub(super) fn tool_reply(
@@ -903,6 +917,17 @@ impl ScriptHost for DesktopHost {
         })
     }
 
+    fn default_delivery(&self) -> (bool, bool) {
+        use tauri::Manager;
+        let state = self.app.state::<crate::SharedState>();
+        let settings = state.settings.read().unwrap();
+        let kinds = &settings.output.default_delivery;
+        (
+            kinds.contains(&DeliveryKind::Voice),
+            kinds.contains(&DeliveryKind::Danmaku),
+        )
+    }
+
     /// 说一句（ADR 045 D2、D3；ADR 061 的 `say`）：排进地基唯一的说话队列（她在说话、玩家按着呼叫键时等着；urgency 高的
     /// 可以掐掉正在念的更不要紧的；`expires` 没轮到就不说了，`fallback` 改弹幕；只出声的几条扎堆时合并成一句），语音失败照
     /// `fallback` 改弹幕（在投递里）；`danmaku = true` 时一次投递语音 + 弹幕（同时出现）。来源“自动化 · 名字”。最多
@@ -911,12 +936,14 @@ impl ScriptHost for DesktopHost {
         use crate::foundation::output::deliver::{automation_source, By};
         super::grants::gate_now(&self.caller, kotone_core::catalog::output::SAY)?;
         let kinds = if danmaku {
+            super::grants::gate_now(&self.caller, kotone_core::catalog::output::DANMAKU)?;
             vec![DeliveryKind::Voice, DeliveryKind::Danmaku]
         } else {
             vec![DeliveryKind::Voice]
         };
         let app = self.app.clone();
         let text = say.text.clone();
+        let run_id = self.run_id.clone();
         let by = By::say(
             self.caller.clone(),
             automation_source(&self.action.name),
@@ -927,9 +954,11 @@ impl ScriptHost for DesktopHost {
             SAY_LIMIT,
             SAY_GRACE,
             move |token| async move {
-                crate::foundation::output::deliver::deliver_with(&app, text, kinds, by, token)
-                    .await
-                    .map(|_| ())
+                crate::foundation::output::deliver::deliver_automation(
+                    &app, text, kinds, by, token, &run_id,
+                )
+                .await
+                .map(|_| ())
             },
         ))
     }
@@ -945,11 +974,13 @@ impl ScriptHost for DesktopHost {
             &self.action.name,
         );
         tauri::async_runtime::spawn(async move {
-            if let Err(e) = crate::foundation::output::deliver::deliver(
+            if let Err(e) = crate::foundation::output::deliver::deliver_automation(
                 &app,
                 text,
                 vec![DeliveryKind::Danmaku],
                 by,
+                CancellationToken::default(),
+                &run_id,
             )
             .await
             {
@@ -1277,6 +1308,7 @@ impl ScriptHost for DesktopHost {
             )?;
         }
         let untrusted = entry.untrusted;
+        let view = rules.program_view(&entry);
         let app = self.app.clone();
         let args = args.clone();
         let by = By::Program(self.caller.clone());
@@ -1288,7 +1320,7 @@ impl ScriptHost for DesktopHost {
             tauri::async_runtime::block_on(wait_bounded(&self.cancel, TOOL_LIMIT, async move {
                 catalog::call(&app, &entry, args, by).await
             }));
-        let reply = tool_reply(name, untrusted, waited, |reason| {
+        let reply = program_reply(name, untrusted, view, waited, |reason| {
             kotone_core::log::log(&format!(
                 "automation {}: {name} 没成：{reason}",
                 self.run_id

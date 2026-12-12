@@ -1025,6 +1025,18 @@ impl LolPlugin {
                 "reason": "英雄联盟插件的“用网上的统计”已关闭（插件 → 英雄联盟 里可以打开）",
             }));
         }
+        let explicit = arguments
+            .get("champion")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let client = host.source_enabled(crate::SOURCE_CLIENT);
+        if !client && explicit.is_none() {
+            return ToolResult::content(json!({
+                "status": "client_disabled",
+                "reason": "请在英雄联盟插件打开“读客户端数据”，或直接说明英雄名",
+            }));
+        }
         match host.local_ocr() {
             LocalOcr::Ready { .. } => {}
             LocalOcr::Missing { name, bytes, .. } => {
@@ -1063,15 +1075,12 @@ impl LolPlugin {
             }
         }
 
-        let data = match self.ensure_data().await {
-            Some(d) => Some(d),
-            None => self.loaded_data(),
+        // 指定了英雄名时不需要读本局。客户端开关关着时，也不通过 LCU 加载资料。
+        let data = if client {
+            self.ensure_data().await.or_else(|| self.loaded_data())
+        } else {
+            self.loaded_data()
         };
-        let explicit = arguments
-            .get("champion")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
         let hero = self
             .resolve_scan_hero(host.as_ref(), data.as_deref(), explicit)
             .await;
@@ -1155,6 +1164,9 @@ impl LolPlugin {
                 .map(|c| c.short().to_string())
                 .unwrap_or_else(|| name.to_string());
             return Some((id, short));
+        }
+        if !host.source_enabled(crate::SOURCE_CLIENT) {
+            return None;
         }
         let mut alias = self
             .pushes
@@ -1242,6 +1254,80 @@ fn summarize_pick(card: &Value) -> (String, String) {
         "这几张都没有数据".into()
     };
     (summary, speak)
+}
+
+/// 只给自带的单次识别自动化。原始错误、OCR 文本、未声明字段和外部给出的播报词都不进程序。
+/// 成功时插件桥给程序的是 structuredContent（卡片本身），失败时只有 content 的 JSON 文本。
+/// 按卡片字段重新构造结果，播报由首选序号生成。
+pub fn manual_augment_result(raw: &Value) -> Value {
+    let parsed;
+    let input = if let Some(text) = raw.as_str() {
+        parsed = serde_json::from_str::<Value>(text).unwrap_or_default();
+        &parsed
+    } else {
+        raw
+    };
+    let failure = |code: &str, reason: &str| json!({"status":code, "reason":reason});
+    let invalid = || failure("failed", "海克斯识别没有返回有效结果");
+    if let Some(status) = input["status"].as_str() {
+        let reason = match status {
+            "disabled" => "请在英雄联盟插件打开“用网上的统计”",
+            "client_disabled" => "请在英雄联盟插件打开“读客户端数据”，或直接说明英雄名",
+            "ocr_missing" => "请先下载本地文字识别模型",
+            "ocr_failed" => "本地文字识别用不了",
+            "not_in_game" => "没读到当前英雄，请在海斗对局里使用",
+            "stats_failed" => "海克斯数据没拉下来，请检查网络",
+            "not_foreground" => "请先切回英雄联盟游戏画面再按识别",
+            "fullscreen" => "请把游戏改成无边框窗口",
+            "not_found" => "未看到海克斯选择界面，请在弹出时再试",
+            _ => return invalid(),
+        };
+        return failure(status, reason);
+    }
+    if input["source"] != "aramhex" || input["ended"] != false {
+        return invalid();
+    }
+    let Some(slots) = input["slots"]
+        .as_array()
+        .filter(|s| (3..=4).contains(&s.len()))
+    else {
+        return invalid();
+    };
+    let Some(hero) = input["champion"]["id"].as_u64() else {
+        return invalid();
+    };
+    let label = |value: &Value, max| -> String {
+        value
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(max)
+            .collect()
+    };
+    let slots: Vec<_> = slots.iter().map(|slot| {
+        let Some(id) = slot["id"].as_u64() else {
+            return json!({"unread":true});
+        };
+        let verdict = slot["verdict"]
+            .as_str()
+            .filter(|v| matches!(*v, "best" | "ok" | "reroll"))
+            .unwrap_or("noData");
+        json!({
+            "id":id, "name":label(&slot["name"], 40), "grade":label(&slot["grade"], 8),
+            "verdict":verdict, "few":slot["few"].as_bool().unwrap_or_default(),
+            "rarity":label(&slot["rarity"], 20),
+            "icon":slot["icon"].as_str().and_then(|s| crate::client::assets::normalize(s).ok()).unwrap_or_default(),
+        })
+    }).collect();
+    let best = input["best"].as_u64().filter(|i| *i < slots.len() as u64);
+    let card = json!({
+        "count":slots.len(), "slots":slots, "best":best, "weak":input["weak"].as_bool().unwrap_or_default(),
+        "champion":{"id":hero, "short":label(&input["champion"]["short"], 32)},
+        "source":"aramhex", "patch":label(&input["patch"], 20), "ended":false,
+    });
+    let (summary, speak) = summarize_pick(&card);
+    json!({"status":"ok","card":card,"text":summary,"speak":speak,"championId":hero})
 }
 
 /// 在后台下推荐的本地模型（已经在下就什么都不做）：状态先是“正在下载”，下完是“下好了”或“没下成”（页面用 status 看）。
@@ -1517,6 +1603,10 @@ pub(crate) mod tests {
         assert_eq!(card["source"], "aramhex");
         assert_eq!(card["patch"], "16.23");
         assert_eq!(card["ended"], false);
+        let projected = manual_augment_result(&card);
+        assert_eq!(projected["card"], card);
+        assert_eq!(projected["championId"], 39);
+        assert_eq!(projected["speak"], "选第三个");
         assert_eq!(card["champion"]["short"], "艾瑞莉娅");
         let text = card.to_string();
         assert!(
@@ -1916,6 +2006,7 @@ pub(crate) mod tests {
         /// 报的游戏事件（类型，数据）。
         events: Mutex<Vec<(String, Map<String, Value>)>>,
         stats: bool,
+        client: bool,
         /// 自带的自动化“海斗三选一”开没开（收尾小修 11f：宿主经插件桥告诉插件）。
         augment_on: std::sync::atomic::AtomicBool,
         /// 截屏识别调了几次（`screen_text`）。
@@ -1930,6 +2021,7 @@ pub(crate) mod tests {
                 settings: Mutex::new(json!({"watchAugments": true})),
                 events: Mutex::new(Vec::new()),
                 stats: true,
+                client: true,
                 augment_on: std::sync::atomic::AtomicBool::new(true),
                 screens: std::sync::atomic::AtomicUsize::new(0),
             })
@@ -1958,7 +2050,11 @@ pub(crate) mod tests {
             true
         }
         fn source_enabled(&self, source: &str) -> bool {
-            source != crate::SOURCE_STATS || self.stats
+            match source {
+                crate::SOURCE_STATS => self.stats,
+                crate::SOURCE_CLIENT => self.client,
+                _ => true,
+            }
         }
         fn settings(&self) -> Value {
             self.settings.lock().unwrap().clone()
@@ -2109,6 +2205,7 @@ pub(crate) mod tests {
                 settings: Mutex::new(settings.clone()),
                 events: Mutex::new(Vec::new()),
                 stats,
+                client: true,
                 augment_on: std::sync::atomic::AtomicBool::new(true),
                 screens: std::sync::atomic::AtomicUsize::new(0),
             });
@@ -2212,6 +2309,27 @@ pub(crate) mod tests {
         plugin.pick_tick(&host).await;
         assert_eq!(fake.screens.load(SeqCst), 1);
         assert!(fake.events().is_empty(), "{:?}", fake.events());
+    }
+
+    #[tokio::test]
+    async fn manual_augment_scan_respects_the_client_switch_before_looking_at_the_game() {
+        let plugin = LolPlugin::new();
+        let mut fake = FakeHost::new(missing());
+        Arc::get_mut(&mut fake).unwrap().client = false;
+        let host: Arc<dyn Host> = fake.clone();
+        for input in [json!({}), json!({"champion":"  "})] {
+            let res = plugin.augment_scan_tool(&host, &input).await;
+            assert_eq!(res.content["status"], "client_disabled");
+            assert!(res.content["reason"]
+                .as_str()
+                .unwrap()
+                .contains("读客户端数据"));
+        }
+        assert!(fake.events().is_empty());
+        let res = plugin
+            .augment_scan_tool(&host, &json!({"champion":"刀妹"}))
+            .await;
+        assert_eq!(res.content["status"], "ocr_missing");
     }
 
     #[tokio::test]

@@ -59,6 +59,7 @@
     "cooldownSeconds": 0,
     "enabled": true
   },
+  "requiresEvent": true,
   "usesWindow": false,
   "asks": false,
   "tools": [],

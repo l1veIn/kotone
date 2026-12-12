@@ -432,11 +432,53 @@ pub struct AutomationHeader {
     pub default_enabled: bool,
     #[serde(default)]
     pub requires: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "automation_params")]
     pub params: Vec<FieldSpec>,
     /// 其余的键（`on`、`schedule`、`hotkey`……）。
     #[serde(flatten)]
     pub rest: BTreeMap<String, Value>,
+}
+
+/// `from_choice` 只属于自动化升级，不能让普通设置字段也接受这个键。校验后只保留
+/// 现在的参数，实际迁移由 kotone_script::bundled 读取原文执行。
+fn automation_params<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<FieldSpec>, D::Error> {
+    use serde::de::Error as _;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyChoice {
+        field: String,
+        equals: String,
+    }
+
+    let mut params = Vec::new();
+    let mut migrations = Vec::new();
+    for mut table in Vec::<toml::Table>::deserialize(d)? {
+        if let Some(value) = table.remove("from_choice") {
+            let old: LegacyChoice = value.try_into().map_err(D::Error::custom)?;
+            migrations.push((params.len(), old));
+        }
+        let field: FieldSpec = toml::Value::Table(table)
+            .try_into()
+            .map_err(D::Error::custom)?;
+        params.push(field);
+    }
+    for (index, old) in migrations {
+        let param = &params[index];
+        if param.kind != crate::manifest::FieldKind::Boolean
+            || !crate::naming::valid_key(&old.field)
+            || old.field.contains('-')
+            || params.iter().any(|p| p.id == old.field)
+            || old.equals.trim().is_empty()
+            || old.equals.chars().count() > 40
+        {
+            return Err(D::Error::custom(format!(
+                "参数 {}：from_choice 只用于把已移除的枚举选项转换成开关",
+                param.id
+            )));
+        }
+    }
+    Ok(params)
 }
 
 /// 说明开头那一行。

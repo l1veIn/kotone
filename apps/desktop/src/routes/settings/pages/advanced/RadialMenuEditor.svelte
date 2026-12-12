@@ -27,7 +27,7 @@
     type RadialSlotCount,
     type RadialSubSlot,
   } from "../../../../lib/ipc";
-  import type { Automation } from "../../../../lib/automation";
+  import { canBindManually, type Automation } from "../../../../lib/automation";
   import {
     cloneRadialData,
     createDefaultRadialConfig,
@@ -217,8 +217,12 @@
   });
 
   const automationOptions = $derived(
-    automations.map((a) => ({ value: a.id, label: a.name })),
+    automations.filter(canBindManually).map((a) => ({ value: a.id, label: a.name })),
   );
+  const selectedEventOnly = $derived.by(() => {
+    const action = selectedSlot?.action;
+    return action?.type === "automation" && automations.some((a) => a.id === action.id && !canBindManually(a));
+  });
   const toolOptions = $derived(
     bindableTools.map((t) => ({
       value: t.name,
@@ -298,7 +302,7 @@
           leafKind === "ask"
             ? { type: "ask", text: "" }
             : leafKind === "automation"
-              ? { type: "automation", id: automations[0]?.id ?? "", args: {} }
+              ? { type: "automation", id: automationOptions[0]?.value ?? "", args: {} }
               : leafKind === "tool"
                 ? { type: "tool", name: bindableTools[0]?.name ?? "", args: {} }
                 : { type: "empty" };
@@ -313,7 +317,7 @@
         kind === "ask"
           ? { type: "ask", text: "" }
           : kind === "automation"
-            ? { type: "automation", id: automations[0]?.id ?? "", args: {} }
+            ? { type: "automation", id: automationOptions[0]?.value ?? "", args: {} }
             : kind === "tool"
               ? { type: "tool", name: bindableTools[0]?.name ?? "", args: {} }
               : kind === "submenu"
@@ -972,6 +976,9 @@
               />
             </label>
           {:else if selectedSlot.action.type === "automation"}
+            {#if selectedEventOnly}
+              <p class="m-0 text-xs text-destructive" role="alert">{m.hotkeys_event_only()}</p>
+            {/if}
             {#if automationOptions.length}
               <div class="space-y-1">
                 <span class="text-xs font-medium text-muted-foreground">{m.radial_automation_label()}</span>

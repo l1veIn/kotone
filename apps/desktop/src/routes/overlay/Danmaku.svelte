@@ -115,6 +115,8 @@
         { transform: `translate3d(${motion.endX}px,0,0)` },
       ], { duration: motion.durationMs, easing: "linear", fill: "both" });
       animation.currentTime = elapsed;
+      // Only acknowledge an animation that started, never a stale snapshot or a cancelled item.
+      if (isTauri) void invoke("danmaku_started", { id: presentation.id }).catch(() => {});
       void animation.finished.then(() => {
         if (!disposed) complete(presentation.id);
       }, () => {});
@@ -173,6 +175,7 @@
   {#each items as item (item.id)}
     {@const appearance = danmakuStyle(item)}
     <div class="message" data-testid="danmaku-message" data-presentation-id={item.id} data-track={item.track ?? 0}
+      style:opacity={appearance.opacity} style:text-shadow={appearance.textShadow}
       style:font-size={`min(${appearance.fontSize}px, calc(100vh / 1.4))`} style:color={appearance.color} use:fly={item}>
       {#if appearance.emote.src}<img class="emote" src={appearance.emote.src} alt="" draggable="false" />{/if}
       <span>{danmakuText(item.text)}</span>
@@ -182,6 +185,6 @@
 
 <style>
   .stage { position: fixed; inset: 0; pointer-events: none; overflow: hidden; background: transparent; user-select: none; }
-  .message { position: absolute; top: 0; left: 0; display: inline-flex; align-items: center; gap: .2em; width: max-content; max-width: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; font-weight: 700; line-height: 1.35; white-space: nowrap; pointer-events: none; text-shadow: -1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000, 0 2px 6px #000c; transform: translate3d(100vw, 0, 0); will-change: transform; }
+  .message { position: absolute; top: 0; left: 0; display: inline-flex; align-items: center; gap: .2em; width: max-content; max-width: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; font-weight: 700; line-height: 1.35; white-space: nowrap; pointer-events: none; transform: translate3d(100vw, 0, 0); will-change: transform; }
   .emote { width: 1.4em; height: 1.4em; flex: 0 0 auto; object-fit: contain; pointer-events: none; }
 </style>

@@ -112,6 +112,40 @@ const CARDS = ["opening", "summary", "today", "champ-select", "augment-pick"];
 const ELEVEN = [...IN_GAME, ...CARDS];
 const luau = (testInfo: TestInfo, id: string) => join(testInfo.project.testDir, "lol", "automations", `${id}.luau`);
 
+for (const [locale, modes] of [
+  ["zh-CN", ["跟随全局", "仅语音", "仅弹幕", "语音 + 弹幕", "仅聊天记录"]],
+  ["en", ["Use global settings", "Voice only", "Floating text only", "Voice and floating text", "Chat history only"]],
+] as const) {
+  test(`item alerts save recipients and a localized delivery choice (${locale})`, async ({ page }, testInfo) => {
+    const item = bundledInstance(luau(testInfo, "enemy-item"), { id: "lol", name: "英雄联盟", version: "0.2.0" });
+    await page.addInitScript(({ locale, item }) => {
+      localStorage.setItem("PARAGLIDE_LOCALE", locale);
+      (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = [item];
+    }, { locale, item });
+    await open(page);
+    await openPlugin(page, "lol");
+    await page.getByTestId("plugin-settings-button").click();
+    const row = page.locator('[data-testid="plugin-automation"][data-automation-id="lol.enemy-item"]');
+    await row.getByTestId("plugin-automation-params-toggle").click();
+    const form = row.getByTestId("plugin-automation-params");
+    const field = (name: string) => form.getByTestId(`plugin-setting-${name}`);
+    for (const group of ["include_self", "include_allies", "include_enemies"]) {
+      await expect(field(group)).toBeChecked();
+    }
+    await field("include_allies").click();
+    await expect(field("delivery")).toContainText(modes[0]);
+    await field("delivery").click();
+    for (const name of modes) await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
+    await page.getByRole("option", { name: modes[3], exact: true }).click();
+    await form.getByTestId("plugin-settings-save").click();
+    await expect(row.getByTestId("plugin-automation-values")).toContainText(modes[3]);
+    await expect(row.getByTestId("plugin-automation-values")).not.toContainText(/true|false/);
+    await expect(field("include_allies")).not.toBeChecked();
+    await expect(field("include_self")).toBeChecked();
+    await expect(field("include_enemies")).toBeChecked();
+  });
+}
+
 test("the eleven old pushes are bundled automations in the plugin's settings, on by default, and there is no push section", async ({ page }, testInfo) => {
   const seed = ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
   await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);

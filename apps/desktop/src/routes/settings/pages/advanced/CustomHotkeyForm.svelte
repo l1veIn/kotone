@@ -11,7 +11,7 @@
   import SelectField from "$lib/components/settings/SelectField.svelte";
   import ArgsForm from "../automation/ArgsForm.svelte";
   import { addHotkey, checkHotkey, saveCustomHotkey, type HotkeyBinding, type Settings } from "../../../../lib/ipc";
-  import type { Automation } from "../../../../lib/automation";
+  import { canBindManually, type Automation } from "../../../../lib/automation";
   import { captureHotkey } from "../../../../lib/hotkeyCapture";
   import { firstConflictName } from "../../../../lib/hotkeyNames";
   import { companionName } from "../../../../lib/stores/companion";
@@ -48,7 +48,8 @@
   let checkVersion = 0;
 
   const rowId = start?.id ? `custom.${start.id}` : undefined;
-  const automation = $derived(automations.find((a) => a.id === automationId) ?? null);
+  const bindable = $derived(automations.filter(canBindManually));
+  const automation = $derived(bindable.find((a) => a.id === automationId) ?? null);
   /** 叫她不带话：加的时候是又一个呼叫键；改一条快捷指令时话不能清空。 */
   const plainCall = $derived(kind === "say" && !text.trim() && !start);
   const ready = $derived(
@@ -134,17 +135,20 @@
       {start ? m.hotkeys_custom_say_hint_edit({ name: $companionName }) : m.hotkeys_custom_say_hint({ name: $companionName })}
     </p>
   {:else}
-    {#if automations.length}
+    {#if !automation && automations.some((a) => a.id === automationId && !canBindManually(a))}
+      <p class="m-0 text-xs text-destructive" role="alert">{m.hotkeys_event_only()}</p>
+    {/if}
+    {#if bindable.length}
       <div class="flex flex-wrap items-center gap-3">
         <span class="w-28 shrink-0 text-[13px] text-foreground">{m.hotkeys_custom_automation_label()}</span>
         <div class="min-w-0 flex-1">
           <SelectField ariaLabel={m.hotkeys_custom_automation_label()} testid="custom-automation" value={automationId}
-            options={automations.map((a) => ({ value: a.id, label: a.name }))}
+            options={bindable.map((a) => ({ value: a.id, label: a.name }))}
             onchange={(id) => {
               automationId = id;
               automationArgs = {};
               // 插件带的自动化在说明里写了热键怎么按（ADR 067 第 2 期 `hotkey = { press = … }`）：选它时照它填，玩家还能改
-              const declared = automations.find((a) => a.id === id)?.instance?.hotkey?.press;
+              const declared = bindable.find((a) => a.id === id)?.instance?.hotkey?.press;
               if (declared) press = declared;
             }} />
         </div>

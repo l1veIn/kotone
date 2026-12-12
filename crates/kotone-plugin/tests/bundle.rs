@@ -168,6 +168,35 @@ fn i18n_default_without_its_file_is_a_warning() {
 }
 
 #[test]
+fn only_automation_switches_can_migrate_a_removed_choice() {
+    let field = r#"id = "mine"
+type = "boolean"
+label = "自己"
+description = "提醒自己的出装"
+default = true
+from_choice = { field = "whose", equals = "all" }"#;
+    let source = format!("--[[kotone\nid = \"items\"\nname = \"出装\"\n[[params]]\n{field}\n]]\n");
+    let header = parse_automation(&source).unwrap();
+    assert_eq!(header.params[0].id, "mine");
+    assert_eq!(header.params[0].default, Some(true.into()));
+    assert!(toml::from_str::<kotone_plugin::FieldSpec>(field).is_err());
+
+    for bad in [
+        source.replace("boolean", "text"),
+        source.replace("whose", "mine"),
+        source.replace("whose", "old-name"),
+        source.replace("whose", "_old"),
+        source.replace("all", " "),
+        source.replace("all", &"很".repeat(41)),
+        source.replace("equals", "typo"),
+        source.replace("equals", "extra = true, equals"),
+        source.replace("from_choice", "from_choices"),
+    ] {
+        assert!(parse_automation(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn headers_parse() {
     let skill = parse_skill("---\r\nname: a\r\ndescription: \"b c\"\r\n---\r\nbody").unwrap();
     assert_eq!(

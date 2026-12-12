@@ -1,7 +1,7 @@
 --[[kotone
 id = "enemy-item"
 name = "出装提醒"
-description = "有人出了一件成装（无尽、帽子、中娅……）、复活甲、中娅、水银、女妖、巨蛇之牙这类关键装备，或者第一次有了重伤装备（小件也算）时提醒：对面出的成装和谁出的关键装备、重伤，她说一句（“对面亚索出了无尽”）、显示一行；队友和你自己出的成装只显示一行。不想要就关掉。"
+description = "选好要关注的英雄和装备，按同一种方式提醒。每条提醒都会保存在聊天记录里。"
 on = { event = ["lol.item"], game = "lol" }
 default_enabled = true
 
@@ -9,27 +9,44 @@ default_enabled = true
 id = "scope"
 type = "enum"
 label = "范围"
-description = "every：每件成装都报，还有关键装备和第一次出重伤（以前就是这样）；key：只报复活甲、中娅、水银、女妖、巨蛇之牙这类关键装备和第一次出重伤。"
+description = "可以报每件成装，也可以只报复活甲、中娅、水银等关键装备。两种范围都报第一次出重伤，包括重伤小件。"
 options = ["every", "key"]
 default = "every"
 tags = ["装备", "提醒"]
 
 [[params]]
-id = "whose"
-type = "enum"
-label = "报谁"
-description = "all：双方都报（队友和你自己的成装只显示一行，不说；以前就是这样）；enemy：只报对面的。"
-options = ["all", "enemy"]
-default = "all"
+id = "include_allies"
+type = "boolean"
+label = "己方队友"
+description = "提醒队友的出装，不包括你自己。"
+default = true
+from_choice = { field = "whose", equals = "all" }
+tags = ["装备", "提醒"]
+
+[[params]]
+id = "include_self"
+type = "boolean"
+label = "自己"
+description = "提醒你自己的出装。"
+default = true
+from_choice = { field = "whose", equals = "all" }
+tags = ["装备", "提醒"]
+
+[[params]]
+id = "include_enemies"
+type = "boolean"
+label = "敌方"
+description = "提醒敌方英雄的出装。"
+default = true
 tags = ["装备", "提醒"]
 
 [[params]]
 id = "delivery"
 type = "enum"
 label = "怎么提醒"
-description = "要说的那些怎么提醒。say：她说一句、显示一行（以前就是这样）；danmaku：只出一条弹幕，不说、不留一行；line：只显示一行，不说。队友和你自己出的成装不管选哪个都只显示一行。"
-options = ["say", "danmaku", "line"]
-default = "say"
+description = "跟随全局时使用当前的默认回答方式。仅语音时播放失败也不会改发弹幕。仅聊天记录时不会在游戏上显示提醒。"
+options = ["default", "say", "danmaku", "both", "line"]
+default = "default"
 tags = ["装备", "语音", "弹幕"]
 ]]
 -- 规则（可以改）：args 是英雄联盟插件报的“有人出了关键装备 / 成装”（一人一件）：哪边（team）、英雄（champion，有外号时
@@ -40,7 +57,9 @@ if args.scope == "key" and kind == "completed" then
   return
 end
 local enemy = args.team == "enemy"
-if not enemy and args.whose == "enemy" then
+if (enemy and not args.include_enemies)
+  or (not enemy and args.me and not args.include_self)
+  or (not enemy and not args.me and not args.include_allies) then
   return
 end
 
@@ -81,8 +100,25 @@ if enemy then
   side = "对面"
 end
 local text = take(side .. who .. "出了" .. what, 40)
--- 说出来的：对面的、关键装备、重伤；队友和你自己别的成装只显示一行
-local voiced = kind == "key" or kind == "grievous" or enemy
+-- 聊天始终留一条，避免悬浮行和弹幕重复显示。
+local tone = "good"
+if enemy then
+  tone = "bad"
+end
+card({ summary = text, tone = tone, floating = false })
+
+local voice = args.delivery == "say" or args.delivery == "both"
+local overlay = args.delivery == "danmaku" or args.delivery == "both"
+if args.delivery == "default" then
+  voice, overlay = default_delivery()
+end
+if not voice then
+  if overlay then
+    danmaku(text)
+  end
+  return
+end
+
 local ways
 if enemy then
   ways = { "对面" .. who .. "出了" .. what, who .. "出了" .. what, "对面" .. who .. "有" .. what .. "了" }
@@ -96,24 +132,6 @@ for _, way in ipairs(ways) do
   end
 end
 
--- 一行字的颜色（和以前推送的一格一样）：对面的是 bad，你和队友的是 good
-local tone = "good"
-if enemy then
-  tone = "bad"
-end
--- 不出声的（队友和你自己的成装）不管怎么提醒都只显示一行；要说的那些照“怎么提醒”
-if not voiced then
-  line(text, { tone = tone })
-  return
-end
-if args.delivery == "danmaku" then
-  danmaku(text)
-  return
-end
-line(text, { tone = tone })
-if args.delivery == "line" or #fit == 0 then
-  return
-end
 -- 多要紧：关键装备（复活甲、中娅、水银……）和第一次出重伤是 2（要紧，能打断正在念的不那么要紧的提醒，不等着合并）；
 -- 普通成装是 0（不急，扎堆时和别的合并成一句）
 local urgency = 0
@@ -121,4 +139,8 @@ if kind == "key" or kind == "grievous" then
   urgency = 2
 end
 -- 几种说法轮着用：照这局第几件挑
-say(fit[((args.seq or 1) - 1) % #fit + 1], { urgency = urgency, expires = 5 })
+local phrase = text
+if #fit > 0 then
+  phrase = fit[((args.seq or 1) - 1) % #fit + 1]
+end
+say(phrase, { urgency = urgency, expires = 5, fallback = false, danmaku = overlay })

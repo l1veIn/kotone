@@ -341,6 +341,7 @@ pub const FIELDS: &[Field] = &[
     f("assistant.speechRate", "语速", "琴音 → 交互 → 声音与弹幕", "-10–10，0 为正常。", NONE, NOW),
     f("output.danmaku.speedPxPerSec", "弹幕速度", "琴音 → 交互 → 声音与弹幕", "像素/秒，40–600。", NONE, NOW),
     f("output.danmaku.fontSize", "弹幕字号", "琴音 → 交互 → 声音与弹幕", "16–72。", NONE, NOW),
+    f("output.danmaku.opacityPercent", "弹幕不透明度", "琴音 → 交互 → 声音与弹幕", "10–100%，默认 100%。文字、描边和表情一起调节。", NONE, NOW),
     f("output.danmaku.topOffsetPx", "弹幕距顶部", "琴音 → 交互 → 声音与弹幕", "像素，0–2160。", NONE, NOW),
     f("output.danmaku.color", "弹幕颜色", "琴音 → 交互 → 声音与弹幕", "#RRGGBB。", NONE, NOW),
     f("output.danmaku.emote", "弹幕琴音表情", "琴音 → 交互 → 声音与弹幕", "弹幕前面带不带她的表情、带哪一个；none（默认）= 不带。", &[("none", "不显示"), ("hello", "打招呼"), ("cheering", "加油"), ("pointing", "指"), ("amazed", "惊讶")], NOW),
@@ -667,6 +668,7 @@ pub const AGENT_SETTABLE: &[&str] = &[
     // 弹幕的样子
     "kotone.output.danmaku.speed_px_per_sec",
     "kotone.output.danmaku.font_size",
+    "kotone.output.danmaku.opacity_percent",
     "kotone.output.danmaku.top_offset_px",
     "kotone.output.danmaku.color",
     "kotone.output.danmaku.emote",
@@ -742,6 +744,7 @@ pub const RANGES: &[(&str, f64, f64)] = &[
     ("assistant.speechRate", -10.0, 10.0),
     ("output.danmaku.speedPxPerSec", 40.0, 600.0),
     ("output.danmaku.fontSize", 16.0, 72.0),
+    ("output.danmaku.opacityPercent", 10.0, 100.0),
     ("output.danmaku.topOffsetPx", 0.0, 2160.0),
     ("radialMenu.soundVolume", 0.0, 100.0),
     ("radialMenu.deadzonePx", 20.0, 80.0),

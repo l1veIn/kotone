@@ -124,6 +124,20 @@ fn lol_server() -> PluginServer {
     }))
 }
 
+/// 内置插件审过的、限定给某一条自带程序的工具结果。未登记的组合不改变原来的不可信数据规则。
+pub(crate) type ProgramView = fn(&Value) -> Value;
+
+pub(crate) fn program_view(plugin: &str, automation: &str, tool: &str) -> Option<ProgramView> {
+    use kotone_plugin_lol::tools;
+    let action = automation.strip_prefix(plugin)?.strip_prefix('.')?;
+    match (plugin, action, tool) {
+        (kotone_plugin_lol::ID, tools::MANUAL_AUGMENT, tools::TOOL_AUGMENT_SCAN) => {
+            Some(tools::manual_augment_result)
+        }
+        _ => None,
+    }
+}
+
 /// 带的自动化热键按下时 `chat()` 算“玩家自己的语音输入”的内置插件（ADR 070 第 2 期：前台是什么窗就往哪发、不受“允许自动化
 /// 输入”管，`automation::grants::speaks_as_player`）：只有语音输入。别的进程内的内置插件（第 4 步 8d-2b 搬上桥的英雄联盟一键喊话）
 /// 照“替你发”：绑前台的游戏窗口、要这个游戏允许自动化输入（和它在旧插件表里时一样，待玩家定）。

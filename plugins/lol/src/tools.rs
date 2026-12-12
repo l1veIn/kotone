@@ -38,6 +38,9 @@ pub const TOOL_CONTROL_GET: &str = "lol.control_get";
 pub const TOOL_CONTROL_SET: &str = "lol.control_set";
 /// 手动触发一次海斗海克斯三选一 / 四选一识别（一次本地文字识别，不后台高频轮询）。
 pub const TOOL_AUGMENT_SCAN: &str = "lol.augment_scan";
+/// 唯一能拿到手动扫描卡片数据的自带程序。工具本身依然是 UNTRUSTED_TOOLS。
+pub const MANUAL_AUGMENT: &str = "augment-scan";
+pub use crate::pushes::augment_pick::manual_augment_result;
 
 /// 第 4 步 8d-2a 以前就有的工具（照这个顺序，清单里也是这个顺序，后面接新加的两个）。
 pub const OLD_TOOLS: &[&str] = &[

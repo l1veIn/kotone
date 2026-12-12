@@ -517,6 +517,7 @@ pub fn run() {
             companion::assistant::assistant_call,
             companion::assistant::stop_speech,
             foundation::overlay::danmaku::get_danmaku,
+            foundation::overlay::danmaku::danmaku_started,
             foundation::overlay::danmaku::finish_danmaku,
             foundation::overlay::annotations::get_overlay_annotations,
             foundation::overlay::annotations::get_overlay_media,

@@ -531,6 +531,16 @@ fn the_skill_lists_the_bundled_automations_and_settings() {
             "{file}：技能里没写“{}”",
             header.name
         );
+        if header.id == "enemy-item" {
+            for param in &header.params {
+                for key in std::iter::once(&param.id).chain(&param.options) {
+                    assert!(
+                        text.contains(&format!("`{key}`")),
+                        "出装提醒缺少说明：{key}"
+                    );
+                }
+            }
+        }
     }
     for field in &manifest().settings.as_ref().unwrap().fields {
         assert!(text.contains(&format!("`{}`", field.id)), "{}", field.id);
@@ -549,7 +559,12 @@ fn the_skill_lists_the_bundled_automations_and_settings() {
 /// 清单、自带的自动化里给玩家看的字都有英文（照 CS2）；英文里没有用不到的。
 #[test]
 fn every_player_facing_text_has_an_english_translation() {
-    let en: Map<String, Value> = serde_json::from_str(crate::MESSAGES[0].1).unwrap();
+    let messages = |lang: &str| -> Map<String, Value> {
+        let (_, text) = crate::MESSAGES.iter().find(|(id, _)| *id == lang).unwrap();
+        serde_json::from_str(text).unwrap()
+    };
+    let en = messages("en");
+    let zh = messages("zh");
     let m = manifest();
     let mut wanted: Vec<String> = vec![m.name.clone(), m.description.clone()];
     wanted.extend(m.pages.iter().map(|p| p.title.clone()));
@@ -589,6 +604,17 @@ fn every_player_facing_text_has_an_english_translation() {
         for param in &header.params {
             wanted.push(param.label.clone());
             wanted.push(param.description.clone());
+            if header.id == "enemy-item" {
+                for key in &param.options {
+                    assert!(
+                        zh.get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.trim().is_empty()),
+                        "出装提醒的选项没有中文：{key}"
+                    );
+                    wanted.push(key.clone());
+                }
+            }
         }
     }
     wanted.retain(|w| !w.is_empty());

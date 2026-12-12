@@ -9,7 +9,7 @@
 //! `plugin.lol.*` 是真的英雄联盟（第 4 步 8d-2b 搬上插件桥：0.2 清单只有一项设置“三选一时看画面”，`plugin.lol.watch_augments`；
 //! 在宿主里装上、不启动，它的设置照清单进目录，存走同一条路）。**替身，写明**：英雄联盟没有文字设置、没有 `secret`，这两种由
 //! `hello` 的设置代替（`plugin.hello.*`）。`automation.lol.*` 是真的：第 4 步 8b-1 起英雄联盟自带“出装提醒”（`enemy-item`，以前的
-//! 推送“出成装了”，`scope`、`whose`、`delivery` 三个参数，默认照以前的推送：每件成装、双方都报），照启动时那样读进来（8d-2b 以前从
+//! 推送“出成装了”，范围、三种归属、提醒方式五个参数，默认照以前的推送：每件成装、双方都报），照启动时那样读进来（8d-2b 以前从
 //! 旧插件表读，8d-2b 起从插件桥的宿主读；8b-1 以前这里挂的是
 //! ADR 067 原文那条替身，默认只报关键装备、只报对面；换成真的以后，测试里改成“非默认值”的那几处跟着换成另一个值，改的意思不变）。
 //! 只剩一条 11 个参数的替身（`lol.many`，英雄联盟没有那么多参数的自动化），触发是本体自己的通用事件 `game.match_started`（本体
@@ -51,7 +51,9 @@ const TOKEN: &str = "plugin.hello.token";
 const WATCH: &str = "plugin.lol.watch_augments";
 const ENEMY_ITEM: &str = "lol.enemy-item";
 const SCOPE: &str = "automation.lol.enemy-item.scope";
-const WHOSE: &str = "automation.lol.enemy-item.whose";
+const ALLIES: &str = "automation.lol.enemy-item.include_allies";
+const ME: &str = "automation.lol.enemy-item.include_self";
+const ENEMIES: &str = "automation.lol.enemy-item.include_enemies";
 const MERGE: &str = "kotone.output.speech.merge_window_ms";
 /// “对面大招好了”那一条的开关（收尾小修 11c）。
 const ULT_SWITCH: &str = "automation.lol.enemy-ult.enabled";
@@ -230,7 +232,9 @@ impl Rig {
             ids,
             [
                 "automation.lol.enemy-item.scope",
-                "automation.lol.enemy-item.whose",
+                ALLIES,
+                ME,
+                ENEMIES,
                 "automation.lol.enemy-item.delivery"
             ]
         );
@@ -391,7 +395,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(watch["value"], false);
     assert_eq!(watch["settable"], true);
     assert_eq!(watch["page"], "插件 → 英雄联盟 → 设置");
-    // 每条自动化另有一项开关（英雄联盟带十八条：含手动触发“识别海斗海克斯”），参数 14 个
+    // 每条自动化另有一项开关（英雄联盟带十八条：含手动触发“识别海斗海克斯”），参数 16 个
     let lol_entries: Vec<_> = registry
         .entries()
         .iter()
@@ -400,8 +404,8 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(lol_entries.iter().filter(|e| e.is_switch()).count(), 18);
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        14 + 18,
-        "开关 18 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 3 个、资源刷新提醒 1 个、对面倒了一片 1 个；加上加载时双方战绩、这局总结、选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一与识别海斗海克斯的“说选第几个”各 1 个"
+        16 + 18,
+        "开关 18 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 5 个、资源刷新提醒 1 个、对面倒了一片 1 个；加上加载时双方战绩、这局总结、选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一与识别海斗海克斯的“说选第几个”各 1 个"
     );
 
     // 3. 改两项
@@ -417,30 +421,33 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
                 value: json!("正式"),
             },
             SetChange {
-                key: WHOSE.into(),
-                value: json!("enemy"),
+                key: ALLIES.into(),
+                value: json!(false),
             },
         ],
-        "玩家说只报对面的出装",
+        "玩家说不报队友的出装",
     )
     .unwrap();
     let id = changed.change_id.clone().unwrap();
     assert!(changed.summary.contains("语气"), "{}", changed.summary);
     // 存在各自原来的地方：插件的设置在 plugins.hello.settings，参数在自动化库
     assert_eq!(rig.plugin_values()["tone"], "正式");
-    assert_eq!(rig.library.changed_params()[ENEMY_ITEM]["whose"], "enemy");
+    assert_eq!(
+        rig.library.changed_params()[ENEMY_ITEM]["include_allies"],
+        false
+    );
     // 插件收到 settings_changed、读到新值；实例下一次跑就用新的参数
     assert!(rig.plugin_saw_tone("正式"), "hello 没收到设置改了");
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "enemy");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["include_allies"], false);
     assert_eq!(rig.args_of(ENEMY_ITEM)["scope"], "every");
 
     // 4. 偏离默认的只有这两项，带上次谁改的、为什么
     let diffed = ops::diff(&registry, &rig.settings(), &history, None);
     let fields = diffed["fields"].as_array().unwrap();
-    assert_eq!(keys(fields), [TONE, WHOSE]);
+    assert_eq!(keys(fields), [TONE, ALLIES]);
     assert!(fields
         .iter()
-        .all(|f| f["lastChange"]["reason"] == "玩家说只报对面的出装"));
+        .all(|f| f["lastChange"]["reason"] == "玩家说不报队友的出装"));
 
     // 5. 撤销以后完全恢复
     ops::revert(
@@ -460,7 +467,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert!(rig.plugin_values().is_empty(), "{:?}", rig.plugin_values());
     assert!(rig.library.changed_params().is_empty());
     assert!(rig.plugin_saw_tone("随意"), "撤销以后 hello 没收到");
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "all");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["include_allies"], true);
     assert!(
         ops::diff(&registry, &rig.settings(), &history, None)["fields"]
             .as_array()
@@ -615,9 +622,9 @@ fn by_source(outputs: &SharedOutputs) -> BTreeMap<String, u64> {
 ///    还有“对面大招好了”；
 /// 3. `config.search` 照来源查那条的参数（带 `description`），玩家的话也查得到；同一次查同时命中 `kotone.output.speech.*`、
 ///    `plugin.lol.*`（英雄联盟真的那一项设置）、`automation.lol.*`；
-/// 4. `config.set` 改两项（只报关键装备、只报对面），回执写着是哪条（“把「出装提醒」的范围 「every」 → 「key」；……”）；
+/// 4. `config.set` 改三项（只报关键装备、关掉队友和自己），回执写着是哪条（“把「出装提醒」的范围 「every」 → 「key」；……”）；
 /// 5. 同样的事件再来一遍：出装提醒少说了（只剩对面的关键装备和重伤，一件一件和改之前一样），对面大招好了一条没少；
-/// 6. `config.diff` 只有这两项、带原因；`config.revert` 以后再来一遍，和最开始一模一样。
+/// 6. `config.diff` 只有这三项、带原因；`config.revert` 以后再来一遍，和最开始一模一样。
 #[test]
 fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     use super::super::lol_tests::{Out, ITEM, ULT};
@@ -628,7 +635,7 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     let kind_of = |n: usize| events[n].data["kind"].as_str().unwrap_or("").to_string();
     let enemy = |n: usize| events[n].data["team"] == "enemy";
 
-    // 1. 默认参数（每件成装、双方都报、说 + 一行）
+    // 1. 默认参数（每件成装、双方都报，这里模拟全局仅语音，另保留聊天记录）
     let (outputs, before) = play(&rig, &[ITEM, ULT], &events);
     let from_item = format!("automation:{}", ENEMY_ITEM);
     let from_ult = "automation:lol.enemy-ult".to_string();
@@ -656,7 +663,7 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     assert!(rows.iter().any(|r| r["kind"] == "line"), "{recent}");
     assert!(rows.iter().all(|r| r["status"] == "delivered"), "{recent}");
 
-    // 3. 照来源查那条的参数：三个，都带说明、能改；玩家的话（“出装 提醒”）也查得到；一次查同时命中三个命名空间
+    // 3. 照来源查那条的参数：五个，都带说明、能改；玩家的话（“出装 提醒”）也查得到；一次查同时命中三个命名空间
     let settings = rig.settings();
     let own = ops::search(
         &registry,
@@ -670,7 +677,9 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
         keys(&own.fields),
         [
             SCOPE,
-            WHOSE,
+            ALLIES,
+            ME,
+            ENEMIES,
             "automation.lol.enemy-item.delivery",
             ITEM_SWITCH
         ]
@@ -682,17 +691,17 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     }
     let scope = own.fields.iter().find(|f| f["key"] == SCOPE).unwrap();
     assert_eq!(scope["value"], "every");
-    assert!(scope["description"].as_str().unwrap().contains("key"));
+    assert!(scope["description"].as_str().unwrap().contains("关键装备"));
     let said = ops::search(&registry, &settings, "出装 提醒", None, false);
     let hit = keys(&said.fields);
-    assert!(hit.contains(&SCOPE) && hit.contains(&WHOSE), "{hit:?}");
+    assert!(hit.contains(&SCOPE) && hit.contains(&ALLIES), "{hit:?}");
     let all = ops::search(&registry, &settings, "合并 装备 三选一", None, false);
     let hit = keys(&all.fields);
     for want in [MERGE, WATCH, SCOPE] {
         assert!(hit.contains(&want), "{want}: {hit:?}");
     }
 
-    // 4. 改两项：只报关键装备、只报对面
+    // 4. 改三项：只报关键装备、关掉队友和自己
     let her = Caller::companion();
     let reason = "玩家说出装提醒太吵了，只要对面的关键装备";
     let changed = ops::set(
@@ -706,8 +715,12 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
                 value: json!("key"),
             },
             SetChange {
-                key: WHOSE.into(),
-                value: json!("enemy"),
+                key: ALLIES.into(),
+                value: json!(false),
+            },
+            SetChange {
+                key: ME.into(),
+                value: json!(false),
             },
         ],
         reason,
@@ -722,9 +735,9 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     );
     assert_eq!(
         changed.summary,
-        "把「出装提醒」的范围 「every」 → 「key」；把「出装提醒」的报谁 「all」 → 「enemy」"
+        "把「出装提醒」的范围 「every」 → 「key」；把「出装提醒」的己方队友 开 → 关；把「出装提醒」的自己 开 → 关"
     );
-    assert_eq!(changed.changed.len(), 2);
+    assert_eq!(changed.changed.len(), 3);
     let id = changed.change_id.clone().unwrap();
 
     // 5. 同样的事件再来一遍：出装提醒少说了，留下的正好是对面的关键装备、重伤（每件的输出和改之前一样）；对面大招好了没变
@@ -759,10 +772,10 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
         by_source(&play(&rig, &[ULT], &events).0)[&from_ult]
     );
 
-    // 6. 偏离默认的只有这两项，带原因；撤销以后再来一遍和最开始一模一样
+    // 6. 偏离默认的只有这三项，带原因；撤销以后再来一遍和最开始一模一样
     let diffed = ops::diff(&registry, &rig.settings(), &history, None);
     let fields = diffed["fields"].as_array().unwrap();
-    assert_eq!(keys(fields), [SCOPE, WHOSE]);
+    assert_eq!(keys(fields), [SCOPE, ALLIES, ME]);
     assert!(fields.iter().all(|f| f["lastChange"]["reason"] == reason));
     ops::revert(
         &registry,
@@ -838,7 +851,9 @@ fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
     let registry = rig.catalog();
     for key in [
         SCOPE,
-        WHOSE,
+        ALLIES,
+        ME,
+        ENEMIES,
         "automation.lol.enemy-item.delivery",
         WATCH,
         "automation.lol.enemy-item.enabled",
@@ -975,13 +990,13 @@ fn set_params_is_config_set_on_automation_keys() {
         &registry,
         &rig.library,
         ENEMY_ITEM,
-        &params(json!({"whose": "enemy", "scope": null})),
+        &params(json!({"include_allies": false, "scope": null})),
     )
     .unwrap();
     let got: BTreeMap<&str, &Value> = changes.iter().map(|c| (c.key.as_str(), &c.value)).collect();
     assert_eq!(
         got,
-        BTreeMap::from([(SCOPE, &json!("every")), (WHOSE, &json!("enemy"))])
+        BTreeMap::from([(SCOPE, &json!("every")), (ALLIES, &json!(false))])
     );
     let outcome = ops::set(
         &registry,
@@ -994,7 +1009,7 @@ fn set_params_is_config_set_on_automation_keys() {
     .unwrap();
     // 默认值的那项本来就是默认：没动
     assert_eq!(outcome.unchanged, [SCOPE]);
-    assert_eq!(rig.args_of(ENEMY_ITEM)["whose"], "enemy");
+    assert_eq!(rig.args_of(ENEMY_ITEM)["include_allies"], false);
     assert_eq!(history.read().len(), 1);
     // 和以前一样的话
     let error = |id: &str, v: Value| {
@@ -1012,8 +1027,8 @@ fn set_params_is_config_set_on_automation_keys() {
     };
     for (id, v) in [
         (ENEMY_ITEM, json!({"colour": "red"})),
-        (ENEMY_ITEM, json!({"whose": "nobody"})),
-        (ENEMY_ITEM, json!({"whose": 3})),
+        (ENEMY_ITEM, json!({"include_allies": "nobody"})),
+        (ENEMY_ITEM, json!({"include_allies": 3})),
         ("lol.nothing", json!({})),
     ] {
         assert_eq!(error(id, v.clone()), before(id, v), "{id}");
@@ -1039,12 +1054,12 @@ fn set_params_answers_exactly_like_before() {
         .into();
     assert_eq!(many_b.as_object().unwrap().len(), ops::SET_MAX + 1);
     let steps: Vec<(&str, Value)> = vec![
-        (ENEMY_ITEM, json!({"whose": "enemy", "scope": null})),
+        (ENEMY_ITEM, json!({"include_allies": false, "scope": null})),
         (ENEMY_ITEM, json!({})),
-        (ENEMY_ITEM, json!({"whose": "enemy"})),
+        (ENEMY_ITEM, json!({"include_allies": false})),
         (ENEMY_ITEM, json!({"colour": "red"})),
-        (ENEMY_ITEM, json!({"whose": "nobody"})),
-        (ENEMY_ITEM, json!({"whose": 3})),
+        (ENEMY_ITEM, json!({"include_allies": "nobody"})),
+        (ENEMY_ITEM, json!({"include_allies": 3})),
         ("lol.nothing", json!({})),
         ("lol.many", many_b.clone()),
         ("lol.many", json!({"p03": null, "p11": "a"})),
@@ -1094,7 +1109,7 @@ fn set_params_answers_exactly_like_before() {
     for rig in [&old, &new] {
         std::fs::create_dir(rig.home.path().join("automations.tmp")).unwrap();
     }
-    let p = params(json!({"whose": "all"}));
+    let p = params(json!({"include_allies": true}));
     let was = through_old(ENEMY_ITEM, &p);
     let now = through_new(ENEMY_ITEM, &p);
     assert!(was.as_ref().unwrap_err().contains("自动化"), "{was:?}");
@@ -1154,12 +1169,12 @@ fn config_set_and_set_params_agree_on_permissions() {
         .map(|p| {
             word(p.decide(
                 set_params,
-                &json!({"id": ENEMY_ITEM, "params": {"whose": "all"}}),
+                &json!({"id": ENEMY_ITEM, "params": {"include_allies": true}}),
             ))
         })
         .collect();
     // 收尾小修 11c：开关（automation.<插件>.<自动化>.enabled）也照 automation.set_params 判
-    for key in [WHOSE, TONE, ULT_SWITCH] {
+    for key in [ALLIES, TONE, ULT_SWITCH] {
         let via_config: Vec<&str> = policies
             .iter()
             .map(|p| word(p.decide(config_set, &on(key))))
@@ -1171,7 +1186,7 @@ fn config_set_and_set_params_agree_on_permissions() {
         .get(kotone_core::catalog::host::TOOL_CONFIG_REVERT)
         .unwrap();
     assert_eq!(
-        word(policies[3].decide(revert, &json!({"keys": [WHOSE]}))),
+        word(policies[3].decide(revert, &json!({"keys": [ALLIES]}))),
         "deny"
     );
     // 只改地基的：automation.set_params 设成禁止不影响
@@ -1181,7 +1196,7 @@ fn config_set_and_set_params_agree_on_permissions() {
     let program = Caller::automation("a-1", Author::Player);
     let no_switch = |_: &str| false;
     let refused =
-        config_cmd::params_permitted(TOOL_CONFIG_SET, &program, &[WHOSE.to_string()], &no_switch);
+        config_cmd::params_permitted(TOOL_CONFIG_SET, &program, &[ALLIES.to_string()], &no_switch);
     assert!(refused.is_err());
     assert!(config_cmd::params_permitted(
         TOOL_CONFIG_SET,
@@ -1194,7 +1209,7 @@ fn config_set_and_set_params_agree_on_permissions() {
     assert!(config_cmd::params_permitted(
         kotone_core::catalog::host::TOOL_CONFIG_REVERT,
         &Caller::Player,
-        &[WHOSE.to_string()],
+        &[ALLIES.to_string()],
         &no_switch
     )
     .is_ok());
@@ -1299,7 +1314,7 @@ fn stop_the_ult_alerts_end_to_end_with_the_real_lol() {
     assert!(config_cmd::params_permitted_in(
         kotone_core::catalog::host::TOOL_CONFIG_SET,
         &own_program,
-        &[WHOSE.to_string()],
+        &[ALLIES.to_string()],
         true,
         &with_lol,
         &is_switch,

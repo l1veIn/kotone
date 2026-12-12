@@ -30,6 +30,8 @@
   "shell_deepseek_form_submit_busy": "Testing…",
   "shell_deepseek_form_submit": "Test and continue",
   "shell_settings_load_failed": "Couldn't load settings: {error}",
+  "shell_fullscreen_overlay_warning": "Exclusive fullscreen detected. Switch the game to borderless fullscreen or windowed mode to see scrolling messages, the floating window, and the radial menu.",
+  "shell_fullscreen_overlay_dismiss": "Dismiss fullscreen warning for this session",
   "shell_settings_close_sidebar": "Close sidebar",
   "shell_settings_loading": "Loading settings…",
   "shell_sidebar_group_companion": "Game companion",
