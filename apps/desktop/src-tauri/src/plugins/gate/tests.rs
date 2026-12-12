@@ -212,9 +212,8 @@ fn only_a_fresh_click_or_the_player_s_own_words_can_mark_player_started() {
     drop(end);
     assert_eq!(mark(&kept, &clicks), (false, false));
 
-    // 插件桥按件取消以前只有音乐能标：别的内置插件在自己的页面上刚点了、或者她处理玩家的话时调，都标不上（第 4 步 3b：
-    // 游戏语音搬上插件桥，老插件表里换成原神；第 4 步 5a 原神也搬上了桥，这道闸照它包成的老插件的清单查，断言照旧）
-    for id in ["interpreter", "genshin", "lol"] {
+    // 只有音乐能标注“玩家开的”，其他内置页面也不能借这次点击。
+    for id in ["interpreter", "game-library", "lol"] {
         clicks.record(id, now);
         let page = Caller::plugin(id);
         assert_eq!(plugin(id).id, id, "是内置插件");

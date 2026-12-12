@@ -758,6 +758,19 @@ impl FakeClient {
                 };
                 reply(value)
             }
+            method::SOURCE_ENABLED => {
+                let p: crate::bridge::SourceEnabledParams = params(&request)?;
+                if !self
+                    .shared
+                    .manifest
+                    .sources
+                    .iter()
+                    .any(|s| s.id == p.source)
+                {
+                    return Err(refuse(ErrorKind::NotDeclared, "未声明的数据源"));
+                }
+                reply(!self.shared.fake.sources_off.contains(&p.source))
+            }
             method::SOURCE_STATUS => {
                 let p: SourceStatusParams = params(&request)?;
                 if !self

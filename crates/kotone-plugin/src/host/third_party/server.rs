@@ -568,6 +568,8 @@ impl Server {
     /// 宿主起它用的：起的时候才把 Key 填进去；装进来的包，程序在包里找、工作目录是包。
     fn launch(&self) -> Launch {
         let spec = self.spec.clone();
+        let id = self.id.clone();
+        let home = self.host.config().home.clone();
         let secret = self.secret.clone();
         let package = self.dir.join(crate::host::package::PACKAGE_DIR);
         let kind = match &spec {
@@ -578,13 +580,28 @@ impl Server {
             kind,
             resolve: Arc::new(move || {
                 let spec = spec.as_ref().map_err(|e| format!("配置不对：{e}"))?;
+                if crate::host::market::is_migrated_plugin(&id) {
+                    crate::host::market::verify_migrated_install(&home, &id, spec)?;
+                }
                 let mut launch = spec.resolve(&|name| secret(name)).map_err(|missing| {
                     format!(
                         "还没填 Key：{}（在左侧栏「插件」里这个插件的卡片上填）",
                         missing.join("、")
                     )
                 })?;
-                if let Launch::Stdio { command, cwd, .. } = &mut launch {
+                if let Launch::Stdio {
+                    command, cwd, env, ..
+                } = &mut launch
+                {
+                    // 保留隔离实例的语义，不让测试进程找到玩家的真实游戏目录。
+                    for key in crate::host::market::migration_for(&id)
+                        .into_iter()
+                        .flat_map(|m| &m.env)
+                    {
+                        if let Ok(value) = std::env::var(key) {
+                            env.insert(key.clone(), value);
+                        }
+                    }
                     if package.join(crate::MANIFEST_FILE).is_file() {
                         let local = package.join(command.as_str());
                         if local.is_file() {
@@ -611,7 +628,22 @@ impl Server {
             self.host
                 .add_tools_only(plan.manifest.clone(), self.launch())
         } else {
-            self.host.add(plan.manifest.clone(), self.launch())
+            let migrated = crate::host::market::is_migrated_plugin(&self.id);
+            let verify = if migrated {
+                self.spec.as_ref().map_err(Clone::clone).and_then(|spec| {
+                    crate::host::market::verify_migrated_install(
+                        &self.host.config().home,
+                        &self.id,
+                        spec,
+                    )
+                })
+            } else {
+                Ok(())
+            };
+            verify.and_then(|()| {
+                self.host
+                    .add_checked(plan.manifest.clone(), self.launch(), migrated)
+            })
         };
         let mut state = self.lock();
         match added {
@@ -927,7 +959,7 @@ impl Server {
                         visibility,
                         companion,
                         automation,
-                        page: page_of(&t.name),
+                        page: t.result_card.clone().or_else(|| page_of(&t.name)),
                     }
                 })
                 .collect();
@@ -1049,6 +1081,12 @@ impl Server {
             for page in &state.plan.manifest.pages {
                 if !pages.iter().any(|(u, _)| *u == page.uri) {
                     pages.push((page.uri.clone(), short_text(&page.title, 40)));
+                }
+            }
+            // resources/list 尚未刷新时，历史卡片也能按清单 URI 读取。
+            for card in &state.plan.manifest.cards {
+                if !pages.iter().any(|(u, _)| *u == card.uri) {
+                    pages.push((card.uri.clone(), short_text(&card.title, 40)));
                 }
             }
             // 侧栏底部的小页面（ADR 066 第 3 期）：也是它给的页面（归属、读资源照别的页面）
@@ -1197,10 +1235,20 @@ impl Server {
     pub fn describe(&self) -> Value {
         let status = self.status();
         let error = self.error();
-        let pages: Vec<Value> = self
-            .app_pages()
-            .into_iter()
-            .map(|(uri, title)| json!({"uri": uri, "title": title, "slug": page_slug(&uri)}))
+        // MCP 资源还包含卡片、侧栏。已声明完整页面时，导航只按清单的顺序展示。
+        let manifest = self.manifest();
+        let pages: Vec<Value> = if manifest.pages.is_empty() {
+            self.app_pages()
+                .into_iter()
+                .map(|(uri, title)| json!({"uri": uri, "title": title, "slug": page_slug(&uri)}))
+                .collect()
+        } else {
+            manifest.pages.iter().map(|p| json!({"uri": p.uri, "title": short_text(&p.title, 40), "slug": page_slug(&p.uri)})).collect()
+        };
+        let cards: Vec<Value> = manifest
+            .cards
+            .iter()
+            .map(|card| json!({"uri":card.uri,"title":short_text(&card.title,40)}))
             .collect();
         let tool_count = self.tool_list().len();
         let sidebar = self
@@ -1242,6 +1290,7 @@ impl Server {
             "trusted": state.trusted,
             "server": server,
             "pages": pages,
+            "cards": cards,
             "toolCount": tool_count,
             "skippedTools": skipped,
             "kind": state.plan.kind,

@@ -26,6 +26,8 @@
   import PluginView from "../components/plugins/PluginView.svelte";
   import { FLOATING_PLUGIN_ACTIVE, FLOATING_PLUGIN_APP, bridgeAppTitle, isBridgeAppUri, movedPage, viewOf } from "../pluginUi";
   import { openPluginPage } from "../stores/pluginPages";
+  import { openTarget } from "../stores/navigation";
+  import { MARKET_MIGRATIONS } from "../pluginMigrations";
 
   let { display, onOpen, summary = "", title = "", plugin = null, tone }: {
     display: ToolDisplay;
@@ -56,7 +58,8 @@
   const found = $derived(viewOf(uri));
   /** 走插件桥的插件的卡片（不在静态表里的 `ui://<插件>/…`）。 */
   const bridged = $derived(!found && isBridgeAppUri(uri));
-  const bridgedTitle = $derived(title || bridgeAppTitle(uri, $pluginsStore) || "");
+  const migration = $derived(MARKET_MIGRATIONS.find(({ id }) => uri.startsWith(`ui://${id}/cards/`)));
+  const bridgedTitle = $derived(title || bridgeAppTitle(uri, $pluginsStore) || migration?.name() || "");
   // 卡片的名字、插件关没关要插件清单（设置窗口、悬浮窗启动时读）：她调工具的结果卡片没带名字时在这里再读一次（7b 审查：
   // 悬浮窗里 cs2.state 的卡片头上一行是空的）
   // 以前对话里记着的旧地址（`ui://kotone/<插件>/…`）要插件清单里的 `bridge.oldPages` 才认得出（第 4 步 8d-2b：英雄联盟的旧地址
@@ -85,12 +88,14 @@
   /** 页面拿不到、没有摘要、插件关着：说插件关着。 */
   const offLine = $derived(appFailed && !summary && ownerInfo && !pluginEnabled($settingsStore, ownerInfo.manifest)
     ? m.chat_plugin_card_off({ plugin: ownerInfo.manifest.name }) : "");
-  const showSummary = $derived(appFailed && (!!summary || !!offLine));
+  const missingLine = $derived(migration && !ownerInfo ? m.system_plugins_migration_missing({ name: migration.name() }) : "");
+  const showSummary = $derived(appFailed && !!(summary || offLine || missingLine));
   /** 卡片自己带的名字（只有登记了 `cardTitle` 的视图用它：Kotone 自己画的一行一行的卡片，名字是她派后台的事时写的）。 */
   const cardTitle = $derived(found?.view.cardTitle ? title : "");
 
   function open() {
     if (onOpen) onOpen(uri);
+    else if (appFailed && missingLine) openTarget({ page: "plugins" });
     else openPluginPage(uri, params, display.structuredContent ?? null, bridged ? owner : null, cardTitle || null);
   }
 </script>
@@ -118,7 +123,7 @@
       {#if showSummary}
         <!-- 页面拿不到（例如插件关着）：存下的摘要 -->
         <p class="summary m-0 px-3 py-2 text-[13px] {summaryColor}" data-testid="plugin-card-summary" data-fallback="true" data-tone={tone ?? ""}
-          data-off={offLine ? "true" : undefined}>{summary || offLine}</p>
+          data-off={offLine ? "true" : undefined}>{summary || offLine || missingLine}</p>
       {/if}
       <div data-testid="plugin-card-body" hidden={showSummary}>
         <PluginView {uri} pluginId={owner} {params} data={display.structuredContent ?? null} compact onFullscreen={open}

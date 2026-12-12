@@ -5,6 +5,7 @@
 // 设置窗口（Settings.svelte）订阅这里的请求并切页面 / 分页 / 滚到分组。
 import { writable } from "svelte/store";
 import { m } from "../paraglide/messages.js";
+import { MARKET_MIGRATIONS } from "../pluginMigrations";
 
 /**
  * 角色页（左侧栏「游戏陪玩」里她的那一项）的分页：聊天，角色 · 记忆 · 技能，以及从「设置」搬来的
@@ -124,6 +125,7 @@ const OLD_COMPANION_GROUPS: Record<string, { tab: CompanionSection; anchor?: str
 /** 插件的中文名 → 插件 id（「插件 → 英雄联盟」）：名字照插件的清单（plugin.toml 的 name）。
  * 改过名的插件，旧名字（以前的对话里引用着）也认：「音乐」→「网易云音乐」（交接第十一节第 7 条，id 还是 music）。 */
 const PLUGIN_NAMES: Record<string, string> = {
+  ...Object.fromEntries(MARKET_MIGRATIONS.map(({ oldName, id }) => [oldName, id])),
   "音乐": "music",
   // 游戏语音的文字第 4 步 3c 起在插件自己的 messages/en.json 里（中文是键，没有 zh-CN.json 了，ADR 068），名字照清单写在这里（新名“开黑语音”和旧名“游戏语音”都认）
   "开黑语音": "game-voice",

@@ -4,7 +4,7 @@
 //! - npm 源默认 `https://registry.npmmirror.com`，失败或缺少版本/标签时自动回退 `https://registry.npmjs.org`；
 //!   严格校验 `dist.integrity` 的 SHA-512 SRI（缺失或不匹配直接拒绝）。
 //! - 插件目录包 `@kotone-plugins/registry`：下载并校验后读取 `registry.json`，对比本地已装版本（`install.json` /
-//!   `package/plugin.toml`）；对已安装或目录未填版本号的插件，并发直查 npm `dist-tags.latest`，无需每次发新版都手动改写 `registry`。
+//!   `package/plugin.toml`）。普通插件可查 npm 的 latest，迁出的官方插件只按目录指定版本更新。
 //! - Git 仓库直装：调 GitHub Releases API 取最新（或指定 tag）的 `.zip` 与 `.zip.sha256` 资产（支持镜像前缀），
 //!   校验 SHA-256 后安装。
 //! - 升级回滚：先备份 `package/` 到 `.backup-<ts>`，任何校验、解包或写入失败时自动恢复，并保留 `data/`、
@@ -27,6 +27,12 @@ use crate::host::package::{
 };
 use crate::host::third_party::{check_id, McpFile, ServerSpec, CACHE_FILE};
 use crate::Manifest;
+
+mod official;
+pub use official::{
+    is_migrated_plugin, migration_for, verify_migrated_install, Migration, MIGRATIONS,
+};
+pub(crate) use official::{verify_payload, VerifiedAssets};
 
 pub const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmmirror.com";
 pub const FALLBACK_NPM_REGISTRY: &str = "https://registry.npmjs.org";
@@ -96,13 +102,48 @@ pub enum InstallSourceKind {
 
 /// 市场索引 `@kotone-plugins/registry` 中的 `registry.json` 结构。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "RegistryWire")]
 pub struct RegistryIndex {
     pub version: u32,
     #[serde(default)]
     pub updated: String,
     #[serde(default)]
     pub plugins: Vec<MarketPluginEntry>,
+}
+
+// 0.2.3 及以前只认识 plugins。两个索引来源共用同一反序列化入口。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistryWire {
+    version: u32,
+    #[serde(default)]
+    updated: String,
+    #[serde(default)]
+    plugins: Vec<MarketPluginEntry>,
+    #[serde(default)]
+    official_plugins: Vec<MarketPluginEntry>,
+}
+
+impl From<RegistryWire> for RegistryIndex {
+    fn from(wire: RegistryWire) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let plugins = wire
+            .plugins
+            .into_iter()
+            .filter(|entry| !is_migrated_plugin(&entry.id))
+            .chain(
+                wire.official_plugins
+                    .into_iter()
+                    .filter(|entry| is_migrated_plugin(&entry.id)),
+            )
+            .filter(|entry| seen.insert(entry.id.clone()))
+            .collect();
+        Self {
+            version: wire.version,
+            updated: wire.updated,
+            plugins,
+        }
+    }
 }
 
 /// 市场索引中的单条插件元数据。
@@ -205,6 +246,8 @@ pub struct InstallRecord {
 /// 市场查询与安装选项。
 #[derive(Debug, Clone, Default)]
 pub struct MarketOptions {
+    /// 实际运行的桌面版本。独立打包工具没有桌面上下文，不能拿 SDK 的版本代替。
+    pub kotone_version: Option<String>,
     pub registry: Option<String>,
     pub fallback_registry: Option<String>,
     pub github_api_base: Option<String>,
@@ -216,6 +259,41 @@ pub struct MarketOptions {
     pub sha256: Option<String>,
     /// 指定强制来源类型（如从市场安装时记录为 `Market`）。
     pub source_override: Option<InstallSourceKind>,
+}
+
+fn check_compatibility(id: &str, requirement: &str, options: &MarketOptions) -> Result<(), String> {
+    if let Some(host) = options.kotone_version.as_deref() {
+        if !crate::kotone_satisfies(requirement, host)? {
+            return Err(format!(
+                "插件 {id} 需要 Kotone {requirement}，当前版本为 {host}。请先更新 Kotone。"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_package(dir: &Path, options: &MarketOptions) -> Result<Manifest, String> {
+    let manifest = check_dir(dir)?;
+    check_compatibility(&manifest.id, &manifest.kotone, options)?;
+    Ok(manifest)
+}
+
+impl MarketPluginEntry {
+    fn check_compatibility(&self, options: &MarketOptions) -> Result<(), String> {
+        if let Some(req) = self
+            .kotone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            check_compatibility(&self.id, req, options)?;
+        }
+        if is_migrated_plugin(&self.id) {
+            semver::Version::parse(&self.version)
+                .map_err(|_| format!("市场没有指定 {} 的确切版本", self.id))?;
+        }
+        Ok(())
+    }
 }
 
 /// 已解包并校验通过、等待原子切换进 `plugins/<id>/package` 的暂存安装结果。
@@ -464,6 +542,12 @@ fn resolve_npm_version<'a>(
         Some(target) => {
             if let Some(info) = versions.get(target) {
                 return Ok((target.to_string(), info));
+            }
+            // 不能把精确版本当成 semver 的隐式 ^ 范围。镜像少了这一版就换源。
+            if semver::Version::parse(target).is_ok() {
+                return Err(FetchError::Fetch(format!(
+                    "npm registry 里找不到版本 {target}"
+                )));
             }
             if let Some(tagged) = dist_tags
                 .and_then(|t| t.get(target))
@@ -918,6 +1002,7 @@ pub async fn list_market(home: &Path, options: &MarketOptions) -> Result<MarketL
     let entries: Vec<LocalEntryMeta> = index
         .plugins
         .into_iter()
+        .filter(|entry| entry.check_compatibility(options).is_ok())
         .map(|entry| {
             let record = read_install_record(home, &entry.id);
             let installed_version = record
@@ -938,7 +1023,9 @@ pub async fn list_market(home: &Path, options: &MarketOptions) -> Result<MarketL
         .iter()
         .enumerate()
         .filter_map(|(idx, meta)| {
-            if !meta.installed && !meta.entry.version.trim().is_empty() {
+            if is_migrated_plugin(&meta.entry.id)
+                || (!meta.installed && !meta.entry.version.trim().is_empty())
+            {
                 return None;
             }
             let npm_pkg = meta
@@ -1145,7 +1232,7 @@ async fn prepare_npm_inner(
         "正在按插件标准 0.2 检查插件包…",
         Some(84),
     );
-    let manifest = match check_dir(&staging) {
+    let manifest = match check_package(&staging, options) {
         Ok(m) => m,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1378,7 +1465,7 @@ fn prepare_zip_bytes(
         "正在按插件标准 0.2 检查插件包…",
         Some(85),
     );
-    let manifest = match check_dir(&staging) {
+    let manifest = match check_package(&staging, options) {
         Ok(m) => m,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1415,7 +1502,7 @@ pub fn prepare_local(
             "正在检查本地插件目录…",
             Some(50),
         );
-        let manifest = check_dir(src)?;
+        let manifest = check_package(src, options)?;
         let staging = staging_dir(&staging_root)?;
         emit(
             progress,
@@ -1491,7 +1578,7 @@ pub fn prepare_local(
         "正在按插件标准 0.2 检查插件包…",
         Some(85),
     );
-    let manifest = match check_dir(&staging) {
+    let manifest = match check_package(&staging, options) {
         Ok(m) => m,
         Err(why) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -1536,13 +1623,46 @@ fn format_utc_now() -> String {
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }
 
-/// 把已暂存的插件原子切入 `<KOTONE_HOME>/plugins/<id>/package`、写 `install.json` 与 `mcp.json`；
-/// 任何一步失败自动回滚 `.backup-<ts>`。
+/// CLI 等无需验收运行状态的调用者直接提交。
 pub fn commit_prepared(
+    home: &Path,
+    prepared: PreparedInstall,
+    progress: Option<ProgressSink<'_>>,
+) -> Result<MarketInstallOutcome, String> {
+    Ok(begin_install(home, prepared, progress)?.commit(progress))
+}
+
+/// 供桌面端重载和握手。确认后才移除旧包；主动回滚可报告文件恢复错误。
+#[must_use = "未确认的安装会自动回滚"]
+pub struct PendingInstall {
+    pub outcome: MarketInstallOutcome,
+    guard: package::SwapGuard,
+}
+
+impl PendingInstall {
+    pub fn commit(self, progress: Option<ProgressSink<'_>>) -> MarketInstallOutcome {
+        self.guard.commit();
+        emit(
+            progress,
+            ProgressStage::Done,
+            Some(&self.outcome.id),
+            format!("已安装 {} {}", self.outcome.name, self.outcome.version),
+            Some(100),
+        );
+        self.outcome
+    }
+
+    pub fn rollback(self) -> Result<(), String> {
+        self.guard.rollback()
+    }
+}
+
+/// 切换同盘暂存包，保留旧包、启动配置、安装记录和工具缓存，直到调用者确认。
+pub fn begin_install(
     home: &Path,
     mut prepared: PreparedInstall,
     progress: Option<ProgressSink<'_>>,
-) -> Result<MarketInstallOutcome, String> {
+) -> Result<PendingInstall, String> {
     let id = prepared.manifest.id.clone();
     check_id(&id)?;
     let plugins_dir = home.join("plugins");
@@ -1551,6 +1671,17 @@ pub fn commit_prepared(
         .map_err(|e| format!("建不了 {}：{e}", plugin_root.display()))?;
 
     let previous_version = installed_version_of(home, &id);
+    // 镜像滞后或重放旧目录不能让已安装的官方包被降级。显式从本地恢复签名包仍可用。
+    if is_migrated_plugin(&id)
+        && prepared.source != InstallSourceKind::Local
+        && previous_version
+            .as_deref()
+            .is_some_and(|old| is_newer_version(old, &prepared.manifest.version))
+    {
+        return Err(format!(
+            "市场里的 {id} 版本低于已安装版本，请稍后再检查更新"
+        ));
+    }
     let target = plugin_root.join(PACKAGE_DIR);
     let upgraded = target.exists();
 
@@ -1574,23 +1705,38 @@ pub fn commit_prepared(
         let _ = std::fs::remove_dir_all(&staging);
     }
 
-    let (installed, guard) = finish_with_backup(
+    let (installed, mut guard) = finish_with_backup(
         same_fs_staging,
         target,
         prepared.manifest.clone(),
         prepared.sha256.clone(),
     )?;
 
-    let detected = detect_startup_command(
-        &installed.dir,
-        &id,
-        prepared.command_override.as_deref(),
-        &prepared.args_override,
-    );
+    let migrated = is_migrated_plugin(&id);
+    let detected = if migrated {
+        Some((
+            official::executable(&installed.dir, &id)
+                .to_string_lossy()
+                .into_owned(),
+            vec![],
+        ))
+    } else {
+        detect_startup_command(
+            &installed.dir,
+            &id,
+            prepared.command_override.as_deref(),
+            &prepared.args_override,
+        )
+    };
 
     // 更新 mcp.json（保留已有条目里的 env / cwd；仅更新 command/args 或新增条目）
     let mcp_path = McpFile::path(home);
     let mut mcp_file = McpFile::load(&mcp_path)?;
+    let original_mcp = mcp_file.clone();
+    if migrated {
+        // 不继承旧同名配置中的 cwd、env、参数等。
+        mcp_file.remove(&id);
+    }
     let existing_entry = mcp_file.entry(&id).cloned();
     let final_cmd_args = if let Some((cmd, args)) = detected {
         let spec = if let (Some(Value::Object(existing)), None) =
@@ -1613,7 +1759,10 @@ pub fn commit_prepared(
             ServerSpec::parse(&Value::Object(obj))?
         };
         mcp_file.set(&id, &spec);
-        mcp_file.save(&mcp_path)?;
+        if mcp_file != original_mcp {
+            guard.remember_file(&mcp_path, Some(mcp_file.to_text().into_bytes()))?;
+            mcp_file.save(&mcp_path)?;
+        }
         Some((cmd, args))
     } else if let Some(existing) = existing_entry
         .as_ref()
@@ -1650,7 +1799,9 @@ pub fn commit_prepared(
     let meta_tmp = plugin_root.join(format!("{INSTALL_META_FILE}.tmp"));
     let meta_json = serde_json::to_string_pretty(&record)
         .map_err(|e| format!("序列化 install.json 失败：{e}"))?;
-    std::fs::write(&meta_tmp, format!("{meta_json}\n"))
+    let meta_bytes = format!("{meta_json}\n").into_bytes();
+    guard.remember_file(&meta_path, Some(meta_bytes.clone()))?;
+    std::fs::write(&meta_tmp, meta_bytes)
         .map_err(|e| format!("写不了 {}：{e}", meta_tmp.display()))?;
     std::fs::rename(&meta_tmp, &meta_path).map_err(|e| {
         let _ = std::fs::remove_file(&meta_tmp);
@@ -1658,23 +1809,14 @@ pub fn commit_prepared(
     })?;
 
     if upgraded {
-        let _ = std::fs::remove_file(plugin_root.join(CACHE_FILE));
+        let cache = plugin_root.join(CACHE_FILE);
+        guard.remember_file(&cache, None)?;
+        if cache.exists() {
+            std::fs::remove_file(&cache).map_err(|e| format!("无法清除旧工具缓存：{e}"))?;
+        }
     }
 
-    guard.commit();
-
-    emit(
-        progress,
-        ProgressStage::Done,
-        Some(&id),
-        format!(
-            "已安装 {} {}",
-            installed.manifest.name, installed.manifest.version
-        ),
-        Some(100),
-    );
-
-    Ok(MarketInstallOutcome {
+    let outcome = MarketInstallOutcome {
         id,
         name: installed.manifest.name,
         version: installed.manifest.version,
@@ -1686,7 +1828,8 @@ pub fn commit_prepared(
         args: final_cmd_args.map(|(_, a)| a).unwrap_or_default(),
         sha256: installed.sha256,
         integrity: prepared.integrity.clone(),
-    })
+    };
+    Ok(PendingInstall { outcome, guard })
 }
 
 /// 从 npm 包安装或更新。
@@ -1741,6 +1884,21 @@ pub async fn prepare_from_market(
         .into_iter()
         .find(|p| p.id == id)
         .ok_or_else(|| format!("插件市场里找不到 {id}"))?;
+    entry.check_compatibility(options)?;
+    let pinned = is_migrated_plugin(id);
+    let checked = |prepared: PreparedInstall| {
+        let manifest = &prepared.manifest;
+        if manifest.id != id {
+            return Err(format!("要安装的是 {id}，下载到的却是 {}", manifest.id));
+        }
+        if pinned && manifest.version != entry.version {
+            return Err(format!(
+                "市场指定 {id} {}，下载到的是 {}",
+                entry.version, manifest.version
+            ));
+        }
+        Ok(prepared)
+    };
 
     let mut opts = options.clone();
     opts.source_override = Some(InstallSourceKind::Market);
@@ -1758,12 +1916,17 @@ pub async fn prepare_from_market(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        match prepare_npm_inner(npm_pkg, &opts, progress).await {
+        let spec = if pinned {
+            format!("{}@{}", parse_npm_spec(npm_pkg)?.0, entry.version)
+        } else {
+            npm_pkg.to_string()
+        };
+        match prepare_npm_inner(&spec, &opts, progress).await {
             Ok(mut prepared) => {
                 if prepared.repo_url.is_none() {
                     prepared.repo_url = repo_opt;
                 }
-                return Ok(prepared);
+                return checked(prepared);
             }
             Err(FetchError::Verify(why)) => return Err(why),
             Err(FetchError::Fetch(why)) => {
@@ -1788,7 +1951,7 @@ pub async fn prepare_from_market(
                 if prepared.repo_url.is_none() {
                     prepared.repo_url = repo_opt;
                 }
-                return Ok(prepared);
+                return checked(prepared);
             }
             Err(FetchError::Verify(why)) => return Err(why),
             Err(FetchError::Fetch(why)) => {
@@ -1797,7 +1960,13 @@ pub async fn prepare_from_market(
         }
     }
     if let Some(repo) = repo_opt.as_deref() {
-        return prepare_git(repo, &opts, progress).await;
+        let repo = if pinned {
+            let (owner, name, _) = parse_github_repo(repo)?;
+            format!("{owner}/{name}@v{}", entry.version)
+        } else {
+            repo.to_string()
+        };
+        return checked(prepare_git(&repo, &opts, progress).await?);
     }
     Err(last_fetch_err.unwrap_or_else(|| format!("插件 {id} 在市场索引里没有可用的下载来源")))
 }
@@ -1820,6 +1989,10 @@ pub async fn prepare_upgrade(
     options: &MarketOptions,
     progress: Option<ProgressSink<'_>>,
 ) -> Result<PreparedInstall, String> {
+    if is_migrated_plugin(id) {
+        // 从本地或 npm 直接装过也要服从官方目录，不能从 latest 越过该宿主支持的版本。
+        return prepare_from_market(id, options, progress).await;
+    }
     let mut opts = options.clone();
     if let Some(record) = read_install_record(home, id) {
         if opts.command.is_none() {
@@ -2174,6 +2347,142 @@ description = "测试用 v2"
             }
         });
         format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[test]
+    fn desktop_checks_manifest_before_swapping_even_when_catalog_has_no_requirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let opts = MarketOptions {
+            kotone_version: Some("0.2.4-rc.1".into()),
+            ..Default::default()
+        };
+        let manifest = dir.path().join("plugin.toml");
+        std::fs::write(&manifest, SAMPLE_MANIFEST_V1.replace(">=0.2", ">=0.2.4")).unwrap();
+        let installed = install_from_local(home.path(), dir.path(), &opts, None).unwrap();
+        let incompatible = SAMPLE_MANIFEST_V2.replace(">=0.2", ">=0.2.5");
+        std::fs::write(manifest, &incompatible).unwrap();
+        let err = install_from_local(home.path(), dir.path(), &opts, None).unwrap_err();
+        assert!(err.contains("0.2.5") && err.contains("0.2.4-rc.1"), "{err}");
+        let zip = make_zip_bytes(&[("plugin.toml", incompatible.as_bytes())]);
+        assert!(prepare_zip_bytes(
+            &zip,
+            &package::sha256_bytes(&zip),
+            InstallSourceKind::Market,
+            &opts,
+            None
+        )
+        .is_err());
+        assert_eq!(
+            installed_version_of(home.path(), &installed.id).as_deref(),
+            Some("0.2.0")
+        );
+    }
+
+    #[test]
+    fn failed_activation_restores_the_package_mcp_receipt_and_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("plugin.toml");
+        let mut opts = MarketOptions {
+            command: Some("old.exe".into()),
+            ..Default::default()
+        };
+        std::fs::write(&manifest, SAMPLE_MANIFEST_V1).unwrap();
+        std::fs::write(dir.path().join("old.exe"), b"old").unwrap();
+        install_from_local(home.path(), dir.path(), &opts, None).unwrap();
+        let root = home.path().join("plugins/demo-market");
+        let mcp = McpFile::path(home.path());
+        let before = std::fs::read(&mcp).unwrap();
+        let record = std::fs::read(root.join(INSTALL_META_FILE)).unwrap();
+        std::fs::write(root.join(CACHE_FILE), b"old").unwrap();
+        std::fs::write(manifest, SAMPLE_MANIFEST_V2).unwrap();
+        std::fs::write(dir.path().join("new.exe"), b"new").unwrap();
+        opts.command = Some("new.exe".into());
+        let next = prepare_local(dir.path(), &opts, None).unwrap();
+        let pending = begin_install(home.path(), next, None).unwrap();
+        assert!(pending.outcome.upgraded);
+        assert_ne!(std::fs::read(&mcp).unwrap(), before);
+        assert!(root.join("package/new.exe").exists());
+        std::fs::write(root.join(CACHE_FILE), b"new").unwrap();
+        pending.rollback().unwrap();
+        assert!(!root.join("package/new.exe").exists());
+        assert_eq!(std::fs::read(&mcp).unwrap(), before);
+        assert_eq!(std::fs::read(root.join(INSTALL_META_FILE)).unwrap(), record);
+        assert_eq!(std::fs::read(root.join(CACHE_FILE)).unwrap(), b"old");
+    }
+
+    #[tokio::test]
+    async fn official_index_is_deduplicated_compatible_and_pinned_even_when_npm_is_newer() {
+        let routes = Arc::new(Mutex::new(BTreeMap::new()));
+        let hits = Arc::new(Mutex::new(BTreeMap::new()));
+        let base = spawn_mock_server_with_hits(routes.clone(), Some(hits.clone())).await;
+        let home = tempfile::tempdir().unwrap();
+        let installed = home.path().join("plugins/cs2/package");
+        std::fs::create_dir_all(&installed).unwrap();
+        let manifest = SAMPLE_MANIFEST_V1.replace("demo-market", "cs2");
+        std::fs::write(installed.join("plugin.toml"), &manifest).unwrap();
+        let catalog = json!({
+            "version": 1,
+            "plugins": [{"id":"cs2", "name":"shadow", "version":"9.9.9"}],
+            "officialPlugins": [
+                {"id":"cs2", "name":"CS2", "version":"0.2.0", "npm":"@kotone-plugins/cs2", "kotone":">=0.2.4"},
+                {"id":"cs2", "name":"duplicate", "version":"9.9.9"},
+                {"id":"other", "name":"unregistered", "version":"1.0.0"},
+                {"id":"genshin", "name":"原神", "version":"0.2.1", "kotone":">=0.3.0"}
+            ]
+        }).to_string();
+        let tgz = make_tgz(&[("package/registry.json", catalog.as_bytes())]);
+        let tar_index = read_registry_json_from_tgz(&tgz).unwrap();
+        assert_eq!(tar_index.plugins.len(), 2);
+        let package = make_tgz(&[("package/plugin.toml", manifest.as_bytes())]);
+        let packument = json!({
+            "dist-tags": {"latest":"0.2.1"},
+            "versions": {
+                "0.2.0":{"dist":{"tarball":format!("{base}/pinned.tgz"),"integrity":sri_sha512(&package)}},
+                "0.2.1":{"dist":{"tarball":format!("{base}/newer.tgz"),"integrity":sri_sha512(&package)}}
+            }
+        });
+        let stale_mirror = json!({"versions": {"0.2.1": {}}});
+        assert!(resolve_npm_version(&stale_mirror, Some("0.2.0")).is_err());
+        {
+            let mut map = routes.lock().unwrap();
+            map.insert(
+                "/registry.json".into(),
+                (200, catalog.into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/@kotone-plugins%2Fcs2".into(),
+                (200, packument.to_string().into_bytes(), "application/json"),
+            );
+            map.insert(
+                "/pinned.tgz".into(),
+                (200, package, "application/octet-stream"),
+            );
+        }
+        let opts = MarketOptions {
+            registry: Some(base.clone()),
+            fallback_registry: Some(base.clone()),
+            catalog_fallback_url: Some(format!("{base}/registry.json")),
+            kotone_version: Some("0.2.4-rc.1".into()),
+            ..Default::default()
+        };
+        assert_eq!(fetch_catalog(&opts).await.unwrap().0, tar_index);
+        let list = list_market(home.path(), &opts).await.unwrap();
+        assert_eq!(list.plugins.len(), 1);
+        assert_eq!(list.plugins[0].version, "0.2.0");
+        assert!(list.plugins[0].installed && !list.plugins[0].update_available);
+        assert!(!hits.lock().unwrap().contains_key("/@kotone-plugins%2Fcs2"));
+        let prepared = prepare_upgrade(home.path(), "cs2", &opts, None)
+            .await
+            .unwrap();
+        assert_eq!(prepared.manifest.version, "0.2.0");
+        assert!(!hits.lock().unwrap().contains_key("/newer.tgz"));
+        let err = prepare_from_market("genshin", &opts, None)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.contains("0.3.0"));
     }
 
     #[test]

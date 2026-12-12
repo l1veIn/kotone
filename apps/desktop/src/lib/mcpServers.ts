@@ -154,6 +154,8 @@ export interface RemoteInfo {
   trusted: boolean;
   server?: RemoteServerAbout | null;
   pages: { uri: string; title: string; slug: string }[];
+  /** 单独用于聊天卡片标题，不进入整页导航。 */
+  cards?: { uri: string; title: string }[];
   toolCount: number;
   skippedTools?: string[];
   config?: TrustFacts;

@@ -444,11 +444,7 @@ mod builtin_tests;
 #[cfg(test)]
 mod computer_record;
 #[cfg(test)]
-mod cs2_tests;
-#[cfg(test)]
 mod game_voice_tests;
-#[cfg(test)]
-mod genshin_tests;
 #[cfg(test)]
 mod initiator_tests;
 #[cfg(test)]
@@ -457,6 +453,8 @@ mod interpreter_tests;
 mod lol_shout_tests;
 #[cfg(test)]
 mod lol_tests;
+#[cfg(all(test, windows))]
+mod migrated_tests;
 #[cfg(test)]
 mod music_tests;
 #[cfg(test)]

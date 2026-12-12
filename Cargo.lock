@@ -2802,6 +2802,7 @@ dependencies = [
  "kotone-core",
  "kotone-mcp",
  "reqwest 0.12.28",
+ "ring",
  "rmcp",
  "schemars 1.2.1",
  "semver",
@@ -2816,20 +2817,6 @@ dependencies = [
  "tower-service",
  "windows 0.61.3",
  "zip",
-]
-
-[[package]]
-name = "kotone-plugin-cs2"
-version = "0.2.0"
-dependencies = [
- "getrandom 0.2.17",
- "kotone-plugin",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "windows 0.61.3",
- "winreg",
 ]
 
 [[package]]
@@ -2864,19 +2851,6 @@ dependencies = [
  "windows 0.61.3",
  "winreg",
  "zip",
-]
-
-[[package]]
-name = "kotone-plugin-genshin"
-version = "0.2.0"
-dependencies = [
- "getrandom 0.2.17",
- "kotone-plugin",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "windows 0.61.3",
 ]
 
 [[package]]
@@ -2991,7 +2965,7 @@ dependencies = [
 
 [[package]]
 name = "kotone-tauri"
-version = "0.2.3"
+version = "0.2.4-rc.1"
 dependencies = [
  "bzip2",
  "dirs",
@@ -3006,10 +2980,8 @@ dependencies = [
  "kotone-ocr",
  "kotone-platform-windows",
  "kotone-plugin",
- "kotone-plugin-cs2",
  "kotone-plugin-game-library",
  "kotone-plugin-game-voice",
- "kotone-plugin-genshin",
  "kotone-plugin-interpreter",
  "kotone-plugin-lol",
  "kotone-plugin-music",

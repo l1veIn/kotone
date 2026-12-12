@@ -113,21 +113,8 @@ pub(crate) fn shipped_companion_notes(game: &str) -> Option<String> {
 const SHIPPED_COMPANION_NOTES: &[&[(&str, &str)]] =
     &[kotone_plugin_lol::upgrade::SHIPPED_COMPANION_NOTES];
 
-/// CS2 插件（[`BUILTINS`] 里的那一个）：数据开关“收 CS2 的数据”照宿主现读（插件桥没有“数据开关变了”的通知，第 4 步 7a
-/// 审查：关着时插件关端口、清状态、工具回“数据开关关着”）。宿主还没建好时（测试）当开着。
-fn cs2_server() -> PluginServer {
-    kotone_plugin_cs2::server_switched(
-        Arc::new(kotone_plugin_cs2::system::Windows),
-        Arc::new(|| {
-            super::host().map_or(true, |h| {
-                h.source_enabled(kotone_plugin_cs2::ID, kotone_plugin_cs2::SOURCE)
-            })
-        }),
-    )
-}
-
 /// 英雄联盟插件（[`BUILTINS`] 里的那一个，第 4 步 8d-2b）：数据开关（读客户端数据、用网上的统计、OP.GG、操作客户端、在客户端里
-/// 发聊天）照宿主现读（照 CS2：插件桥没有“数据开关变了”的通知）。宿主还没建好时（测试）照清单里每个开关的默认值（“操作客户端”
+/// 发聊天）照宿主现读。宿主还没建好时（测试）照清单里每个开关的默认值（“操作客户端”
 /// 默认关）。
 fn lol_server() -> PluginServer {
     let defaults = kotone_plugin_lol::plugin::default_switch();
@@ -148,12 +135,6 @@ pub const PLAYERS_VOICE: &[&str] = &[kotone_plugin_voice_input::ID];
 /// `program_callable`：往游戏里打字，测试锁着），也不会有新的（ADR 063：热键只剩叫她、运行自动化两种）。升级时这种热键照
 /// ADR 072“程序里调不了的工具……照旧留着能按，记一笔”（`hotkey_bind::program_kind` 判成 `Refused`）。别的自动化调它照旧拒。
 pub const KEPT_FOR_OLD_HOTKEYS: &[&str] = &[kotone_plugin_lol::tools::TOOL_SHOUT];
-
-/// 玩家在插件页关掉时先调清单 `[declares] cleanup`、再停的内置插件（第 4 步 7a 审查：CS2 搬上桥以前，老插件被关掉时删掉
-/// Kotone 写进游戏 cfg 目录的文件，搬上来以后照旧；只有 CS2，原神、游戏语音关掉时照旧只停）。
-const CLEANUP_WHEN_TURNED_OFF: &[&str] = &[kotone_plugin_cs2::ID];
-/// 关掉时调 cleanup 最多等多久（等不到照样停）。
-const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 现在的内置插件（按插件页的顺序）。
 pub const BUILTINS: &[Builtin] = &[
@@ -186,41 +167,6 @@ pub const BUILTINS: &[Builtin] = &[
         ready_source: kotone_plugin_lol::READY_SOURCE,
         // 她的工具清单里归“游戏”组（第 4 步 9e-1 以前 kotone-agent 按插件 id 认）
         tool_group: kotone_plugin_lol::TOOL_GROUP,
-    },
-    // CS2（ADR 036 D9 / 047 第 3 期 / 068，第 4 步 7a 从老插件表搬上来）：收 CS2 官方游戏状态接口的数据，事件、状态表和自带的
-    // 四条自动化（下包倒数、赛点、半场、比赛结束：以前的五个推送）。排在最前面：插件页、她的清单里照旧在 LoL 后面、游戏库前面
-    Builtin {
-        manifest: kotone_plugin_cs2::MANIFEST,
-        server: cs2_server,
-        // 以前的 cs2.* 都没标副作用。只给页面的“写入游戏的配置文件”开关（cs2.cfg）往 CS2 的 cfg 目录写、删文件：新清单写的是
-        // `effect = "local"`（不是只读），档位要有标记对得上，照实标 writes-files（和 5a 原神只给页面的“一键填好”一样：页面上
-        // 玩家点的不进询问规则，她、自动化、外部 Agent 都调不了它，玩家看到的不变）。卸载时的 cleanup 删 cfg、放回备份（谁都
-        // 不给，不进老表）
-        side_effects: &[
-            (kotone_plugin_cs2::TOOL_CFG, &["writes-files"]),
-            (kotone_plugin_cs2::TOOL_CLEANUP, &["writes-files"]),
-        ],
-        data_egress: &[],
-        // 以前 cs2.state / cs2.rounds 马上返回、进主会话；只给页面的 status / cfg 以前没标马上返回（不进主会话，照旧）
-        background_only: &[kotone_plugin_cs2::TOOL_STATUS, kotone_plugin_cs2::TOOL_CFG],
-        untrusted: &[],
-        // v0.2 引导按需开启：默认关，降低新用户主会话冷启动上下文，首次见面引导按检测到的游戏打开
-        enabled_by_default: false,
-        automations: kotone_plugin_cs2::AUTOMATIONS,
-        messages: kotone_plugin_cs2::MESSAGES,
-        skills: kotone_plugin_cs2::SKILLS,
-        // 首页、“这一局”“下包倒数”第 4 步 7b 搬进插件（MCP App）：以前外壳里的三个地址 → 首页、两种卡片
-        old_pages: kotone_plugin_cs2::OLD_PAGES,
-        // 以前的 cs2.* 没有数据开关（老工具说明没写 needs）。7a 审查：新加的“收 CS2 的数据”照开关做到底——关着时这一局的
-        // 两个工具她、自动化、外部 Agent 的清单里没有，调了回“数据开关关着”（插件自己也照开关回同样的意思）；只给页面的
-        // status / cfg 不要它（页面上照旧看得到 cfg 的开关）
-        needs: &[
-            (kotone_plugin_cs2::TOOL_STATE, &[kotone_plugin_cs2::SOURCE]),
-            (kotone_plugin_cs2::TOOL_ROUNDS, &[kotone_plugin_cs2::SOURCE]),
-        ],
-        references: &[],
-        ready_source: None,
-        tool_group: None,
     },
     Builtin {
         manifest: kotone_plugin_game_library::MANIFEST,
@@ -410,63 +356,6 @@ pub const BUILTINS: &[Builtin] = &[
         ready_source: None,
         // 她的工具清单里归“游戏”组（第 4 步 9e-1 以前 kotone-agent 按插件 id 认）
         tool_group: kotone_plugin_music::TOOL_GROUP,
-    },
-    // 原神（ADR 047 第 3 期 / 068，第 4 步 5a 从老插件表搬上来）：驱动玩家装的 BetterGI，事件和自带的“BetterGI 任务进度”
-    Builtin {
-        manifest: kotone_plugin_genshin::MANIFEST,
-        server: kotone_plugin_genshin::server,
-        // 和以前的 genshin.* 逐格一样：run 启动 BetterGI、BetterGI 替玩家操作原神的键鼠（要确认）。只给页面的“一键填好”改的是
-        // BetterGI 的配置文件：以前没标；新清单写的是 `effect = "local"`（不是只读），档位要有标记对得上，照实标 writes-files
-        // （页面上玩家点的不进询问规则，她、自动化、外部 Agent 都调不了它：玩家看到的不变）。卸载时的 cleanup 改回它（谁都
-        // 不给，不进老表）
-        side_effects: &[
-            (
-                kotone_plugin_genshin::TOOL_RUN,
-                &["launches-program", "sends-game-input"],
-            ),
-            (kotone_plugin_genshin::TOOL_WEBHOOK, &["writes-files"]),
-            (kotone_plugin_genshin::TOOL_CLEANUP, &["writes-files"]),
-        ],
-        data_egress: &[],
-        // 以前给她的 genshin.* 都马上返回、进主会话；只给页面的“一键填好”以前没标马上返回（不进主会话，照旧）
-        background_only: &[kotone_plugin_genshin::TOOL_WEBHOOK],
-        // 日志、名字是 BetterGI / 玩家写的字（和以前的 genshin.status 一样）
-        untrusted: &[kotone_plugin_genshin::TOOL_STATUS],
-        // 以前的老清单 enabled_by_default = false（要玩家自己装了 BetterGI）
-        enabled_by_default: false,
-        // BetterGI 任务进度（以前的 runs 推送）
-        automations: kotone_plugin_genshin::AUTOMATIONS,
-        messages: kotone_plugin_genshin::MESSAGES,
-        skills: kotone_plugin_genshin::SKILLS,
-        // 以前推送的“BetterGI 的运行”卡片（ui://kotone/genshin/run）→ 插件的卡片；首页 5b 以前在外壳里
-        // （ui://kotone/genshin/home）→ 插件的首页
-        old_pages: kotone_plugin_genshin::OLD_PAGES,
-        // 以前每个 genshin.* 都要“驱动 BetterGI”开着（老工具说明的 needs）
-        needs: &[
-            (
-                kotone_plugin_genshin::TOOL_LIST,
-                &[kotone_plugin_genshin::SOURCE],
-            ),
-            (
-                kotone_plugin_genshin::TOOL_STATUS,
-                &[kotone_plugin_genshin::SOURCE],
-            ),
-            (
-                kotone_plugin_genshin::TOOL_RUN,
-                &[kotone_plugin_genshin::SOURCE],
-            ),
-            (
-                kotone_plugin_genshin::TOOL_STOP,
-                &[kotone_plugin_genshin::SOURCE],
-            ),
-            (
-                kotone_plugin_genshin::TOOL_WEBHOOK,
-                &[kotone_plugin_genshin::SOURCE],
-            ),
-        ],
-        references: &[],
-        ready_source: None,
-        tool_group: None,
     },
     // 同传（ADR 021 / 038 / 071，第 4 步 6a 从老插件表搬上来）：听某几个程序的声音、玩家的麦克风（每句发“听到一句”的事件）；
     // 6b：技能、MCP App 首页、自带的两条自动化（首页的“开始”跑它们）；6c 删了旧的显示一句的工具、推送“这局的同传”和外壳替它做
@@ -834,11 +723,17 @@ pub fn describe(builtin: &Builtin) -> Value {
 
 /// 旧页面地址（[`Builtin::old_pages`]）现在是哪个地址；不是旧地址时 None。
 pub fn moved_page(uri: &str) -> Option<&'static str> {
+    // 老对话、页面热键即使在插件外置后，也应解析到原 ID 的资源。
     BUILTINS
         .iter()
         .flat_map(|b| b.old_pages.iter())
         .find(|(old, _)| *old == uri)
         .map(|(_, new)| *new)
+        .or_else(|| {
+            kotone_plugin::host::market::MIGRATIONS
+                .iter()
+                .find_map(|m| m.old_pages.get(uri).map(String::as_str))
+        })
 }
 
 /// 走插件桥的内置插件的设置（`ui://kotone/<插件 id>/settings`：App 里“去设置”的链接，也是搬上桥以前的设置页地址）：清单里有
@@ -1078,8 +973,7 @@ pub(crate) fn settings_changed(plugin: &PluginEntry, settings: &kotone_core::set
     });
 }
 
-/// 插件开关变了以后对一下插件在不在跑：关了、在跑就停（[`CLEANUP_WHEN_TURNED_OFF`] 里的先调清单的 `cleanup`，最多等
-/// [`CLEANUP_WAIT`]）；开着、没在跑、一直开着的起来。
+/// 跟随内置插件的开关停止或启动常驻服务。
 pub(crate) async fn follow_switch(
     plugin_host: &kotone_plugin::host::PluginHost,
     id: &str,
@@ -1091,23 +985,6 @@ pub(crate) async fn follow_switch(
     use kotone_plugin::host::Status;
     let running = matches!(status.status, Status::Running | Status::Starting);
     if !on && running {
-        let cleanup = CLEANUP_WHEN_TURNED_OFF
-            .contains(&id)
-            .then(|| plugin_host.manifest(id))
-            .flatten()
-            .and_then(|m| m.declares)
-            .and_then(|d| d.cleanup);
-        if let Some(tool) = cleanup {
-            match tokio::time::timeout(CLEANUP_WAIT, plugin_host.call_tool(&tool, json!({}))).await
-            {
-                Ok(Ok(outcome)) if !outcome.is_error => {}
-                Ok(Ok(outcome)) => {
-                    log::warn!("插件 {id} 关掉时的 {tool} 没做成：{}", outcome.text)
-                }
-                Ok(Err(e)) => log::warn!("插件 {id} 关掉时的 {tool} 没调成：{e}"),
-                Err(_) => log::warn!("插件 {id} 关掉时的 {tool} 超时了"),
-            }
-        }
         plugin_host.stop(id).await;
     } else if on && !running && status.status != Status::Error {
         let always = plugin_host
@@ -1125,17 +1002,8 @@ pub(crate) async fn follow_switch(
 mod interpreter_tests;
 
 #[cfg(test)]
-#[path = "genshin_tests.rs"]
-mod genshin_tests;
-
-#[cfg(test)]
-#[path = "cs2_tests.rs"]
-mod cs2_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_core::catalog::Effect as Tier;
     use kotone_plugin::manifest::Effect;
 
     /// 第 4 步 9e-2（9e-1 审查）：`on.event` 的说明不再举哪个游戏的事件（游戏的东西不进本体），她写自动化时靠插件技能
@@ -1219,26 +1087,6 @@ mod tests {
         }
     }
 
-    /// 搬上插件桥以前就带着不止一个副作用标记的工具（老表逐格照旧，第 4 步 5a）：（工具，[（标记，它在能力目录里的档位）]，最后
-    /// 一个是定档位的那个、和清单的 `effect` 一样，前面的正好低一档）。原神的 genshin.run：启动 BetterGI（开程序，动本机）、
-    /// BetterGI 替玩家操作原神的键鼠（游戏输入，游戏）——档位是“游戏”，开程序那个标记是“动本机”。别的工具照旧一个标记、和档位
-    /// 一样。
-    const MORE_THAN_ONE_MARKER: &[(&str, &[(&str, Tier)])] = &[(
-        kotone_plugin_genshin::TOOL_RUN,
-        &[
-            ("launches-program", Tier::Local),
-            ("sends-game-input", Tier::Game),
-        ],
-    )];
-
-    /// 能力目录的档位从低到高第几档（`Read` 0、`Local` 1、`Game` 2、`External` 3）。
-    fn tier(effect: Tier) -> usize {
-        [Tier::Read, Tier::Local, Tier::Game, Tier::External]
-            .iter()
-            .position(|e| *e == effect)
-            .expect("四档之一")
-    }
-
     /// 每个内置插件的清单按内置插件查没有错误；不是只读的工具都写了副作用标记，标记能力目录都认得、档位和清单的 `effect`
     /// 一样（老表的询问规则照标记走，对不上就会多问或少问）；只读的工具不带标记。
     #[test]
@@ -1286,28 +1134,6 @@ mod tests {
                     "{} 没写副作用标记",
                     tool.name
                 );
-                // 搬上桥以前就带着两个标记的（逐格照旧，[`MORE_THAN_ONE_MARKER`]）：标记一字不差，每个标记的档位照表，
-                // 最后一个和清单的档位一样、前面的正好低一档
-                if let Some((_, marked)) = MORE_THAN_ONE_MARKER
-                    .iter()
-                    .find(|(name, _)| *name == tool.name)
-                {
-                    let labels: Vec<&str> = marked.iter().map(|(label, _)| *label).collect();
-                    assert_eq!(spec.side_effects, labels, "{}", tool.name);
-                    let (top, below) = marked.split_last().expect("不止一个");
-                    assert_eq!(top.1.as_str(), tool.effect.as_str(), "{}", tool.name);
-                    for (label, want) in marked.iter() {
-                        let (_, effect) = EFFECT_OF
-                            .iter()
-                            .find(|(l, _)| l == label)
-                            .unwrap_or_else(|| panic!("{}：能力目录不认得 {label}", tool.name));
-                        assert_eq!(effect, want, "{}：{label}", tool.name);
-                    }
-                    for (label, effect) in below {
-                        assert_eq!(tier(*effect) + 1, tier(top.1), "{}：{label}", tool.name);
-                    }
-                    continue;
-                }
                 for label in &spec.side_effects {
                     let (_, effect) = EFFECT_OF
                         .iter()
@@ -1364,7 +1190,7 @@ mod tests {
             ]
         );
         // 主会话（ADR 029）只拿找、看、开、切、关和只给页面的那几个；导入导出、去更新只给后台的事（审查 8）。第 4 步 7a
-        // CS2 排到了内置表最前面（插件页的顺序照旧），游戏库那一行按 id 找（以前写的是第一行）
+        // 插件列表顺序会变，按 ID 找游戏库。
         let library = find("game-library").unwrap();
         assert!(library.automations.is_empty(), "3C 瘦身后游戏库不带自动化");
         for t in &tools {
@@ -1622,12 +1448,10 @@ mod tests {
         // v0.2 默认开启游戏库（首次见面引导扫游戏）与网易云音乐（通用听歌体验）；其余内置插件默认关，由引导按需开启
         let expected: &[(&str, bool)] = &[
             ("lol", false),
-            ("cs2", false),
             ("game-library", true),
             ("voice-input", false),
             ("game-voice", false),
             ("music", true),
-            ("genshin", false),
             ("interpreter", false),
         ];
         let actual: Vec<(String, bool)> = BUILTINS
@@ -1681,14 +1505,13 @@ mod tests {
         // v0.2 默认开游戏库和网易云音乐，其余内置插件默认关，按需打开才有对应技能
         let it = |id: &str| (id.to_string(), id.to_string());
         assert_eq!(names(&settings), [it("game-library"), it("music")]);
-        for id in ["lol", "cs2", "voice-input", "interpreter"] {
+        for id in ["lol", "voice-input", "interpreter"] {
             settings.plugins.entry(id.into()).or_default().enabled = Some(true);
         }
         assert_eq!(
             names(&settings),
             [
                 it("lol"),
-                it("cs2"),
                 it("game-library"),
                 it("voice-input"),
                 it("music"),
@@ -1697,9 +1520,6 @@ mod tests {
         );
         // 英雄联盟关了就没有它的技能
         settings.plugins.entry("lol".into()).or_default().enabled = Some(false);
-        assert_eq!(names(&settings)[0], it("cs2"));
-        // CS2 关了就没有它的技能（下面照以前一个个关）
-        settings.plugins.entry("cs2".into()).or_default().enabled = Some(false);
         assert_eq!(
             names(&settings),
             [
@@ -1732,16 +1552,6 @@ mod tests {
             .or_default()
             .enabled = Some(false);
         assert!(names(&settings).is_empty());
-        // 原神（第 4 步 5a）默认关：开了才有它的技能（以前清单 [agent] 的那条规矩）
-        settings
-            .plugins
-            .entry("genshin".into())
-            .or_default()
-            .enabled = Some(true);
-        assert_eq!(
-            names(&settings),
-            [("genshin".to_string(), "genshin".to_string())]
-        );
 
         let library = describe(find("game-library").unwrap());
         assert_eq!(library["i18n"]["default"], "zh-CN");
@@ -1888,7 +1698,7 @@ mod tests {
         ] {
             assert_eq!(card_page_of(uri), None, "{uri}");
         }
-        for id in ["cs2", "game-library", "voice-input", "music"] {
+        for id in ["game-library", "voice-input", "music"] {
             assert_eq!(describe(find(id).unwrap())["appNav"], false, "{id}");
         }
         // 声明的热键（插件「设置」里“去绑键”）：照清单 `[[resources]] kind = "hotkey"`，别的资源不算
@@ -1904,7 +1714,10 @@ mod tests {
             describe(find("voice-input").unwrap())["hotkeys"][0]["id"],
             "talk"
         );
-        assert_eq!(describe(find("cs2").unwrap())["hotkeys"], json!([]));
+        assert_eq!(
+            describe(find("game-library").unwrap())["hotkeys"],
+            json!([])
+        );
     }
 
     /// 第 4 步 9e-1：聊天页「准备好了吗」里给哪个插件一行、看哪个数据开关（`bridge.ready`），和聊天里哪些工具的那一行写发出去的字

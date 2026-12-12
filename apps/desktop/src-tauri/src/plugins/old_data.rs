@@ -99,8 +99,8 @@ mod tests {
         let mut lines: Vec<String> = Vec::new();
         for table in [
             kotone_plugin_lol::upgrade::PUSH_OFF_NOTES,
-            kotone_plugin_cs2::upgrade::PUSH_OFF_NOTES,
-            kotone_plugin_genshin::upgrade::PUSH_OFF_NOTES,
+            crate::plugins::cs2::upgrade::PUSH_OFF_NOTES,
+            crate::plugins::genshin::upgrade::PUSH_OFF_NOTES,
             kotone_plugin_music::upgrade::PUSH_OFF_NOTES,
             kotone_plugin_interpreter::upgrade::PUSH_OFF_NOTES,
             kotone_plugin_game_voice::upgrade::PUSH_OFF_NOTES,

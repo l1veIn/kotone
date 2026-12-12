@@ -1,4 +1,4 @@
-//! CS2 插件（ADR 036 D9 / 068，走插件桥的内置插件，代码在 `plugins/cs2/`）在外壳这边的那一点：启动时的升级（ADR 072）。
+//! CS2 已迁到外部包。这里仅保留从 0.1 / RC 跨版本升级所需的数据转换。
 //!
 //! - 设置：老插件表不照清单存（`settingsVersion` 0）。这里照插件的 [`upgrade::plan`] 换成清单 `[settings]` 第 1 版（关过的“写入
 //!   游戏的配置文件”照搬成关、记一笔）。只跑一次。
@@ -14,7 +14,8 @@
 use std::path::{Path, PathBuf};
 
 use kotone_core::settings::Settings;
-use kotone_plugin_cs2::{upgrade, ID};
+pub(crate) mod upgrade;
+pub(crate) use kotone_plugin::naming::MIGRATED_CS2 as ID;
 
 /// 插件的数据目录（插件桥给插件的，`HostConfig::home`）。
 pub(crate) fn data_dir(home: &Path) -> PathBuf {
@@ -59,7 +60,7 @@ fn write_gsi(home: &Path, gsi: &serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kotone_plugin_cs2::upgrade::PUSH_OFF_NOTES;
+    use crate::plugins::cs2::upgrade::PUSH_OFF_NOTES;
     use serde_json::{json, Value};
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef";
@@ -81,7 +82,7 @@ mod tests {
             "settings": {"writeCfg": false, "port": 23731, "token": TOKEN}}));
         let (changed, notes) = upgrade(&mut settings, home.path());
         assert!(changed);
-        assert_eq!(notes, [upgrade::WRITE_CFG_OFF_NOTE]);
+        assert_eq!(notes, [upgrade::write_cfg_off_note()]);
         let entry = &settings.plugins[ID];
         assert_eq!(entry.enabled, Some(true), "开关照旧");
         assert_eq!(entry.settings_version, upgrade::SETTINGS_VERSION);

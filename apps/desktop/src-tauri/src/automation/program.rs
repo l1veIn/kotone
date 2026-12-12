@@ -659,6 +659,20 @@ pub(super) fn program_tool(
         .map_err(|state| state.refusal(name))
 }
 
+/// 迁出后只给通过校验的插件自带自动化读取自己的文本字段。
+/// 其他插件、玩家复制出来的自动化和 state.get 仍走第三方的过滤规则。
+pub(super) fn readable_state(
+    host: Option<&kotone_plugin::host::PluginHost>,
+    caller: &Caller,
+    namespace: &str,
+) -> bool {
+    host.is_some_and(|host| {
+        host.builtin(namespace) == Some(true)
+            || (super::grants::plugin_of(caller) == Some(namespace)
+                && host.verified_external(namespace))
+    })
+}
+
 /// 程序里的 `state(path)`（ADR 075 第 3 期；[`DesktopHost`] 照这一刻的规则调它，测试直接调）：权限照 `state.get`
 /// （[`program_tool`]：`state(…)` 在源码里算调了 `state.get`；玩家在权限里禁止了就读不了，作者是插件时照插件那一行），再从
 /// `store` 读（[`kotone_script::runs::state_for_program`]，和 `tool("state.get")` 给程序的同一个函数）。
@@ -1213,7 +1227,7 @@ impl ScriptHost for DesktopHost {
             confirmed.as_ref(),
             kotone_core::state::global(),
             path,
-            crate::foundation::catalog::builtin_plugin,
+            |ns| readable_state(crate::plugins::host::host(), &self.caller, ns),
         )
     }
 

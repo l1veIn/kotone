@@ -33,8 +33,6 @@ kotone-plugin-lol = { path = "plugins/lol" }
 kotone-plugin-game-voice = { path = "plugins/game-voice" }
 kotone-plugin-music = { path = "plugins/music" }
 kotone-plugin-interpreter = { path = "plugins/interpreter" }
-kotone-plugin-genshin = { path = "plugins/genshin" }
-kotone-plugin-cs2 = { path = "plugins/cs2" }
 # 游戏库（ADR 069）：第一个在插件桥上、编进 Kotone 进程内跑的内置插件
 kotone-plugin-game-library = { path = "plugins/game-library" }
 # 语音输入（ADR 070）：文字处理（以前的 kotone-postprocess）和识别记录，走插件桥、在 Kotone 进程内跑

@@ -119,17 +119,33 @@ pub async fn mcp_server_remove(
     id: String,
     keep_copies: Option<bool>,
 ) -> Result<(), String> {
+    // 插件设置页也能卸载，不能从这里绕过市场的还原和验包。
+    if kotone_plugin::host::market::is_migrated_plugin(&id) {
+        return super::market_cmd::plugin_market_uninstall(app, id, keep_copies).await;
+    }
+    remove_server(app, id, keep_copies).await
+}
+
+pub(super) async fn remove_unregistered(app: &AppHandle, id: &str) -> Result<(), String> {
+    let path = third_party::mcp_path();
+    let mut file = McpFile::load(&path)?;
+    if !file.remove(id) {
+        return Err(format!("mcp.json 里没有“{id}”"));
+    }
+    file.save(&path)?;
+    third_party::reload(app).await?;
+    kotone_core::log::log(&format!("从 mcp.json 删掉了没加进来的「{id}」"));
+    Ok(())
+}
+
+pub(super) async fn remove_server(
+    app: AppHandle,
+    id: String,
+    keep_copies: Option<bool>,
+) -> Result<(), String> {
     // 没加进来的（读文件时就被挡下的）只从文件里删这一项；和读文件是同一条规矩（`check_existing_id`）
     if third_party::check_existing_id(&id).is_err() {
-        let path = third_party::mcp_path();
-        let mut file = McpFile::load(&path)?;
-        if !file.remove(&id) {
-            return Err(format!("mcp.json 里没有“{id}”"));
-        }
-        file.save(&path)?;
-        third_party::reload(&app).await?;
-        kotone_core::log::log(&format!("从 mcp.json 删掉了没加进来的「{id}」"));
-        return Ok(());
+        return remove_unregistered(&app, &id).await;
     }
     let plugin = third_party::find(&id);
     if let Some(plugin) = &plugin {

@@ -294,7 +294,12 @@ impl BridgeHandler {
     /// 自己的后台循环里调回 `denied`。
     /// 打开程序、切前台：交给宿主服务，在阻塞线程上做（打开程序、等前台切过去都可能要几百毫秒，不占着异步线程）。
     async fn desktop(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
-        if !self.managed.launch.builtin() {
+        if !(self.managed.launch.builtin()
+            || (request.method == method::DESKTOP_OPEN
+                && self
+                    .managed
+                    .verified_tool(|policy| policy.launch_tool.as_deref())))
+        {
             return Err(bridge_error(
                 ErrorKind::Denied,
                 "打开程序、切前台这一版只给 Kotone 自己带的插件",
@@ -331,7 +336,11 @@ impl BridgeHandler {
     /// [`Self::desktop`] 一样只给 Kotone 自己带的插件、只在这个插件正有一次工具调用在进行时（第三方插件没有替玩家操作游戏的口子，
     /// 问了也没用；后台循环里不需要）。只读：进程名照游戏库认、照权限表判，不按任何键。
     fn game_input(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
-        if !self.managed.launch.builtin() {
+        if !(self.managed.launch.builtin()
+            || self
+                .managed
+                .verified_tool(|policy| policy.launch_tool.as_deref()))
+        {
             return Err(bridge_error(
                 ErrorKind::Denied,
                 "允不允许自动化输入这一版只给 Kotone 自己带的插件查",
@@ -1035,7 +1044,11 @@ impl BridgeHandler {
     /// [`Self::desktop`] 一样只给 Kotone 自己带的插件、只在工具调用里（玩家在页面上点的、她或自动化叫它改的）。只写给的这几项
     /// （照清单校验、`secret` 不行），存好以后插件页的表单重新读；不给插件自己发 `settings_changed`（它自己改的）。
     async fn settings_update(&self, request: &CustomRequest) -> Result<CustomResult, ErrorData> {
-        if !self.managed.launch.builtin() {
+        if !(self.managed.launch.builtin()
+            || self
+                .managed
+                .verified_tool(|policy| policy.settings_tool.as_deref()))
+        {
             return Err(bridge_error(
                 ErrorKind::Denied,
                 "改自己的设置这一版只给 Kotone 自己带的插件（第三方插件的设置由玩家在插件页改）",
@@ -1385,6 +1398,19 @@ impl BridgeHandler {
                     .map_err(|why| bridge_error(ErrorKind::Unavailable, why.to_string()))?
                     .unwrap_or(Value::Null);
                 reply(value)
+            }
+            method::SOURCE_ENABLED => {
+                let p: bridge::SourceEnabledParams = params(&request)?;
+                if !self
+                    .managed
+                    .manifest
+                    .sources
+                    .iter()
+                    .any(|s| s.id == p.source)
+                {
+                    return Err(bridge_error(ErrorKind::NotDeclared, "未声明的数据源"));
+                }
+                reply(self.shared.services.source_enabled(self.id(), &p.source))
             }
             method::SOURCE_STATUS => self.source_status(&request),
             method::SETTINGS_GET => match self.shared.settings_values(&self.managed) {

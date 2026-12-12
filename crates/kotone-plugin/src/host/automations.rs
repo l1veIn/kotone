@@ -106,6 +106,11 @@ impl PluginHost {
     /// 插件带的 `automations/*.luau`（按文件名排，最多 [`MAX_FILES`] 个）：编进 Kotone 的（[`PluginHost::embed_automations`]）
     /// 优先，否则读文件夹。都没有的是空的。
     pub fn automation_files(&self, id: &str) -> Vec<AutomationFile> {
+        if let Some(managed) = self.shared.get(id) {
+            if let Some(assets) = &managed.verified_assets {
+                return assets.automations.clone();
+            }
+        }
         let embedded = self
             .shared
             .embedded

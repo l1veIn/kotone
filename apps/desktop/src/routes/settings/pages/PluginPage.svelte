@@ -31,6 +31,7 @@
   import { openTarget } from "$lib/stores/navigation";
   import { hasRiskNotes, listPlugins, pluginClicks, pluginEnabled, pluginName, pluginsStore, riskUnseen, riskyOn, thirdPartyRisk } from "$lib/plugins";
   import { bridgeOf } from "$lib/pluginUi";
+  import { MARKET_MIGRATIONS } from "$lib/pluginMigrations";
   import { hotkeyLabel } from "$lib/hotkeyCombo";
   import { chooseSidebarApp, sidebarCandidates, sidebarHolder } from "$lib/sidebarApp";
   import { Button } from "$lib/components/ui/button";
@@ -306,7 +307,10 @@
         </div>
       {/if}
     {:else if loaded}
-      <p class="m-0 px-8 py-10 text-sm text-muted-foreground" data-testid="plugin-page-missing">{m.shell_plugin_missing()}</p>
+      {@const migration = MARKET_MIGRATIONS.find((p) => p.id === id)}
+      <p class="m-0 px-8 py-10 text-sm text-muted-foreground" data-testid="plugin-page-missing">
+        {migration ? m.system_plugins_migration_missing({ name: migration.name() }) : m.shell_plugin_missing()}
+      </p>
     {/if}
   </div>
 </div>

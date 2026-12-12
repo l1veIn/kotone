@@ -726,7 +726,23 @@ pub fn init(app: &AppHandle) {
             .read()
             .unwrap()
             .clone();
-        builtin::skills(&settings)
+        let mut skills = builtin::skills(&settings);
+        // 只载入核验过、已启用的原内置包。普通 MCP 的工作目录不能提供系统提示。
+        for migration in kotone_plugin::host::market::MIGRATIONS.iter() {
+            let id = migration.id.as_str();
+            if !settings.plugin_enabled(id, true) {
+                continue;
+            }
+            let Some(remote) = third_party::find(id) else {
+                continue;
+            };
+            if remote.server().trusted() {
+                if let Some(text) = host().and_then(|h| h.verified_skill(id)) {
+                    skills.extend(kotone_agent::plugin_skills::PluginSkill::parse(id, &text));
+                }
+            }
+        }
+        skills
     });
     // 入口回调借的电脑操作：地基那一份（同一把输入锁、唯一一处发键、前台）
     plugin_host.set_input(InputPorts {
@@ -782,7 +798,7 @@ pub fn shutdown() {
 
 /// 插件登记的一件事现在为什么不会发生（照旧插件表的 `needs_off`）：插件关着，或者这件事要的数据开关（`needs`，照清单的默认）
 /// 有一个关着——“「英雄联盟」插件关着”“「英雄联盟」插件的“读客户端数据”关着”。都开着是 None。第 4 步 8d-2b 审查：以前
-/// 只标插件关着，数据开关关着的（英雄联盟的 `client`、CS2 的 `gsi`）当成会发生。
+/// 只标插件关着，数据开关关着的（例如英雄联盟的 `client`）当成会发生。
 pub(crate) fn event_off(
     manifest: &kotone_plugin::Manifest,
     plugin_on: bool,
@@ -1041,8 +1057,8 @@ pub(crate) mod stop_fakes;
 mod tests {
     /// 事件目录跟着开关标“不会发生”（第 4 步 8d-2b 审查，从删掉的旧插件表那条 `the_host_catalog_follows_the_plugin_switches`
     /// 搬回外壳）：宿主里的（[`catalog_entries_in`]）和不经宿主的（`automation::bundled::bridge_events`）一样——全开着时不标；
-    /// 插件关着标“「英雄联盟」插件关着”；插件开着、它要的数据开关关着标那个开关（英雄联盟的 `client`、CS2 的 `gsi`），不要那个
-    /// 开关的事不标；只有本体的目录一种 `lol.*` 都不认得。事件名都从两个插件的清单里取，本体源码里不写插件的事件名
+    /// 插件关着标“「英雄联盟」插件关着”；插件开着、它要的数据开关关着标那个开关（例如英雄联盟的 `client`），不要那个
+    /// 开关的事不标；只有本体的目录一种 `lol.*` 都不认得。事件名从插件的清单里取，本体源码里不写插件的事件名
     /// （`kotone-core` 的 `event_boundaries`）。
     #[test]
     fn the_host_catalog_follows_the_plugin_switches() {
@@ -1063,7 +1079,6 @@ mod tests {
                 .clone()
         };
         let lol = kotone_plugin::Manifest::from_toml(kotone_plugin_lol::MANIFEST).unwrap();
-        let cs2 = kotone_plugin::Manifest::from_toml(kotone_plugin_cs2::MANIFEST).unwrap();
         // 清单里要某个数据开关的事；每种至少一个，免得下面的断言空转
         let needing = |m: &kotone_plugin::Manifest, source: &str| -> Vec<String> {
             let names: Vec<String> = m
@@ -1076,13 +1091,10 @@ mod tests {
             names
         };
         let lol_client = needing(&lol, "client");
-        let cs2_gsi = needing(&cs2, "gsi");
 
-        let mut both_on = Settings::default();
-        for id in ["lol", "cs2"] {
-            both_on.plugins.entry(id.into()).or_default().enabled = Some(true);
-        }
-        for catalog in both(&both_on) {
+        let mut enabled = Settings::default();
+        enabled.plugins.entry("lol".into()).or_default().enabled = Some(true);
+        for catalog in both(&enabled) {
             for event in &lol.events {
                 let entry = catalog.get(&event.name).unwrap();
                 assert_eq!(entry.adapter, "lol");
@@ -1090,9 +1102,6 @@ mod tests {
                 // `events_in_games` 补回，9e-1 起照清单可选的 `games`）
                 assert_eq!(entry.games, ["lol"], "{}", event.name);
                 assert_eq!(entry.off, None, "{}", event.name);
-            }
-            for event in &cs2.events {
-                assert_eq!(off(&catalog, &event.name), None, "{}", event.name);
             }
         }
 
@@ -1110,23 +1119,14 @@ mod tests {
         }
 
         let mut no_source = Settings::default();
-        for (plugin, source) in [("lol", "client"), ("cs2", "gsi")] {
-            let entry = no_source.plugins.entry(plugin.into()).or_default();
-            entry.enabled = Some(true);
-            entry.sources.insert(source.into(), false);
-        }
+        let entry = no_source.plugins.entry("lol".into()).or_default();
+        entry.enabled = Some(true);
+        entry.sources.insert("client".into(), false);
         for catalog in both(&no_source) {
             for name in &lol_client {
                 assert_eq!(
                     off(&catalog, name).as_deref(),
                     Some("「英雄联盟」插件的“读客户端数据”关着"),
-                    "{name}"
-                );
-            }
-            for name in &cs2_gsi {
-                assert_eq!(
-                    off(&catalog, name).as_deref(),
-                    Some("「CS2」插件的“收 CS2 的数据”关着"),
                     "{name}"
                 );
             }
@@ -1136,12 +1136,9 @@ mod tests {
             }
         }
 
-        // 挂游戏照清单（第 4 步 9e-1：0.2 清单可选的 `games` 加上 `on_game`；以前是外壳内置表里只给英雄联盟开的
-        // `events_in_games`）：英雄联盟挂 lol（和 8d-3 一样）；原神挂 genshin、CS2 挂 cs2（以前两个都不挂：都是一直开着、不按游戏
-        // 启动的，8d-3 的说明以为 CS2 按游戏启动）。两份目录一样，别的插件的游戏不混进来
-        let genshin = kotone_plugin::Manifest::from_toml(kotone_plugin_genshin::MANIFEST).unwrap();
         let [mine, bridged] = both(&Settings::default());
-        for manifest in [&lol, &genshin, &cs2] {
+        {
+            let manifest = &lol;
             assert_eq!(manifest.all_games(), std::slice::from_ref(&manifest.id));
             assert!(!manifest.events.is_empty());
             for event in &manifest.events {
@@ -1300,18 +1297,15 @@ mod tests {
     fn builtin_plugins_on_the_new_host() {
         let plugins = builtin_plugins();
         let ids: Vec<&str> = plugins.iter().map(|(m, _)| m.id.as_str()).collect();
-        // 第 4 步 3b：游戏语音（ADR 068）也迁过来了；4a：网易云音乐；5a：原神；6a：同传；7a：CS2（排在最前面：插件页的顺序照旧）；
-        // 8d-2b：英雄联盟（排在 CS2 前面，插件页里照旧第一个）
+        // 原神和 CS2 从市场加载，不再登记进程内服务。
         assert_eq!(
             ids,
             [
                 "lol",
-                "cs2",
                 "game-library",
                 "voice-input",
                 "game-voice",
                 "music",
-                "genshin",
                 "interpreter"
             ]
         );
@@ -1878,7 +1872,9 @@ visible_to = []
             tauri::async_runtime::handle().inner().clone(),
         );
         // 第三方那样（独立进程）登记，不起它：hello 的保存前测试要起插件，这里换一份没有测试的清单
-        let manifest = hello::MANIFEST.replace("[settings.test]\ntool = \"hello.check_token\"", "");
+        let manifest = hello::MANIFEST
+            .replace("\r\n", "\n")
+            .replace("[settings.test]\ntool = \"hello.check_token\"", "");
         host.add(
             Manifest::from_toml(&manifest).unwrap(),
             Launch::stdio("hello.exe", Vec::new()),

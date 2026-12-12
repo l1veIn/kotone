@@ -279,8 +279,8 @@ impl Manifest {
     fn check_signals(&self, rules: &Rules, out: &mut Out) {
         let mut seen = BTreeSet::new();
         for (i, event) in self.events.iter().enumerate() {
-            // 一局的开始（`starts_match`）也只认 Kotone 自己带的插件声明的
-            if event.starts_match && !rules.builtin {
+            // 一局的开始（`starts_match`）也只认内置和通过宿主核验的原内置包声明的
+            if event.starts_match && !rules.builtin && self.id != crate::naming::MIGRATED_CS2 {
                 out.warn(
                     format!("events[{i}].starts_match"),
                     "Kotone 只认自己带的插件报的“一局开始”：第三方插件写了也不会让每局的计数清零",

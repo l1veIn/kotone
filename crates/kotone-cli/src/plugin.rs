@@ -17,7 +17,7 @@
 //! - 输出：给人看的 ✓ / ! / ✗ 清单；`--json` 给机器。
 //! - 退出码：有 ✗ 是 1；只有 ! 是 0（`--strict` 时 ! 也算 1）；参数、配置、路径不对是 2。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
@@ -400,8 +400,7 @@ async fn cmd_run(args: &ServerArgs, json_out: bool, strict: bool) -> i32 {
         id,
         spec,
         secret: Arc::new(|name: &str| std::env::var(input_env(name)).ok()),
-        // 照这一版 Kotone 实现的插件标准比清单的 `kotone`（kotone-cli 自己的版本号和 Kotone 的不是一回事）
-        kotone_version: format!("{}.0", kotone_plugin::STANDARD),
+        kotone_version: desktop_version(),
     })
     .await;
     if report.plugin.is_empty() {
@@ -428,10 +427,66 @@ fn print_progress(p: MarketProgress) {
     }
 }
 
+/// 随桌面分发的 CLI 使用同一发布版本判断插件兼容性。CLI crate、协议和桌面各有版本。
+fn desktop_version() -> String {
+    #[derive(serde::Deserialize)]
+    struct DesktopPackage {
+        version: String,
+    }
+    serde_json::from_str::<DesktopPackage>(include_str!("../../../apps/desktop/package.json"))
+        .expect("桌面版本元数据")
+        .version
+}
+
+/// CLI 不改桌面端的配置。原内置插件有设置却没写开关时，旧默认是关，外置默认是开。
+/// 这种情况交给桌面端首次安装时写入 enabled=false，并同步正在运行的插件。
+fn check_legacy_switch(home: &Path, id: &str) -> Result<(), String> {
+    if !market::is_migrated_plugin(id) {
+        return Ok(());
+    }
+    let package = home.join("plugins").join(id).join(package::PACKAGE_DIR);
+    if package.is_dir() && market::read_install_record(home, id).is_some_and(|r| r.id == id) {
+        return Ok(());
+    }
+    let use_desktop = || format!("为保留 {id} 的旧开关，请在 Kotone 桌面端的「插件」页安装。");
+    let bytes = match std::fs::read(home.join("config.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(use_desktop()),
+    };
+    let config: Map<String, Value> = serde_json::from_slice(&bytes).map_err(|_| use_desktop())?;
+    if let Some(plugins) = config.get("plugins") {
+        let plugins = plugins.as_object().ok_or_else(use_desktop)?;
+        if let Some(row) = plugins.get(id) {
+            if row.get("enabled").and_then(Value::as_bool).is_none() {
+                return Err(use_desktop());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 本地文件、npm 和 Git 来源只有在解包后才能知道真正的插件 id。
+fn commit_install(
+    home: &Path,
+    prepared: market::PreparedInstall,
+    expected: Option<&str>,
+) -> Result<market::MarketInstallOutcome, String> {
+    let id = &prepared.manifest.id;
+    if let Some(target) = expected {
+        if id != target {
+            return Err(format!("要安装的是 {target}，下载到的却是 {id}"));
+        }
+    }
+    check_legacy_switch(home, id)?;
+    market::commit_prepared(home, prepared, Some(&print_progress))
+}
+
 /// `install`：自动识别本地文件夹/.zip、npm 包、GitHub 仓库；写 `install.json` 与 `mcp.json`。
 async fn cmd_install(args: &InstallArgs) -> i32 {
     let home = kotone_core::settings::kotone_dir();
     let opts = MarketOptions {
+        kotone_version: Some(desktop_version()),
         registry: args.registry.clone(),
         github_mirror: args.mirror.clone(),
         command: args.command.clone(),
@@ -439,20 +494,22 @@ async fn cmd_install(args: &InstallArgs) -> i32 {
         sha256: args.sha256.clone(),
         ..Default::default()
     };
-    let result = match market::detect_source_kind(&args.source) {
+    let source = market::detect_source_kind(&args.source);
+    let result = match &source {
         DetectedSource::Market(id) => {
-            market::install_from_market(&home, &id, &opts, Some(&print_progress)).await
+            market::prepare_from_market(id, &opts, Some(&print_progress)).await
         }
-        DetectedSource::Local(path) => {
-            market::install_from_local(&home, &path, &opts, Some(&print_progress))
-        }
-        DetectedSource::Npm(pkg) => {
-            market::install_from_npm(&home, &pkg, &opts, Some(&print_progress)).await
-        }
-        DetectedSource::Git(repo) => {
-            market::install_from_git(&home, &repo, &opts, Some(&print_progress)).await
-        }
-    };
+        DetectedSource::Local(path) => market::prepare_local(path, &opts, Some(&print_progress)),
+        DetectedSource::Npm(pkg) => market::prepare_npm(pkg, &opts, Some(&print_progress)).await,
+        DetectedSource::Git(repo) => market::prepare_git(repo, &opts, Some(&print_progress)).await,
+    }
+    .and_then(|prepared| {
+        let expected = match &source {
+            DetectedSource::Market(id) => Some(id.as_str()),
+            _ => None,
+        };
+        commit_install(&home, prepared, expected)
+    });
     let outcome = match result {
         Ok(o) => o,
         Err(e) => {
@@ -550,6 +607,7 @@ async fn cmd_market(args: MarketArgs) -> i32 {
         MarketCommand::List { registry, json } => {
             let home = kotone_core::settings::kotone_dir();
             let opts = MarketOptions {
+                kotone_version: Some(desktop_version()),
                 registry,
                 ..Default::default()
             };
@@ -594,11 +652,15 @@ async fn cmd_market(args: MarketArgs) -> i32 {
 async fn cmd_update(args: &UpdateArgs) -> i32 {
     let home = kotone_core::settings::kotone_dir();
     let opts = MarketOptions {
+        kotone_version: Some(desktop_version()),
         registry: args.registry.clone(),
         github_mirror: args.mirror.clone(),
         ..Default::default()
     };
-    match market::upgrade_plugin(&home, &args.id, &opts, Some(&print_progress)).await {
+    let result = market::prepare_upgrade(&home, &args.id, &opts, Some(&print_progress))
+        .await
+        .and_then(|prepared| commit_install(&home, prepared, Some(&args.id)));
+    match result {
         Ok(o) => {
             println!(
                 "更新好了：{} {} → {}（{}）",
@@ -616,9 +678,18 @@ async fn cmd_update(args: &UpdateArgs) -> i32 {
     }
 }
 
+fn uninstall_in(home: &Path, id: &str) -> Result<(), String> {
+    if market::is_migrated_plugin(id) {
+        return Err(format!(
+            "请在 Kotone 桌面端的「插件」页卸载 {id}，以便先还原游戏或 BetterGI 配置。"
+        ));
+    }
+    market::uninstall_plugin(home, id)
+}
+
 fn cmd_uninstall(args: &UninstallArgs) -> i32 {
     let home = kotone_core::settings::kotone_dir();
-    match market::uninstall_plugin(&home, &args.id) {
+    match uninstall_in(&home, &args.id) {
         Ok(()) => {
             println!("已卸载：{}", args.id);
             0
@@ -906,6 +977,66 @@ mod tests {
         assert_eq!(args.command.as_deref(), Some("bin/farm.exe"));
         assert_eq!(args.registry.as_deref(), Some("https://registry.npmjs.org"));
         assert_eq!(args.args, ["--stdio"]);
+    }
+
+    #[test]
+    fn cli_preserves_explicit_switches_and_defers_implicit_legacy_defaults() {
+        for id in ["cs2", "genshin"] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let path = home.join("config.json");
+            check_legacy_switch(home, id).unwrap();
+            for enabled in [true, false] {
+                let config = json!({"plugins": {(id): {"enabled": enabled}}}).to_string();
+                std::fs::write(&path, &config).unwrap();
+                check_legacy_switch(home, id).unwrap();
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
+            }
+            std::fs::write(&path, "{").unwrap();
+            assert!(check_legacy_switch(home, id).is_err());
+            check_legacy_switch(home, "farm").unwrap();
+            let config = json!({"plugins": {(id): {"settings": {"path": "keep"}}}}).to_string();
+            std::fs::write(&path, &config).unwrap();
+            let root = home.join("plugins").join(id);
+            std::fs::create_dir_all(root.join("package")).unwrap();
+            assert!(check_legacy_switch(home, id)
+                .unwrap_err()
+                .contains("桌面端"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), config);
+
+            // 已正常安装的外置插件升级时，空开关继续沿用外置默认。
+            let record = json!({"id": id, "source": "local", "version": "0.2.0", "installedAt": "2026-01-01"});
+            std::fs::write(root.join("install.json"), record.to_string()).unwrap();
+            check_legacy_switch(home, id).unwrap();
+        }
+    }
+
+    #[test]
+    fn cli_defers_game_cleanup_without_deleting_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for id in ["cs2", "genshin"] {
+            let package = home.join("plugins").join(id).join("package");
+            std::fs::create_dir_all(&package).unwrap();
+            assert!(uninstall_in(home, id).unwrap_err().contains("桌面端"));
+            assert!(package.is_dir());
+        }
+    }
+
+    #[test]
+    fn cli_normal_local_install_update_and_uninstall_still_work() {
+        let dir = plugin_dir(MINIMAL);
+        std::fs::write(dir.path().join("farm.exe"), b"bin").unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let prepare =
+            || market::prepare_local(dir.path(), &MarketOptions::default(), None).unwrap();
+        assert!(commit_install(home.path(), prepare(), Some("other")).is_err());
+        let installed = commit_install(home.path(), prepare(), None).unwrap();
+        assert!(!installed.upgraded);
+        let updated = commit_install(home.path(), prepare(), Some("farm")).unwrap();
+        assert!(updated.upgraded);
+        uninstall_in(home.path(), "farm").unwrap();
+        assert!(!updated.dir.exists());
     }
 
     #[test]

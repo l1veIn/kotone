@@ -20,7 +20,7 @@
 - 插件**不能直接**让伙伴（她）开口、弹卡片、按键。要碰到玩家，只有两个口子：
   1. 插件自带的自动化（玩家能开关、能调参数，源码谁都能读）；
   2. 入口回调（玩家或伙伴要“发到游戏聊天”时，Kotone 回调你登记的方法）。
-- 内置插件和第三方插件用同一套接口。插件代码看不出自己是哪一种。
+- 内置插件和外部插件共用 MCP 和插件桥。宿主按插件来源和调用场景决定哪些服务可用。
 - 先看例子：[15. 最小例子](#15-最小例子)（用 Rust SDK 的 `hello`，不用 SDK 的 Steam 插件）。
 - 没有清单的普通 MCP 服务器也能接，但只给工具：没有事件、状态、界面、自动化。
 
@@ -41,9 +41,9 @@
 - 一个 zip。根目录直接放 `plugin.toml`（不要再套一层文件夹）。
 - 文件名建议 `<id>-<version>.zip`。
 - 同时发一个 `<文件名>.sha256`：一行，`<64 位小写十六进制>  <文件名>`（和 `sha256sum` 的输出一样）。
-- Kotone 0.2.0 只做：从文件夹或 zip 装、校验 sha256（`kotone-cli plugin install <文件夹 | zip> [--sha256 <值>] [--command <包里的程序>]`，见 `docs/cli.md`）。装 zip 一定校验 sha256（给出来的，或者旁边的 `.sha256` 文件），对不上不装；装之前照 `plugin validate` 查，有 ✗ 不装。装到 `<KOTONE_HOME>/plugins/<id>/package/`；怎么起它照旧是 `mcp.json` 里的一项（`command` 写包里的程序，工作目录缺省是包），包里的 `plugin.toml` 优先于服务器给的 `kotone://manifest`。
-- **签名**（0.2.0 不实现，只定格式）：照 MCPB 的做法，PKCS#7（CMS）分离签名附在 zip 末尾。字节级的格式等做签名那一期照 MCPB 当时的版本写进这里。
-- **吊销清单**（0.2.0 不实现，只定格式）：一个 JSON 文件，
+- 本地安装可用桌面端或 `kotone-cli plugin install <文件夹 | zip> [--sha256 <值>] [--command <包里的程序>]`（见 [CLI 说明](cli.md)）。安装 ZIP 时必须提供 SHA-256 值或在旁边放配套的 `.sha256` 文件。校验值不符或 `plugin validate` 报 ✗ 时不安装。宿主将文件放在 `<KOTONE_HOME>/plugins/<id>/package/`，把启动配置写入 `mcp.json`。包内的 `plugin.toml` 优先于服务器给出的 `kotone://manifest`。
+- 从 Kotone 0.2.4 起，[从内置迁出的官方插件](#从内置迁出的官方插件)必须携带 **Ed25519 签名**。普通第三方插件沿用原有安装规则。
+- **吊销清单**（格式提案，尚未实现）示例
 
   ```json
   {
@@ -56,6 +56,30 @@
   ```
 
   `versions` 是 semver 版本要求（`*` = 全部）；`sha256` 可选，写了就只吊销这几个包。
+
+### 从内置迁出的官方插件
+
+CS2（`cs2`）和原神（`genshin`）改为独立的 MCP stdio 进程。两个插件的首版均为 0.2.0，`plugin.toml` 要求 `kotone = ">=0.2.4"`。旧宿主继续使用内置版。新宿主从市场目录的 `officialPlugins` 读取这两个条目，按列出的版本安装，详见[安装步骤](../README.md#官方独立插件)。
+
+升级后由原来已开启插件的玩家确认安装，后续更新也由玩家发起。桌面端沿用 `plugins.<id>` 下的设置、插件开关和数据开关。已有配置但没有显式开关时，沿用原来的默认关闭状态。没有旧配置、由玩家首次安装时默认开启。本地安装不会自动授予自动化许可。
+
+宿主对这两个 ID 另做[官方包核验](../crates/kotone-plugin/src/host/market/official.rs)。ZIP 和 npm 包在解包后的根目录都须包含 `kotone-signature.json`，文件中只有两个 Base64 字段。
+
+- `signed` 解码为 UTF-8 JSON，包含 `id`、`version`、`kotone`、`bridgeApi` 和 `files`。前四项须与清单一致。`files` 列出签名文件以外的全部文件，以相对路径为键，以小写十六进制 SHA-256 为值。
+- `signature` 解码为 Ed25519 签名。验签时在 `signed` 解码后的原始字节前加上 `Kotone official plugin v1\n`（末尾为一个换行符），无需重新序列化 JSON。
+
+安装和更新时用宿主内置的插件公钥验签。登记和启动时还会核验文件与启动配置，只接受包内的 `kotone-plugin-<id>.exe`，不能另加参数或环境变量。手填同名 MCP 服务器、修改包后重算 ZIP 校验值都无法取得这些能力。
+
+核验通过后，宿主在登记时读取并缓存包内的技能和自动化。技能只在插件开启且受信任时可用。通过许可的插件自带自动化能读自己状态里的文本字段，跨插件读取和玩家复制的自动化仍受第三方过滤规则约束。工具的额外能力由[随宿主发布的迁移表](../crates/kotone-plugin/src/host/market/migrations.json)限定。
+
+| 包 | 适用范围 |
+| --- | --- |
+| `cs2` | 宿主将 `cs2.match_started` 视为新一局开始（`starts_match`）。执行 `cs2.cfg` 期间可调 `kotone/settings.update` 保存自己的 `write_cfg` 设置。 |
+| `genshin` | 执行 `genshin.run` 期间可调 `kotone/game_input.allowed` 查询游戏的自动化输入许可，调 `kotone/desktop.open` 以玩家普通权限启动 BetterGI。 |
+
+请在桌面端卸载这两个插件。宿主会停掉插件，核验后运行包内的还原程序。还原失败时保留安装包和数据，以便重试。关闭 CS2 也会触发还原，覆盖更新不会。命令行卸载这两个 ID 时会引导用户改用桌面端。
+
+维护者请参阅[官方插件发布流程](plugin-release.md)，其中包括签名、隔离回归、上架顺序和升级兼容性检查。
 
 ## 3. 清单 `plugin.toml`
 
@@ -124,7 +148,7 @@ schema = { type = "object", properties = { plot = { type = "integer", descriptio
 - 事件只进自动化（和外部 Agent，按权限）。伙伴不订阅事件。
 - 可选 `external = false`：这件事不给外部 Agent（工具服务的对外事件流），只进自动化。默认 `true`（给）。第 4 步 3b（ADR 068）加的：游戏语音的“替你说了一句”（`game-voice.said`）照 0.1 只给自动化。只许加，不影响老清单。
 - 可选 `untrusted = true`：数据里是别人写的字（第 4 步 6a 加的：同传听到的原话 `interpreter.heard`）。总线上标成不可信，她、自动化的 `ask()` 看到时包成数据、不当指令；默认 `false`。第三方插件的事件一律算不可信，不用写。只许加，不影响老清单。
-- 可选 `starts_match = true`：这件事是这个游戏新的一局的开始（第 4 步 7a 审查加的：CS2 的“新的一张图” `cs2.match_started`）。自动化的“每局一次”、每局叫她的次数、状态条件照它清零；发的时候在 `kotone/event.emit` 里带上 `game`。和 `signal` 一样**只认 Kotone 自己带的插件声明的**（第三方写了 `plugin validate` 提醒，Kotone 也不认）。默认 `false`，只许加，不影响老清单。
+- 可选 `starts_match = true` 表示新一局开始，默认 `false`。发事件时在 `kotone/event.emit` 里带上 `game`，自动化的“每局一次”、每局叫她的次数和状态条件会重置。宿主只采纳内置插件的声明，另为通过核验的官方 `cs2.match_started` 启用同样的行为。普通第三方插件声明这一项时，`plugin validate` 会提示。
 - 可选 `signal`：这件事在地基那边当什么信号用（第 4 步 ADR 069 第 1 期加的）。现在有两种：`"game_started"`（游戏开了）、`"game_stopped"`（游戏关了），游戏库插件用它们报，等游戏的插件（3.7 的 `on_game`）照它们启动、停下——Kotone 里不写死哪个插件的哪个事件名。规矩：
   - 写了 `signal` 的事件，`schema` 里要有**必填的字符串字段 `game`**（游戏 id），发的时候也在 `kotone/event.emit` 里带上 `game`；
   - 一种信号只能由一件事报；
@@ -267,7 +291,7 @@ description = "收完一轮以后出现"
 uri = "ui://farm/mini"
 ```
 
-- 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。
+- 每个页面都是一个 MCP App 资源（HTML，`text/html;profile=mcp-app`），由你的服务器提供（`resources/list` 列出来、`resources/read` 按地址给）。同一个资源可以既是整页也是卡片。声明了 `[[pages]]` 时，插件页只按清单顺序展示这些整页。仅列在 `[[cards]]` 的资源仍可在聊天里打开。
 - **页面素材**（第 4 步 8c 加的，只加不改；**只给 Kotone 自己带的插件**，第三方插件写了 `plugin validate` 报错，Kotone 也不认——第三方的图片放进 HTML 里，或者用下面 `csp.resourceDomains` 声明的网址）：清单写
 
   ```toml
@@ -466,7 +490,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 - **保留**：
   - `kotone.*` 和 `ui://kotone/` 是 Kotone 自己的。
   - Kotone 自己用的名字不能当插件 id：能力目录的前缀（`game`、`state`、`config`、`output`、`overlay`、`input`、`screen`、`secret`、`source`、`skill`、`automation`、`plugin`，凭据库里模型 Key 的类别 `asr`、`tts`……，完整的表在 `kotone_plugin::naming::RESERVED_IDS`）。Kotone 装插件时还会拿它真正的能力目录再查一遍。
-  - 内置插件的 id 第三方不能用：`game-library`、`voice-input`、`game-voice`、`music`、`genshin`、`interpreter`、`cs2`、`lol`。
+  - 第三方不能使用六个内置插件的 ID（`game-library`、`voice-input`、`game-voice`、`music`、`interpreter`、`lol`）。另有 `cs2` 和 `genshin` 仅供[通过核验的官方独立插件](#从内置迁出的官方插件)使用。
 - 桥负责检查：名字不在自己命名空间里的工具、事件、状态写入，一律拒绝。
 
 ## 5. 插件桥给插件的东西
@@ -485,7 +509,7 @@ to = ["ripe"]                 # changed：只在变成这些值之一时发；�
 | 服务 | 网页登录小窗 | 打开 / 是否开着 / 读这个窗口的 Cookie / 关闭（扫码登录用） |
 | 服务 | 用当前角色的声音合成 | 返回 PCM。**只在入口回调里能用**（`game_voice.say` 的方法），其余时候拒绝 |
 | 服务 | 伙伴在不在出声 | 一个状态（例如放音乐的插件靠它压低音量）。要声明扬声器（`speaker`） |
-| 服务 | 数据源状态 | `source.status(源, 可用 \| 不可用, 原因)`：进 Kotone 的“现在的状态”（`kotone.state`），伙伴和自动化都读得到，免得伙伴编数据 |
+| 服务 | 数据源状态 | 用 `source.enabled` 读玩家的数据开关，关掉时应停止采集。用 `source.status` 报告数据源是否可用和原因，伙伴和自动化可从 `kotone.state` 读取。 |
 | 服务 | 自带自动化开关通知 | Kotone 告诉你你带的每条自动化（第 9 节）现在开没开（`notifications/kotone/automations`，见下面“Kotone 发给插件的通知”）：后台只为某条自动化做的采集（截屏识别、去网上拉统计），那条关着就别做。所有接了桥的插件都给（第三方也给）。收尾小修 11f 加的 |
 
 **桥不提供的**：直接让伙伴开口、弹卡片、按键；调别的插件的工具；冒充“玩家点了”（页面上的点击由宿主记，ADR 066）；提权。
@@ -529,20 +553,21 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 
 此外只有系统位置那几个白名单变量（`PATH`、`SYSTEMROOT`、`TEMP`……）；Kotone 自己的环境（例如 `KOTONE_HOME`、各种 Key）不传给你。
 
-**插件调 Kotone**：你（服务器）发给 Kotone（客户端）的 JSON-RPC **请求**，方法名都以 `kotone/` 开头。参数是 JSON 对象（不认识的字段报错）；结果是 JSON 对象，没什么可回的回 `{}`。
+**插件调 Kotone**：你（服务器）发给 Kotone（客户端）的 JSON-RPC **请求**，方法名都以 `kotone/` 开头。参数是 JSON 对象（不认识的字段报错）。结果类型见下表，没有返回值时回 `{}`。
 
 | 方法 | 参数 | 结果 |
 |---|---|---|
 | `kotone/event.emit` | `event`（全名）、`data`（对象，默认 `{}`）、可选 `game`（游戏配置 id）、`match`（这一局的编号）、`gameTime`（秒） | `{ "id": "evt_…", "seq": 12 }` |
 | `kotone/state.put` | `value`（对象）、可选 `namespace`（只能是自己的 id） | `{}` |
 | `kotone/state.patch` | `patch`（对象，RFC 7386）、可选 `namespace` | `{}` |
+| `kotone/source.enabled` | `source`（本插件 `[[sources]]` 声明的短名） | 直接返回布尔值 `true` 或 `false`。未声明时回 `not_declared`。Rust SDK 用 `bridge.source_enabled("gsi").await`。 |
 | `kotone/source.status` | `source`（`[[sources]]` 里的 id）、`available`（布尔）、可选 `reason` | `{}`；不可用时插件页上面一行写明哪个开关用不了、`reason`。`reason` 照你的 `messages/` 翻译（整句当键）；带系统错误这类不能翻的细节时写成“固定的一句（细节）”——全角括号放在最后，宿主只翻译括号前面那句，括号里的原样显示 |
 | `kotone/secret.get` | `name`（短名，不带插件 id） | `{ "value": "…" \| null }` |
 | `kotone/secret.set` | `name`、`value`（字符串；`null` = 删掉） | `{}` |
 | `kotone/download` | `url`（`https://`）、`dest`（`data/…` 或 `cache/…`，相对你的插件目录，不许 `..`）、可选 `sha256` | `{ "path": "完整路径" }`。插件的下载排插件自己的队（一次一个），不占玩家下模型的名额；插件停了、崩了就取消（下了一半的留着，下次接着下） |
 | `kotone/web_window.open` | `url`（`https://`）、`title` | `{}` |
 | `kotone/web_window.state` | `{}` | `{ "isOpen": true }` |
-| `kotone/desktop.open` | `command`（程序路径——以引号开头时引号里是程序、后面是参数——、快捷方式，或启动器链接如 `steam://rungameid/570`） | `{}`；像在桌面上双击那样、以玩家的普通权限打开（Kotone 以管理员运行时也是），工作目录是程序所在的文件夹。**这一版只给 Kotone 自己带的插件**（第三方插件本来就以普通权限跑，自己打开就行），第三方回 `denied`；而且只在这个插件正有一次工具调用在进行时放行，插件自己的后台循环（`on_start`）里调回 `denied` |
+| `kotone/desktop.open` | `command`（程序路径、带引号的路径加参数、快捷方式或启动器链接，如 `steam://rungameid/570`） | `{}`。以玩家普通权限打开，工作目录是程序所在的文件夹。只在内置插件调用工具或经核验的官方 `genshin.run` 正在执行时放行，其余情况回 `denied`。 |
 | `kotone/window.focus` | `window`（顶层窗口句柄 HWND 的数值） | `{}`；把这个窗口切到前台（最小化的先还原），切不过去回 `unavailable`。不是 Kotone 自己的窗口。**这一版只给 Kotone 自己带的插件**，第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
 | `kotone/model.chat` | `messages`（1–16 条 `{role: system \| user \| assistant, content}`，加起来最多 16000 个字）、可选 `temperature`（0–2）、`maxTokens`（1–4096） | `{ "text": "…" }`；用玩家给伙伴选的那条 API 连接（她用的模型和 Key）问一次大模型，不带工具、不进她的对话、不算她的对话的用量。没选连接、没存 Key 回 `unavailable`（原因写给玩家看）。**这一版只给 Kotone 自己带的插件**（语音输入的润色、翻译，ADR 070 第 1 期），第三方回 `denied`；和 `desktop.open` 一样只在工具调用里放行 |
 | `kotone/game_chat.send` | `text`（1–1000 个字，可以多行）、可选 `channel`（频道 id，例如 `team` / `all`）、可选 `window`（顶层窗口句柄 HWND 的数值：只发进这个窗口——它不在了、切不过去就不发，不会打进别的窗口） | 回执 `{ "ok": true, "game": {id, name}, "channel": {id, name}, "route", "lines", "sentLines", "window" }`；没发出去不算出错，回 `{ "ok": false, "reason": "…" }`。走 Kotone 的“发到游戏”入口（游戏的聊天键和频道、等修饰键、排队都在入口里，发出去了照样响发送音效），记成这个插件发的。没给 `window` 时发回在玩的那个游戏的窗口（一样切不过去就不发）；游戏没开着、找不到它的窗口就不发（`reason` 说先切回游戏）。**这一版只给 Kotone 自己带的插件**（语音输入的“重发”，ADR 070 第 2 期），第三方回 `denied`；只在工具调用里、而且那个工具的副作用标了 `input` 时放行，别的回 `denied` |
@@ -567,9 +592,9 @@ Kotone 只声明 `elicitation`（表单），**不声明** `sampling`、`roots`�
 | `kotone/listen.status` | 无 | `{ "ready": true, "recognizer": "…", "online": false }` 或 `{ "ready": false, "reason": "…" }`：现在开始听的话用哪个识别（照 `kotone/listen.start` 同一套规则挑），用不了时 `reason` 是给人看的一句（例如本地识别没下载）。只读、不录音、随时都行（第 4 步 6c 加的，给同传首页开始前写明）；和 `listen.start` 一样**这一版只给 Kotone 自己带的插件**，第三方回 `denied` |
 | `kotone/settings.get` | `{}` | `{ "version": 2, "values": { "region": "east", … } }`（见 3.9：`secret` 不在里面，用 `kotone/secret.get` 按短名读）；清单没有 `[settings]` 回 `not_declared` |
 | `kotone/settings.invalid` | `field`（清单里一个 `secret` 字段的短名）、可选 `reason`（给玩家看的一句话，最多 200 个字） | `{}`；插件页显示“重新登录”。不是 `secret` 字段回 `not_declared` |
-| `kotone/settings.update` | `values`（短名 → 新值；`null` = 恢复默认） | `{}`；只写给的这几项，值照 `[[settings.fields]]` 校验（不认识的短名、Kotone 自己记的 `trusted`、类型不对、超出范围回 `invalid_params`），`secret` 不能这样写（用 `secret.set`）。存好以后插件页的表单重新读，不再给你发 `settings_changed`；存着的格式比清单旧、还没迁成的照旧的版本号存（下次启动再迁）。**这一版只给 Kotone 自己带的插件**（网易云的音量、音质：玩家在播放条上调、她叫它调，第 4 步 4a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。清单没有 `[settings]` 回 `not_declared` |
+| `kotone/settings.update` | `values`（短名 → 新值，`null` = 恢复默认） | `{}`。只写给出的字段，按 `[[settings.fields]]` 校验。未知短名、`trusted`、类型错误或值超出范围回 `invalid_params`。写 `secret` 请用 `secret.set`。保存后插件页表单重新读取，不发 `settings_changed`。旧格式未迁成时保留旧版本号，下次启动再迁。只在内置插件的工具调用期间或经核验的官方 `cs2.cfg` 执行期间放行，其余情况回 `denied`。清单没有 `[settings]` 回 `not_declared`。 |
 | `kotone/player_started.clear` | `key`（哪件事，自己起的名字，最多 32 个字，例如 `playing`） | `{}`；去掉“玩家开的”（ADR 062；放完了、暂停了），随时都行。**标上不走桥的请求**：在开始这件事的那一次工具调用的结果 `_meta` 里写 `"kotone/playerStarted": ["playing"]`（SDK：`Context::player_started`），宿主照**这一次调用**的来历认——玩家刚在你的页面上点了的那一次页面调用、她处理玩家亲口的话的那一轮里调的——不是这两种就标不上，还会去掉同名的旧标记（你不用管）；同时进行的别的调用拿不走、也借不到这一次的；工具没做成的不算。玩家按“停下”时标着的不停（不给你发 `stop`）。你被停下、崩了，宿主把你的标记都去掉。**这一版只给 Kotone 自己带的插件**（网易云放歌，第 4 步 4a 加的；宿主这边还有一张能标的插件名单，现在只有音乐），第三方回 `denied`、结果里写的不理 |
-| `kotone/game_input.allowed` | `processes`（游戏的进程名，不带路径，例如 `YuanShen.exe`；1 到 8 个，每个最多 64 个字） | `{ "allowed": true }`；不让时 `{ "allowed": false, "game": { "id": "genshin", "name": "原神" } }`。宿主照游戏库认出这几个进程是哪个游戏，再照「设置 → 权限」里那个游戏的“允许自动化输入”（ADR 060）判；游戏库认不出的不算（照常让）。只读。**这一版只给 Kotone 自己带的插件**（原神驱动 BetterGI 之前问，第 4 步 5a 加的），第三方回 `denied`；只在工具调用里放行（你自己的后台里回 `denied`）。不替代询问规则：要替玩家操作游戏的工具照旧标 `sends-game-input` |
+| `kotone/game_input.allowed` | `processes`（游戏进程名，不带路径，例如 `YuanShen.exe`，1 到 8 个，每个最多 64 个字） | `{ "allowed": true }`，不允许时回 `{ "allowed": false, "game": { "id": "genshin", "name": "原神" } }`。宿主按游戏库识别进程，查询「设置 → 权限」里对应游戏的“允许自动化输入”（ADR 060），跳过未识别的进程。只在内置插件的工具调用期间或经核验的官方 `genshin.run` 执行期间放行，其余情况回 `denied`。此查询只读。操作游戏的工具仍须标记 `sends-game-input` 并遵守询问规则。 |
 
 插件停了、崩了以后还在路上的请求（例如崩之前发出的写状态）一律回 `stale`，不会把清空了的状态写回来。
 

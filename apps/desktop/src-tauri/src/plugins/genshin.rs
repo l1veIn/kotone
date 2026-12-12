@@ -1,4 +1,4 @@
-//! 原神插件（ADR 047 第 3 期 / 068，走插件桥的内置插件，代码在 `plugins/genshin/`）在外壳这边的那一点：启动时的升级（ADR 072）。
+//! 原神 已迁到外部包。这里仅保留从 0.1 / RC 跨版本升级所需的数据转换。
 //!
 //! - 设置：老插件表不照清单存（`settingsVersion` 0）。这里照插件的 [`upgrade::plan`] 换成清单 `[settings]` 第 1 版（BetterGI 的
 //!   目录照搬、记一笔）。只跑一次。
@@ -14,7 +14,8 @@
 use std::path::Path;
 
 use kotone_core::settings::Settings;
-use kotone_plugin_genshin::{upgrade, ID};
+pub(crate) mod upgrade;
+pub(crate) use kotone_plugin::naming::MIGRATED_GENSHIN as ID;
 
 /// 启动时的升级（`kotone_core::upgrade::upgrade_on_start` 的那一段）：设置改了没有、给玩家的“变了什么”。
 pub(crate) fn upgrade(
@@ -44,7 +45,7 @@ mod tests {
     }
 
     /// 以前那条推送关过时记的一笔（插件 crate 给的，第 4 步 9e-1 从外壳挪过去）。
-    const PUSH_OFF_NOTE: &str = kotone_plugin_genshin::upgrade::PUSH_OFF_NOTES[0].1;
+    const PUSH_OFF_NOTE: &str = crate::plugins::genshin::upgrade::PUSH_OFF_NOTES[0].1;
     use serde_json::{json, Value};
 
     fn settings_with(entry: Value) -> Settings {

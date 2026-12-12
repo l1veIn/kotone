@@ -834,6 +834,8 @@ struct Life {
 }
 
 pub(crate) struct Managed {
+    /// 经市场包摘要与启动配置核验的独立进程。仍受第三方自动化、输入和数据隔离规则约束。
+    verified_assets: Option<market::VerifiedAssets>,
     manifest: Manifest,
     launch: Launch,
     /// 没接桥（ADR 065 第 5 期“三种第三方”：0.1 清单的、没有清单的普通 MCP）：**只给工具**——工具是服务器 `tools/list`
@@ -921,6 +923,14 @@ impl Managed {
     /// 有没有一次工具调用正在进行（[`Managed::tool_calls`]）。
     pub(crate) fn in_tool_call(&self) -> bool {
         !self.tools_in_call().is_empty()
+    }
+
+    /// 已核验的外部包也只能在约定的工具调用期间使用受限服务。
+    fn verified_tool(&self, capability: fn(&market::Migration) -> Option<&str>) -> bool {
+        self.verified_assets.is_some()
+            && market::migration_for(self.id())
+                .and_then(capability)
+                .is_some_and(|name| self.tools_in_call().iter().any(|tool| tool == name))
     }
 
     /// 正在进行的工具调用是哪几个工具（全名）。
@@ -1115,6 +1125,15 @@ impl PluginHost {
     /// 加一个插件（先查清单：有 ✗ 的不加；id 重复不加）。不启动：一直开着的等 [`PluginHost::start`]，等游戏的等游戏开，
     /// 按需的等第一次调工具。`builtin`：是 Kotone 自己带的（可以用内置插件的 id）。
     pub fn add(&self, manifest: Manifest, launch: Launch) -> Result<(), String> {
+        self.add_checked(manifest, launch, false)
+    }
+
+    fn add_checked(
+        &self,
+        manifest: Manifest,
+        launch: Launch,
+        verified_external: bool,
+    ) -> Result<(), String> {
         let builtin = launch.builtin();
         let problems: Vec<String> = manifest
             .validate(&Rules { builtin })
@@ -1129,7 +1148,7 @@ impl PluginHost {
                 problems.join("；")
             ));
         }
-        self.insert(manifest, launch, false)
+        self.insert(manifest, launch, false, verified_external)
     }
 
     /// 加一个**只给工具**的第三方插件（ADR 065 第 5 期：0.1 清单的、没有清单的普通 MCP，原则 5）：工具是服务器 `tools/list`
@@ -1150,10 +1169,22 @@ impl PluginHost {
                 problems.join("；")
             ));
         }
-        self.insert(manifest, launch, true)
+        self.insert(manifest, launch, true, false)
     }
 
-    fn insert(&self, manifest: Manifest, launch: Launch, tools_only: bool) -> Result<(), String> {
+    fn insert(
+        &self,
+        manifest: Manifest,
+        launch: Launch,
+        tools_only: bool,
+        verified_external: bool,
+    ) -> Result<(), String> {
+        if market::is_migrated_plugin(&manifest.id) && !verified_external {
+            return Err(format!(
+                "{} 已迁入官方市场，请安装经过校验的插件包",
+                manifest.id
+            ));
+        }
         let start = manifest
             .start()
             .ok_or_else(|| format!("插件 {} 的 activation 写得不对", manifest.id))?;
@@ -1163,6 +1194,14 @@ impl PluginHost {
         }
         let dir = self.plugin_dir(&manifest.id);
         let managed = Arc::new(Managed {
+            verified_assets: if verified_external {
+                Some(market::VerifiedAssets::load(
+                    &dir.join(package::PACKAGE_DIR),
+                    &manifest.id,
+                )?)
+            } else {
+                None
+            },
             log: log::PluginLog::new(&dir.join("logs"), self.shared.config.limits.log_max_bytes),
             dir,
             launch,
@@ -1223,6 +1262,18 @@ impl PluginHost {
         // 后登记的、等游戏的插件：它等的游戏已经开着（总线上看到过），补上并照开关起来
         self.shared.clone().catch_up_games(&managed);
         Ok(())
+    }
+
+    /// 安装来源已核验的独立包。此身份不会改变自动化或模型的默认许可。
+    pub fn verified_external(&self, id: &str) -> bool {
+        self.shared
+            .get(id)
+            .is_some_and(|m| m.verified_assets.is_some())
+    }
+
+    /// 由内置迁至市场、经校验的插件随包携带的技能。
+    pub fn verified_skill(&self, id: &str) -> Option<String> {
+        Some(self.shared.get(id)?.verified_assets.as_ref()?.skill.clone())
     }
 
     /// 这个插件这一次登记的编号（[`PluginHost::remove_registration`]）。
@@ -1699,7 +1750,7 @@ impl PluginHost {
             .flat_map(|m| {
                 // 观察项挂在游戏上的（适配清单，插件本身按需启动）：事件也挂在那些游戏上
                 let games = m.watch_games();
-                catalog_entries(&m.manifest, m.launch.builtin())
+                catalog_entries_for(&m.manifest, m.launch.builtin(), m.verified_assets.is_some())
                     .into_iter()
                     .map(move |mut entry| {
                         if entry.games.is_empty() {
@@ -2095,6 +2146,14 @@ pub fn fixed_reason(status: Status) -> &'static str {
 
 /// 清单 `[[events]]` 在事件目录里的样子。第三方插件给的事件一律当不可信（交给伙伴时包成数据，ADR 057 第 4 期）。
 pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> {
+    catalog_entries_for(manifest, builtin, false)
+}
+
+fn catalog_entries_for(
+    manifest: &Manifest,
+    builtin: bool,
+    verified_external: bool,
+) -> Vec<CatalogEntry> {
     manifest
         .events
         .iter()
@@ -2126,8 +2185,8 @@ pub fn catalog_entries(manifest: &Manifest, builtin: bool) -> Vec<CatalogEntry> 
                     external: event.external,
                     // 第三方插件的一律不可信；内置插件在清单里标了的（同传听到的原话，第 4 步 6a）也是
                     untrusted: !builtin || event.untrusted,
-                    // 一局的开始（第 4 步 7a 审查）：只认 Kotone 自己带的插件声明的
-                    starts_match: builtin && event.starts_match,
+                    // 已核验清单可保留“一局开始”，外部事件内容仍按不可信数据处理。
+                    starts_match: (builtin || verified_external) && event.starts_match,
                 },
                 adapter: manifest.id.clone(),
                 plugin: Some((manifest.id.clone(), manifest.name.clone())),

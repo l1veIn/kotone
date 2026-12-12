@@ -34,8 +34,10 @@ K7 settings.update write_cfg false → the cfg is deleted; true → written agai
 K8 no posts for 35 s → the plugin's state says not connected (30 s without data counts as gone; it used to be "cs2
    leaves the game hub", the hub is gone).
 usage: python -X utf8 -I -B scripts/manual-e2e/cs2_gsi_real.py [--exe PATH]
-   build first: cargo build -p kotone-tauri  (no web UI needed: everything is checked through the tool service,
-   kotone.log and the conversation files)
+   Build the migrated debug host: cargo build -p kotone-tauri  (--exe must also be a debug build).
+   Put the signed cs2-0.2.0.zip and its .zip.sha256 under ../kotone-plugins/release-dist/0.2.4/
+   (or set KOTONE_TEST_MARKET_PLUGINS to the parent of kotone-plugin-cs2). The debug CLI installs the local ZIP
+   in the test home. Only the verified plugin and its first-tier automation outputs get test permission.
 """
 import glob
 import json
@@ -52,6 +54,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+from migrated_market import guard_test_home, install_plugin  # noqa: E402
 from voice_turn_real import GAMES, foreground_process  # noqa: E402
 
 WORK = os.path.join(REPO, "target", "cs2-gsi-real")
@@ -76,6 +79,7 @@ def check(name, ok, detail=""):
 
 
 def guard():
+    guard_test_home("cs2", EXE, ENV)
     running = subprocess.run(["tasklist"], capture_output=True, text=True, encoding="mbcs", errors="replace").stdout.lower()
     for exe in ("cs2.exe", "league of legends.exe", "valorant", "dota2.exe"):
         if exe in running:
@@ -282,7 +286,10 @@ def main():
                        "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0,
                                      "wake": {"enabled": False}},
                        "output": {"bubble": {"enabled": False}},
+                       "plugins": {"cs2": {"enabled": True, "sources": {"gsi": True},
+                                           "settingsVersion": 1, "settings": {"write_cfg": True}}},
                        "agent": {"autoCards": {"popup": False}}}, f)
+        install_plugin("cs2", EXE, ENV)
         # 占住默认端口：插件要换下一个
         holder = socket.socket()
         try:

@@ -839,12 +839,12 @@ fn switched_off_pushes_in_an_rc_17_config_are_each_noted_once_word_for_word() {
             kotone_plugin_music::upgrade::PUSH_OFF_NOTES,
         ),
         (
-            kotone_plugin_genshin::ID,
-            kotone_plugin_genshin::upgrade::PUSH_OFF_NOTES,
+            crate::plugins::genshin::ID,
+            crate::plugins::genshin::upgrade::PUSH_OFF_NOTES,
         ),
         (
-            kotone_plugin_cs2::ID,
-            kotone_plugin_cs2::upgrade::PUSH_OFF_NOTES,
+            crate::plugins::cs2::ID,
+            crate::plugins::cs2::upgrade::PUSH_OFF_NOTES,
         ),
         (
             kotone_plugin_interpreter::ID,
@@ -1057,8 +1057,8 @@ fn every_upgrade_note_constant_carries_its_kind() {
     // 推送关过的那一笔（六个插件的 `PUSH_OFF_NOTES`）：外壳的通用搬法记，都是恢复默认（开关去掉了，成了自带的自动化、默认开）
     for table in [
         kotone_plugin_lol::upgrade::PUSH_OFF_NOTES,
-        kotone_plugin_cs2::upgrade::PUSH_OFF_NOTES,
-        kotone_plugin_genshin::upgrade::PUSH_OFF_NOTES,
+        crate::plugins::cs2::upgrade::PUSH_OFF_NOTES,
+        crate::plugins::genshin::upgrade::PUSH_OFF_NOTES,
         kotone_plugin_music::upgrade::PUSH_OFF_NOTES,
         kotone_plugin_interpreter::upgrade::PUSH_OFF_NOTES,
         kotone_plugin_game_voice::upgrade::PUSH_OFF_NOTES,
@@ -1078,11 +1078,14 @@ fn every_upgrade_note_constant_carries_its_kind() {
     let mut version = 0;
     let mut stored = serde_json::Map::new();
     stored.insert(
-        kotone_plugin_cs2::upgrade::OLD_WRITE_CFG.into(),
+        crate::plugins::cs2::upgrade::OLD_WRITE_CFG.into(),
         json!(false),
     );
-    let plan = kotone_plugin_cs2::upgrade::plan(&mut version, &mut stored);
-    assert_eq!(plan.notes, [kotone_plugin_cs2::upgrade::WRITE_CFG_OFF_NOTE]);
+    let plan = crate::plugins::cs2::upgrade::plan(&mut version, &mut stored);
+    assert_eq!(
+        plan.notes,
+        [crate::plugins::cs2::upgrade::write_cfg_off_note()]
+    );
     checked.extend(plan.notes.into_iter().map(|n| (from(n), Kind::Carried)));
     // 同传：“同传翻好一句”不会再有——变化（重做了，要每句做点什么改用“同传听到一句”）
     let gone = super::gone_event_notes(&[("每句提醒".into(), vec!["interpreter.line".into()])]);

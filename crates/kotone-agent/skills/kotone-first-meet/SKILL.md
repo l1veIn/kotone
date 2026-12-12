@@ -67,8 +67,9 @@ description: 玩家首次填完 DeepSeek Key 进入聊天页后的阶段性开�
 ### 1. 立刻派后台子代理去配插件（边干边聊，绝不卡主会话）
 调用 `agent.start`（如 `name: "setup-plugins"`, `label: "配齐游戏插件"`），把下面具体清单写清交给后台：
 - **按需精准开启内置插件（`plugins.set_enabled`）**（新装机默认已开 `game-library` 和 `music`，其余内置插件默认关闭以保持轻快）：
-  - 玩英雄联盟 → 开 `lol`（如果玩家想要局内一键喊战绩 / 语音打字，一并开 `voice-input`，因为游戏内发聊天走它的通道）；玩 CS2 → 开 `cs2`；竞技/需要语音打字或局内喊话 → 开 `voice-input`；需要队友外语翻译 → 开 `interpreter`；需要变声或替你语音喊话 → 开 `game-voice`；玩原神且有 BetterGI → 开 `genshin`。没玩的游戏插件保持关闭。
+  - 玩英雄联盟 → 开 `lol`（如果玩家想要局内一键喊战绩 / 语音打字，一并开 `voice-input`，因为游戏内发聊天走它的通道）；竞技/需要语音打字或局内喊话 → 开 `voice-input`；需要队友外语翻译 → 开 `interpreter`；需要变声或替你语音喊话 → 开 `game-voice`。没玩的游戏插件保持关闭。
 - **先查 `plugins.market` 再按画像安装最贴切的官方市场插件（`plugins.install`）**：
+  - 玩 CS2 → 选 `cs2`。玩原神且有 BetterGI → 选 `genshin`。这两个插件已改为独立安装。先看 `plugins.list` 的结果，已有的按需开启，缺少的只在市场有对应条目时安装。尚未上架时，若玩家已有与当前版本配套的官方 ZIP 和 `.zip.sha256`，可引导玩家将两份文件放在同一目录，在「插件 → 安装插件 → 从本地安装」填写 ZIP 完整路径。不要对未安装的插件调 `plugins.set_enabled`。安装后确认插件已开启，并提醒玩家按说明允许所需的自动化，再介绍可用功能。
   - 优先推荐安装 `rig-check`（游戏整备体检，注意：`setup-plugins` 子代理**只负责安装，绝不要在后台跑 `rig-check.inspect` 或用 `output.card` 手拼体检报告**，装好后交给主会话亲自调用才能展示原生仪表盘 UI 卡片）；
   - 选了直播/切片 → 装 `obs`、`bilibili-live`；
   - 选了单机护航 → 装 `save-vault`（仅当玩家明确使用罗技 2.4G / 蓝牙耳机 / Xbox 或 PS 手柄时再按需推荐 `peripheral-battery`）；

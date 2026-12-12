@@ -90,6 +90,8 @@ pub mod method {
     pub const STATE_PATCH: &str = "kotone/state.patch";
     /// 读共享状态表里某个命名空间的值（如 `"kotone"` 或自己的 id）：[`super::StateGetParams`] → `Value`。
     pub const STATE_GET: &str = "kotone/state.get";
+    /// 读自己清单中一个数据开关的有效值。
+    pub const SOURCE_ENABLED: &str = "kotone/source.enabled";
     /// 报一个数据源可用 / 不可用：[`super::SourceStatusParams`] → `{}`。
     pub const SOURCE_STATUS: &str = "kotone/source.status";
     /// 读自己的一条凭据：[`super::SecretName`] → [`super::SecretValue`]。
@@ -212,11 +214,12 @@ pub mod method {
     pub const LISTEN_STATUS: &str = "kotone/listen.status";
 
     /// 全部（宿主认的就这些）。
-    pub const ALL: [&str; 29] = [
+    pub const ALL: [&str; 30] = [
         EVENT_EMIT,
         STATE_PUT,
         STATE_PATCH,
         STATE_GET,
+        SOURCE_ENABLED,
         SOURCE_STATUS,
         SECRET_GET,
         SECRET_SET,
@@ -743,6 +746,13 @@ pub struct StatePatchParams {
 pub struct StateGetParams {
     /// 要读取的命名空间（如 `"kotone"` 或插件自己的 id）。
     pub namespace: String,
+}
+
+/// 只允许查询本插件声明的数据源。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceEnabledParams {
+    pub source: String,
 }
 
 /// `kotone/source.status` 的参数。

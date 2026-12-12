@@ -1,7 +1,7 @@
 """Real-machine run of the genshin plugin (ADR 047 phase 3) against a FAKE BetterGI, on an isolated Kotone.
 
 Never touches the player's BetterGI or Genshin: the install is synthetic under target/genshin-e2e/BetterGI/ (a fake
-BetterGI.exe — `cargo build -p kotone-plugin-genshin --example fake_bettergi` — that only writes its arguments to
+BetterGI.exe built from the external plugin's fake_bettergi example that only writes its arguments to
 fake-bettergi-args.jsonl and exits; a synthetic User/ with a One Dragon config, a config group, a plan, config.json, a log).
 KOTONE_HOME=target/genshin-e2e/home, `--background`, the plugin on and pointed at the fake install (plugins.genshin.settings.path),
 permissions allow-all except input tools. No OS input, no game, no network.
@@ -21,11 +21,19 @@ R7. with 原神's row in the permission table set to no “允许自动化输入
     ADR 059 phase 3; the old profiles/genshin.json is gone since ADR 069), genshin.run refuses (not_allowed) and nothing
     starts. Kotone keeps the table in memory, so this part quits Kotone, edits the file and starts it again;
 R8. genshin.stop says there is no stop API (nothing is ended).
-usage: python -X utf8 -I scripts/manual-e2e/genshin_bgi_real.py   (after building target/debug/kotone.exe and the example)
+usage: python -X utf8 -I -B scripts/manual-e2e/genshin_bgi_real.py
+   Build the migrated debug host: cargo build -p kotone-tauri
+   Build the fake: cargo build --manifest-path ../kotone-plugins/kotone-plugin-genshin/Cargo.toml --locked --example fake_bettergi
+   Put the signed genshin-0.2.0.zip and its .zip.sha256 in ../kotone-plugins/release-dist/0.2.4/.
+   Set KOTONE_TEST_MARKET_PLUGINS if the parent of kotone-plugin-genshin differs from ../kotone-plugins.
+   The debug CLI installs the local ZIP in the test home. Only the verified plugin and its first-tier
+   automation outputs get test permission.
 """
 import glob
 import json
 import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -35,15 +43,17 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+from migrated_market import PLUGINS, guard_test_home, install_plugin  # noqa: E402
+
 WORK = os.path.join(REPO, "target", "genshin-e2e")
 HOME = os.path.join(WORK, "home")
 BGI = os.path.join(WORK, "BetterGI")
 EXE = os.path.join(REPO, "target", "debug", "kotone.exe")
-FAKE = os.path.join(REPO, "target", "debug", "examples", "fake_bettergi.exe")
+FAKE = PLUGINS / "kotone-plugin-genshin" / "target" / "debug" / "examples" / "fake_bettergi.exe"
 os.environ.setdefault("KOTONE_AGENT_CONNECTION", __import__("secrets").token_hex(32))  # ADR 059: one CLI connection, trusted in debug isolated instances
-ENV = dict(os.environ, KOTONE_HOME=HOME, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
+ENV = dict(os.environ, KOTONE_HOME=HOME, KOTONE_BETTERGI_DIR=BGI, WEBVIEW2_USER_DATA_FOLDER=os.path.join(WORK, "webview"))
 ENV.pop("KOTONE_TOOL_SERVICE_DIR", None)
-ENV.pop("KOTONE_BETTERGI_DIR", None)
 GAMES = ["yuanshen.exe", "genshinimpact.exe", "league of legends.exe", "cs2.exe", "dota2.exe", "valorant", "zenlesszonezero.exe"]
 NO_INPUT = {"game_chat.send": "deny", "game.act": "deny"}
 RESULTS = []
@@ -64,7 +74,14 @@ def call(tool, args=None, timeout_ms=30_000):
     envelope = json.loads(out.stdout)
     if not envelope.get("ok"):
         raise RuntimeError(f"{tool}: {json.dumps(envelope.get('error'), ensure_ascii=False)}")
-    return envelope["result"]
+    result = envelope["result"]
+    # External MCP tools return their brief answer as JSON text, alongside structuredContent.
+    if isinstance(result, dict) and isinstance(result.get("content"), str):
+        try:
+            result["content"] = json.loads(result["content"])
+        except json.JSONDecodeError:
+            pass
+    return result
 
 
 def wait_until(predicate, seconds):
@@ -145,6 +162,24 @@ def start_app():
     return subprocess.Popen([EXE, "--background"], env=ENV)
 
 
+def require_fake_install():
+    """Check the resolved plugin settings on each boot, before allowing any genshin.run call."""
+    def ready():
+        result = call("genshin.status")
+        full = result.get("structuredContent") or {}
+        return full if full.get("status") == "ok" and (full.get("webhook") or {}).get("listening") else None
+
+    full = wait_until(ready, 90) or {}
+    install = full.get("install") or {}
+    url = (full.get("webhook") or {}).get("url", "")
+    if (Path(install.get("dir", "")).resolve() != Path(BGI)
+            or Path(install.get("exe", "")).resolve() != Path(BGI) / "BetterGI.exe"
+            or full.get("running") is not False
+            or not re.fullmatch(r"http://127\.0\.0\.1:\d{1,5}/genshin/[0-9a-fA-F]{32}", url)):
+        raise SystemExit("STOP: genshin.status did not confirm the idle fake BetterGI and its local webhook")
+    return url
+
+
 def quit_app(app):
     try:
         call("app.quit")
@@ -159,6 +194,7 @@ def quit_app(app):
 
 
 def main():
+    guard_test_home("genshin", EXE, ENV)
     if any(running(g) for g in GAMES):
         raise SystemExit("STOP: a game is running; not testing")
     if running("BetterGI.exe"):
@@ -171,26 +207,23 @@ def main():
     fake_install()
     with open(os.path.join(HOME, "config.json"), "w", encoding="utf-8") as f:
         json.dump({"toolService": {"enabled": True}, "ui": {"firstRunCompleted": True}, "adminPromptDismissed": True,
+                   "runAsAdminOnStart": False,
                    "hotkey": {"key": "F24", "mode": "toggle"}, "runtimeToggleHotkey": "", "automationStopHotkey": "",
                    "assistant": {"hotkey": "", "callHotkeyDefaulted": True, "speechVolume": 0, "wake": {"enabled": False}},
                    "agent": {"permissions": {"mode": "allow-all", "rules": NO_INPUT}, "progressSpeech": False},
-                   "plugins": {"genshin": {"enabled": True, "riskSeen": 1, "settings": {"path": BGI}}}}, f, ensure_ascii=False)
+                   "plugins": {"genshin": {"enabled": True, "riskSeen": 1, "sources": {"bettergi": True},
+                                           "settingsVersion": 1, "settings": {"path": BGI}}}}, f, ensure_ascii=False)
+    install_plugin("genshin", EXE, ENV)
     app = start_app()
     try:
-        status = wait_until(lambda: (lambda s: s if (s.get("content") or {}).get("status") == "ok" else None)(call("genshin.status")), 90)
-        full = (status or {}).get("structuredContent") or status or {}
-        content = (status or {}).get("content") or status or {}
-        url = ((full.get("webhook") or {}).get("url")) or ""
+        url = require_fake_install()
         check("R1: genshin.status finds the fake install; not running; a local webhook address with a token",
-              content.get("running") is False and url.startswith("http://127.0.0.1:") and "/genshin/" in url,
-              f"{(full.get('install') or {}).get('dir')} {url[:40]}…")
+              bool(url), BGI)
         listed = call("genshin.list")
         listed = listed.get("content", listed)
         check("R2: genshin.list lists the synthetic config, group and plan",
               [d["name"] for d in listed.get("oneDragon", [])] == ["默认配置"] and listed.get("groups", [{}])[0].get("name") == "锄地"
               and listed.get("plans", [{}])[0].get("id") == "pln_e2e", json.dumps(listed, ensure_ascii=False)[:200])
-        wait_until(lambda: (call("genshin.status").get("structuredContent") or {}).get("webhook", {}).get("listening"), 15)
-
         ran = call("genshin.run", {"kind": "dragon", "name": "默认配置"})
         ran = ran.get("content", ran)
         args_log = os.path.join(BGI, "fake-bettergi-args.jsonl")
@@ -256,7 +289,7 @@ def main():
         with open(table_path, "w", encoding="utf-8") as f:
             json.dump(table, f, ensure_ascii=False, indent=2)
         app = start_app()
-        wait_until(lambda: (call("genshin.status").get("content") or {}).get("status") == "ok", 90)
+        require_fake_install()
         before = len(open(args_log, encoding="utf-8").read().strip().splitlines())
         refused = call("genshin.run", {"kind": "dragon"})
         refused = refused.get("content", refused)

@@ -13,10 +13,12 @@
 // 聊天卡片和右侧栏照同一条路显示。以前同传推送的“这局的同传”卡片（`ui://kotone/interpreter/lines`，第 4 步 6c 随推送删）在旧对话里
 // 照同传插件的 `bridge.oldPages` 落到这一种（数据一样是一行一行的）。
 import type { Component } from "svelte";
+import type { RemoteInfo } from "./mcpServers";
 import { get } from "svelte/store";
 import { pluginsStore, type PluginInfo, type PluginToolResult } from "./plugins";
 import { m } from "./paraglide/messages.js";
 import CardLines from "./agentChat/CardLines.svelte";
+import { movedMarketPage } from "./pluginMigrations";
 
 export interface PluginPageProps {
   plugin: PluginInfo;
@@ -125,8 +127,9 @@ export function isBridgeAppUri(uri: string): boolean {
  * 找不到时 null。 */
 export function bridgeAppTitle(uri: string, plugins: PluginInfo[]): string | null {
   for (const plugin of plugins ?? []) {
-    const own = plugin as { remote?: { pages?: { uri: string; title: string }[] }; bridge?: BuiltinBridge };
-    const page = (own.remote?.pages ?? own.bridge?.pages)?.find((p) => p.uri === uri) ?? own.bridge?.cards?.find((c) => c.uri === uri);
+    const own = plugin as { remote?: RemoteInfo; bridge?: BuiltinBridge };
+    const ui = own.remote ?? own.bridge;
+    const page = ui?.pages?.find((p) => p.uri === uri) ?? ui?.cards?.find((c) => c.uri === uri);
     if (page?.title) return page.title;
   }
   return null;
@@ -165,13 +168,13 @@ export function bridgeOf(plugin: PluginInfo | null | undefined): BuiltinBridge |
 }
 
 /** 内置插件的页面搬进插件以后（ADR 068），旧地址（她的 `ui.open`、以前对话里的卡片记着的 `ui://kotone/<插件>/<页面>`）现在是哪个插件的
- * 哪个地址（走插件桥的内置插件的 `bridge.oldPages`，后端 `builtin::describe`）；不是旧地址时 null。后端的 `ui.open` 也照这张表改。 */
+ * 哪个地址（内置插件看 `bridge.oldPages`，已独立发布的看历史映射）；不是旧地址时 null。 */
 export function movedPage(uri: string, plugins: PluginInfo[]): { uri: string; plugin: string } | null {
   for (const plugin of plugins ?? []) {
     const moved = bridgeOf(plugin)?.oldPages?.[uri];
     if (moved) return { uri: moved, plugin: plugin.manifest.id };
   }
-  return null;
+  return movedMarketPage(uri);
 }
 
 /** 这个工具是不是走插件桥的插件替玩家往游戏聊天里发的（`bridge.typesIntoGames`）。 */

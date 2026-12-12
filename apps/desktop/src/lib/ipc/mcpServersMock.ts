@@ -38,6 +38,7 @@ interface MockServer {
   /** 它的 MCP App 页面（`ui://<id>/…`）；写了就不用 `app` 那个默认的 `ui://<id>/app`。`slug` 是回环代理里的那一段（不写按顺序 r0、r1……；
    * vite.config.ts 给 `hello` 的 `mini` 这一段的是侧栏小页面 mini.html）。 */
   pages?: { uri: string; title: string; slug?: string }[];
+  cards?: { uri: string; title: string; slug?: string }[];
   /** 0.2 清单的 `[sidebar]`（ADR 066 第 3 期）：侧栏小页面的地址，要在 `pages` 里。 */
   sidebar?: string;
   /** 插件清单里的名字（0.2 清单的 `name`；不写用 id）。 */
@@ -358,7 +359,8 @@ export async function remotePage(uri: string, plugin?: string | null): Promise<{
   for (const s of all()) {
     if (plugin && s.id !== plugin) continue;
     if ((settings.plugins?.[s.id]?.enabled ?? true) === false) continue;
-    const page = pagesOf(s).find((p) => p.uri === uri);
+    const page = pagesOf(s).find((p) => p.uri === uri)
+      ?? s.cards?.map((c, i) => ({ ...c, slug: c.slug ?? `c${i}` })).find((c) => c.uri === uri);
     if (page) owners.push({ id: s.id, slug: page.slug });
   }
   if (owners.length > 1) throw new Error(`${uri}: ${owners.map((o) => o.id).join(", ")}`);
@@ -403,6 +405,7 @@ export async function remotePlugins(): Promise<PluginInfo[]> {
         icons: s.icon ? [{ src: s.icon }] : [], websiteUrl: s.websiteUrl ?? null,
       } : null,
       pages: pagesOf(s),
+      cards: s.cards,
       toolCount: tools.length,
       skippedTools: [],
       keys: "error" in f ? [] : f.keys.map((name) => ({ name, filled: name in s.keys })),

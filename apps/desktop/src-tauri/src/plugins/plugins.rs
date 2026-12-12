@@ -1088,128 +1088,6 @@ mod tests {
         service.close();
     }
 
-    /// ADR 057“怎么验收”：CS2 录下来的几帧 GSI（`plugins/cs2/tests/fixtures`：主菜单、热身、第 7 回合下了包、我死了在看
-    /// 队友、比赛结束）喂给 CS2 插件的引擎，它报的事经宿主（[`game_event_of`]）发到总线上，自动化的触发从总线上收，和不经总线
-    /// 直接交给 `Triggers` 的一样；一件都没丢、没被限流。事件名用插件自己的常量（本体的代码里不写插件登记的事件名）。以前经游戏
-    /// 中心合成阶段（`Hub`，ADR 069 第 4 期删了）：引擎报的阶段（`Action::Observe`）没人收了，`game.started` / “每局一次”的
-    /// `game.match_started` 不再发生，那条触发删了。第 4 步 7a CS2 搬上插件桥：引擎只报事件（推送拆成了自带的自动化，`Action`
-    /// 没有了），这里直接拿它报的事件（以前从 `Action::Event` 里挑），别的照旧。
-    #[test]
-    fn recorded_cs2_frames_fire_the_same_automations_through_the_bus() {
-        use kotone_core::bus::{Bus, Event, Filter};
-        use kotone_plugin_cs2::engine::{
-            Engine, EV_BOMB_PLANTED, EV_MATCH_ENDED, EV_MY_DEATH, GAME,
-        };
-        use kotone_script::triggers::{validate_trigger, Armed, EventTrigger, Fire, Triggers};
-
-        // 第 4 步 7a：CS2 的事件由插件桥登记（以前在老插件表的清单里）。照启动时那样装上内置插件（不启动），它们登记的事件
-        // 并进目录（和启动以后 `event_catalog` 看的同一份）
-        let home = tempfile::tempdir().unwrap();
-        let host = kotone_plugin::host::PluginHost::with_runtime(
-            kotone_plugin::host::HostConfig::new(home.path(), "0.2.0-test"),
-            Arc::new(kotone_plugin::host::NoServices),
-            Arc::new(Bus::default()),
-            tauri::async_runtime::handle().inner().clone(),
-        );
-        for (manifest, launch) in crate::plugins::host::builtin::launches() {
-            host.add(manifest, launch).unwrap();
-        }
-        let settings = kotone_core::settings::Settings::default();
-        let mut catalog = crate::foundation::bus::event_catalog(&settings);
-        for entry in crate::plugins::host::catalog_entries_in(&host, &settings) {
-            let _ = catalog.add(entry);
-        }
-        let catalog = Arc::new(catalog);
-        let trigger = |value: Value| -> EventTrigger {
-            validate_trigger(&serde_json::from_value(value).unwrap(), &catalog).unwrap()
-        };
-        let triggers = [
-            ("any", trigger(json!({"event": [format!("{GAME}.*")]}))),
-            (
-                "planted",
-                trigger(json!({"event": [EV_BOMB_PLANTED], "game": GAME})),
-            ),
-            (
-                "died",
-                trigger(json!({"event": [EV_MY_DEATH], "game": GAME})),
-            ),
-            ("over", trigger(json!({"event": [EV_MATCH_ENDED]}))),
-        ];
-        let armed: Vec<Armed> = triggers
-            .iter()
-            .map(|(id, trigger)| Armed { id, trigger })
-            .collect();
-
-        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../plugins")
-            .join(GAME)
-            .join("tests/fixtures");
-        let mut engine = Engine::default();
-        let mut frames: Vec<Vec<Event>> = Vec::new();
-        for (n, name) in [
-            "menu",
-            "warmup",
-            "live_bomb_planted",
-            "dead_spectating_teammate",
-            "gameover",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let text = std::fs::read_to_string(fixtures.join(format!("{name}.json"))).unwrap();
-            let post: Value = serde_json::from_str(&text).unwrap();
-            let at = 1_000 + 60_000 * n as u64;
-            let mut frame = Vec::new();
-            for event in engine.feed(kotone_plugin_cs2::gsi::parse(&post), at) {
-                frame.push(game_event_of(GAME, GAME, event.kind, event.data, None, at));
-            }
-            frames.push(frame);
-        }
-        let all: Vec<String> = frames.iter().flatten().map(|e| e.kind.clone()).collect();
-        assert!(all.iter().any(|k| k == EV_BOMB_PLANTED), "{all:?}");
-        let biggest = frames.iter().map(Vec::len).max().unwrap();
-        assert!(biggest <= kotone_core::bus::RATE_LIMIT, "一帧 {biggest} 件");
-
-        type Fired = (String, String, Value);
-        let fired = |fires: Vec<Fire>| -> Vec<Fired> {
-            fires
-                .into_iter()
-                .map(|f| (f.automation, f.event.kind, f.event.data))
-                .collect()
-        };
-        let mut direct = Triggers::default();
-        let mut through_bus = Triggers::default();
-        let mut total = 0;
-        for (n, frame) in frames.into_iter().enumerate() {
-            let now = 10_000 * (n as u64 + 1);
-            let want: Vec<Fired> = frame
-                .iter()
-                .flat_map(|e| fired(direct.on_event(&armed, e, now)))
-                .collect();
-            // 一帧是 CS2 推来的一次 GSI：每帧一条新总线，等于隔开了限流的那一秒
-            let lookup = catalog.clone();
-            let bus = Bus::default().checking_schema(true);
-            bus.set_lookup(Arc::new(move |kind: &str| lookup.info(kind)));
-            let on = bus.subscribe("automation.on", Filter::triggerable(), 1024);
-            let sent = frame.len();
-            let failed: Vec<String> = frame
-                .into_iter()
-                .filter_map(|e| bus.publish(e).err().map(|err| err.to_string()))
-                .collect();
-            assert!(failed.is_empty(), "第 {n} 帧没发出去：{failed:?}");
-            let received: Vec<Event> = std::iter::from_fn(|| on.try_recv()).collect();
-            assert_eq!(received.len(), sent, "第 {n} 帧丢了");
-            let got: Vec<Fired> = received
-                .iter()
-                .flat_map(|e| fired(through_bus.on_event(&armed, e, now)))
-                .collect();
-            assert_eq!(got, want, "第 {n} 帧");
-            total += want.len();
-        }
-        assert!(total >= 3, "这几帧确实触发了好几条自动化：{total}");
-        tauri::async_runtime::block_on(host.shutdown());
-    }
-
     /// 内置插件的「插件信息」（ADR 049 D7）：作者 Kotone、仓库指向 l1veIn/kotone 里这个插件的目录、MIT、版本是 Kotone 的；
     /// 每个内置插件都有 plugins/<id>（仓库链接点得开）。
     #[test]
@@ -1919,15 +1797,13 @@ visible_to = ["page"]
     #[test]
     fn cards_say_they_are_cards() {
         let mut s = kotone_core::settings::Settings::default();
-        for id in ["cs2", "music"] {
-            s.plugins.entry(id.into()).or_default().enabled = Some(true);
-        }
-        for old in ["ui://kotone/cs2/match", "ui://kotone/cs2/bomb"] {
-            let card = current_uri(old);
-            let want = format!("{card} 是卡片，只在聊天里显示；「CS2」的页面是 ui://cs2/home");
-            assert_eq!(resolve_page(&s, card), Err(want.clone()), "{old}");
-            assert_eq!(hotkey_page(&s, old), Err(Some(want)), "{old}");
-        }
+        s.plugins.entry("music".into()).or_default().enabled = Some(true);
+        assert_eq!(current_uri("ui://kotone/cs2/home"), "ui://cs2/home");
+        assert_eq!(current_uri("ui://kotone/cs2/match"), "ui://cs2/cards/match");
+        assert_eq!(
+            current_uri("ui://kotone/genshin/run"),
+            "ui://genshin/cards/run"
+        );
         let login = kotone_plugin_music::LOGIN_CARD;
         assert_eq!(
             resolve_page(&s, login),
@@ -1935,14 +1811,6 @@ visible_to = ["page"]
                 "{login} 是卡片，只在聊天里显示；「网易云音乐」的页面是 {}",
                 kotone_plugin_music::HOME_PAGE
             ))
-        );
-        // 首页照旧打得开；不是谁的卡片的照旧“没有这个页面”
-        assert_eq!(
-            resolve_page(&s, current_uri("ui://kotone/cs2/home"))
-                .unwrap()
-                .1
-                .as_deref(),
-            Some("cs2")
         );
         assert!(resolve_page(&s, "ui://cs2/cards/nope")
             .unwrap_err()
@@ -2070,7 +1938,7 @@ visible_to = ["page"]
     /// 生成提示词夹具用的两份设置：068-9c 当时的默认集合（v0.2 以后改为默认仅开游戏库，由引导按需开启），和内置插件全开的。
     fn prompt_settings() -> [kotone_core::settings::Settings; 2] {
         let mut legacy_default = kotone_core::settings::Settings::default();
-        for id in ["lol", "cs2", "voice-input", "music", "interpreter"] {
+        for id in ["lol", "voice-input", "music", "interpreter"] {
             legacy_default.plugins.entry(id.into()).or_default().enabled = Some(true);
         }
         let mut all_on = kotone_core::settings::Settings::default();
@@ -2213,6 +2081,11 @@ visible_to = ["page"]
         let before = std::fs::read_to_string(&path)
             .unwrap()
             .replace("\r\n", "\n");
+        // 旧快照保留不动，移除已经外置、在干净安装中不再出现的两款插件。
+        let before: String = before
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("- CS2：") && !line.starts_with("- 原神："))
+            .collect();
         assert_eq!(now, before);
     }
 

@@ -174,7 +174,42 @@ pub fn staging_dir(plugins: &Path) -> Result<PathBuf, String> {
 pub struct SwapGuard {
     target: PathBuf,
     backup: Option<PathBuf>,
+    files: Vec<FileSnapshot>,
     done: bool,
+}
+
+/// 只跟踪安装器改动的文件。mcp.json 是共享文件，等待握手时别人写过的内容不能覆盖。
+struct FileSnapshot {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    expected: Option<Vec<u8>>,
+}
+
+impl FileSnapshot {
+    fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn restore(&self) -> std::io::Result<()> {
+        let current = Self::read(&self.path)?;
+        if current == self.before {
+            return Ok(());
+        }
+        if self.expected.is_some() && self.expected != current {
+            return Err(std::io::Error::other("安装期间文件另有修改，未覆盖"));
+        }
+        if let Some(bytes) = &self.before {
+            let tmp = self.path.with_extension("json.rollback.tmp");
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(tmp, &self.path)
+        } else {
+            std::fs::remove_file(&self.path)
+        }
+    }
 }
 
 impl SwapGuard {
@@ -186,12 +221,9 @@ impl SwapGuard {
         let backup = if target.exists() {
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis())
+                .map(|d| d.as_nanos())
                 .unwrap_or_default();
             let b = parent.join(format!(".backup-{ts}-{}", std::process::id()));
-            if b.exists() {
-                let _ = std::fs::remove_dir_all(&b);
-            }
             std::fs::rename(&target, &b).map_err(|e| {
                 let _ = std::fs::remove_dir_all(&staging);
                 format!("备份旧版失败（插件还在跑？）{}：{e}", target.display())
@@ -210,8 +242,24 @@ impl SwapGuard {
         Ok(Self {
             target,
             backup,
+            files: Vec::new(),
             done: false,
         })
+    }
+
+    pub(crate) fn remember_file(
+        &mut self,
+        path: &Path,
+        expected: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let before =
+            FileSnapshot::read(path).map_err(|e| format!("备份 {} 失败：{e}", path.display()))?;
+        self.files.push(FileSnapshot {
+            path: path.to_owned(),
+            before,
+            expected,
+        });
+        Ok(())
     }
 
     pub fn commit(mut self) {
@@ -221,22 +269,33 @@ impl SwapGuard {
         }
     }
 
-    pub fn rollback(mut self) {
-        self.restore();
+    pub fn rollback(mut self) -> Result<(), String> {
+        self.restore()
     }
 
-    fn restore(&mut self) {
+    fn restore(&mut self) -> Result<(), String> {
         if self.done {
-            return;
+            return Ok(());
         }
         self.done = true;
         if self.target.exists() {
-            let _ = std::fs::remove_dir_all(&self.target);
+            std::fs::remove_dir_all(&self.target)
+                .map_err(|e| format!("无法移除 {}：{e}", self.target.display()))?;
         }
         if let Some(backup) = self.backup.take() {
-            if backup.exists() {
-                let _ = std::fs::rename(&backup, &self.target);
+            std::fs::rename(&backup, &self.target)
+                .map_err(|e| format!("无法恢复旧包 {}：{e}", backup.display()))?;
+        }
+        let mut errors = Vec::new();
+        for file in &self.files {
+            if let Err(e) = file.restore() {
+                errors.push(format!("恢复 {} 失败：{e}", file.path.display()));
             }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
         }
     }
 }
@@ -244,7 +303,7 @@ impl SwapGuard {
 impl Drop for SwapGuard {
     fn drop(&mut self) {
         if !self.done {
-            self.restore();
+            let _ = self.restore();
         }
     }
 }
@@ -256,6 +315,12 @@ pub fn finish_with_backup(
     manifest: Manifest,
     sha256: Option<String>,
 ) -> Result<(Installed, SwapGuard), String> {
+    if super::market::is_migrated_plugin(&manifest.id) {
+        if let Err(why) = super::market::verify_payload(&staging, &manifest.id) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
+        }
+    }
     let guard = SwapGuard::begin(staging, target.clone())?;
     Ok((
         Installed {

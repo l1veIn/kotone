@@ -35,6 +35,7 @@ kotone-core = { workspace = true, optional = true }
 kotone-mcp = { workspace = true, optional = true }
 # 第三方插件（ADR 065 第 5 期，原 kotone-remote-plugin）：配置的指纹（信任跟着配置走）、装 zip 包时校验 sha256
 sha2 = { version = "0.10", optional = true }
+ring = { version = "0.17", optional = true }
 # 从 zip 装插件（插件标准第 2 节“包的格式”）
 zip = { workspace = true, optional = true }
 # 插件市场（纯 Rust 多源安装：npm registry / GitHub Releases / .tgz 解压）
@@ -76,6 +77,7 @@ host = [
     "dep:kotone-core",
     "dep:kotone-mcp",
     "dep:sha2",
+    "dep:ring",
     "dep:zip",
     "dep:reqwest",
     "dep:flate2",

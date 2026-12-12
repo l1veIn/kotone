@@ -117,6 +117,58 @@ function rpc(frame: Frame, id: number, method: string, params: unknown): Promise
 
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { __kotonePluginCalls: { plugin: string; tool: string }[] }).__kotonePluginCalls ?? []);
 
+test("old built-in links and saved cards resolve to the market plugin without adding cards to page tabs", async ({ page }) => {
+  // 用 hello 的沙盒页面验证宿主能把旧卡片交给外部插件，不需要检出外部仓库。
+  await page.route("**/app/cs2/*", (route) => route.continue({ url: route.request().url().replace("/app/cs2/", "/app/hello/") }));
+  const server = {
+    id: "cs2", entry: { command: "cs2.exe" }, trusted: true, status: "connected",
+    kotoneManifest: { source: "server" },
+    pages: [{ uri: "ui://cs2/home", title: "Home" }],
+    cards: [{ uri: "ui://cs2/cards/match", title: "match.title" }],
+    i18n: { messages: { "zh-cn": { "match.title": "Match" } } },
+  };
+  const push = { ...PUSH, push: { ...PUSH.push, plugin: "cs2", title: "",
+    card: { ...PUSH.push.card, title: "", ui: { uri: "ui://kotone/cs2/match" } } } };
+  await openChat(page, { push, servers: [server] });
+  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://cs2/cards/match"]');
+  await expect(card.getByTestId("mcp-app-frame")).toHaveAttribute("data-phase", "ready", { timeout: 15_000 });
+  await card.getByTestId("plugin-card-open").click();
+  await expect(page.getByTestId("sidebar-plugin-page-title")).toHaveText("Match");
+  await expect(page.getByTestId("sidebar-plugin-page").getByTestId("mcp-app-frame")).toHaveAttribute("data-plugin", "cs2");
+  const links = await page.evaluate(async () => {
+    const { movedPage } = await import("/src/lib/pluginUi.ts");
+    const { parseLocation } = await import("/src/lib/stores/navigation.ts");
+    return {
+      names: ["插件 → CS2", "插件 → 原神"].map(parseLocation),
+      pages: ["cs2/home", "cs2/bomb", "genshin/home", "genshin/run", "genshin/unknown"]
+        .map((path) => movedPage(`ui://kotone/${path}`, [])),
+    };
+  });
+  expect(links.names).toEqual([{ page: "plugin", id: "cs2" }, { page: "plugin", id: "genshin" }]);
+  expect(links.pages).toEqual([
+    { plugin: "cs2", uri: "ui://cs2/home" }, { plugin: "cs2", uri: "ui://cs2/cards/bomb" },
+    { plugin: "genshin", uri: "ui://genshin/home" }, { plugin: "genshin", uri: "ui://genshin/cards/run" }, null,
+  ]);
+  await page.getByTestId("settings-nav-plugins").click();
+  await page.getByTestId("plugins-card-cs2-open").click();
+  await expect(page.getByTestId("remote-plugin-app")).toHaveAttribute("data-uri", "ui://cs2/home");
+  await expect(page.getByTestId("remote-plugin-page").getByRole("tab")).toHaveCount(0);
+});
+
+test("a saved card keeps its summary before the replacement is installed and links to Plugins", async ({ page }) => {
+  const push = { ...PUSH, push: { ...PUSH.push, plugin: "genshin",
+    card: { ...PUSH.push.card, ui: { uri: "ui://kotone/genshin/run" } } } };
+  await openChat(page, { push, servers: [] });
+  const card = page.locator('[data-testid="plugin-card"][data-uri="ui://genshin/cards/run"]');
+  await expect(card.getByTestId("plugin-card-summary")).toHaveText(SUMMARY);
+  await card.getByTestId("plugin-card-open").click();
+  await expect(page.getByTestId("plugins-page")).toBeVisible();
+  await page.evaluate(async () => (await import("/src/lib/stores/navigation.ts")).openLocation("插件 → 原神"));
+  await expect(page.getByTestId("plugin-page-missing")).toContainText("原神");
+  await page.getByTestId("plugin-page-back").click();
+  await expect(page.getByTestId("plugins-page")).toBeVisible();
+});
+
 test("a hello card is inline in the chat and fullscreen when opened; a page tool call goes to hello's own tool", async ({ page }) => {
   await openChat(page);
   const card = page.locator(`[data-testid="push-item"][data-key="${KEY}"] [data-testid="plugin-card"][data-uri="${CARD}"]`);

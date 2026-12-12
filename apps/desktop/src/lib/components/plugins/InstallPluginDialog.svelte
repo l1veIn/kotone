@@ -15,14 +15,14 @@
 
   let {
     open = $bindable(false),
+    tab = $bindable("npm"),
     onInstalled,
   }: {
     open?: boolean;
+    tab?: "npm" | "git" | "local";
     onInstalled?: () => void;
   } = $props();
 
-  type SourceTab = "npm" | "git" | "local";
-  let tab = $state<SourceTab>("npm");
   let npmPackage = $state("");
   let npmRegistry = $state(DEFAULT_NPM_REGISTRY);
   let gitRepo = $state("");

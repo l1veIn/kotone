@@ -1,0 +1,32 @@
+[
+  {
+    "id": "cs2",
+    "oldName": "CS2",
+    "oldPages": {
+      "ui://kotone/cs2/home": "ui://cs2/home",
+      "ui://kotone/cs2/match": "ui://cs2/cards/match",
+      "ui://kotone/cs2/bomb": "ui://cs2/cards/bomb"
+    },
+    "env": ["KOTONE_HOME", "KOTONE_CS2_DIR"],
+    "cleanupOnDisable": true,
+    "settingsTool": "cs2.cfg",
+    "writesFiles": ["cs2.cfg", "cs2.cleanup"],
+    "source": "gsi",
+    "needsSource": ["cs2.state", "cs2.rounds"]
+  },
+  {
+    "id": "genshin",
+    "oldName": "原神",
+    "oldPages": {
+      "ui://kotone/genshin/home": "ui://genshin/home",
+      "ui://kotone/genshin/run": "ui://genshin/cards/run"
+    },
+    "env": ["KOTONE_BETTERGI_DIR"],
+    "cleanupOnDisable": false,
+    "cleanupPathSetting": "path",
+    "launchTool": "genshin.run",
+    "writesFiles": ["genshin.webhook", "genshin.cleanup"],
+    "source": "bettergi",
+    "needsSource": ["genshin.list", "genshin.status", "genshin.run", "genshin.stop", "genshin.webhook"]
+  }
+]

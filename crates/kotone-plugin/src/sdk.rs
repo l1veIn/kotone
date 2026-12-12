@@ -1354,6 +1354,12 @@ impl Bridge {
         .await
     }
 
+    /// 读取自己声明的数据开关（关掉时应停止采集，而不只是停发事件）。
+    pub async fn source_enabled(&self, source: &str) -> Result<bool, BridgeError> {
+        self.call(method::SOURCE_ENABLED, json!({"source": source}))
+            .await
+    }
+
     /// 报一个数据源能不能用（进 `kotone.state`；不能用时宿主清空你的状态）。
     pub async fn source_status(
         &self,

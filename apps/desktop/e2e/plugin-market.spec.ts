@@ -14,6 +14,54 @@ async function openPlugins(page: Page, marketSeed?: unknown[], mcpSeed?: unknown
   await expect(page.getByTestId("plugins-page")).toBeVisible();
 }
 
+test("former built-ins only prompt previous users and install from the market without losing settings", async ({ page }) => {
+  await openPlugins(page, [{ id: "cs2", name: "CS2", version: "0.2.0", npm: "@kotone-plugins/cs2" }]);
+  await expect(page.getByTestId("plugins-card-lol")).toBeVisible();
+  for (const id of ["cs2", "genshin"]) {
+    await expect(page.getByTestId(`plugins-card-${id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`plugins-migration-${id}`)).toHaveCount(0);
+  }
+  await page.evaluate(async () => {
+    const { updateSettings } = await import("/src/lib/ipc.ts");
+    const { settingsStore } = await import("/src/lib/stores/ui.ts");
+    settingsStore.set(await updateSettings({ plugins: {
+      cs2: { enabled: true, settings: { write_cfg: false } }, genshin: { enabled: false },
+    } }));
+  });
+  await expect(page.getByTestId("plugins-migration-cs2")).toContainText("原有设置已保留");
+  await expect(page.getByTestId("plugins-migration-genshin")).toHaveCount(0);
+  await page.getByTestId("plugins-migration-install-cs2").click();
+  await expect(page.getByTestId("plugins-grid-third-party").getByTestId("plugins-card-cs2")).toBeVisible();
+  await expect(page.getByTestId("plugins-migration-cs2")).toHaveCount(0);
+  expect(await page.evaluate(async () => (await (await import("/src/lib/ipc.ts")).getSettings()).plugins?.cs2))
+    .toMatchObject({ enabled: true, settings: { write_cfg: false } });
+});
+
+test("unlisted replacements offer local installation and refresh, and installed plugins need no migration", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("PARAGLIDE_LOCALE", "en"));
+  await openPlugins(page, [], [{ id: "cs2", entry: { command: "cs2.exe" }, trusted: true, status: "connected" }]);
+  await page.evaluate(async () => {
+    const { updateSettings } = await import("/src/lib/ipc.ts");
+    const { settingsStore } = await import("/src/lib/stores/ui.ts");
+    settingsStore.set(await updateSettings({ plugins: { cs2: { enabled: true }, genshin: { enabled: true } } }));
+  });
+  await expect(page.getByTestId("plugins-card-cs2")).toBeVisible();
+  await expect(page.getByTestId("plugins-migration-cs2")).toHaveCount(0);
+  const notice = page.getByTestId("plugins-migration-genshin");
+  await expect(notice).toContainText("Genshin Impact");
+  await expect(notice).toContainText("isn’t listed");
+  await expect(page.getByTestId("plugins-migration-install-genshin")).toHaveCount(0);
+  await notice.getByRole("button", { name: "Refresh" }).click();
+  await expect(notice).toContainText(".zip.sha256");
+  await notice.getByRole("button", { name: "From local" }).click();
+  const dialog = page.getByTestId("plugin-install-dialog");
+  await expect(dialog.getByTestId("plugin-install-tab-local")).toHaveAttribute("aria-selected", "true");
+  await dialog.getByTestId("plugin-install-local-path").fill("C:\\plugins\\genshin.zip");
+  await dialog.getByTestId("plugin-install-submit").click();
+  await expect(page.getByTestId("plugins-card-genshin")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test("switches to plugin market, searches, switches registry mirror, views details and installs", async ({ page }) => {
   await openPlugins(page);
 

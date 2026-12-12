@@ -23,6 +23,7 @@
     type PluginHostState, type PluginHostStatus, type PluginInfo } from "$lib/plugins";
   import { isRemote, loadMcpStatus, pluginUiOf, mcpFileStatus, reloadServers, remoteIcon, remoteOf, remoteTitle, removeServer } from "$lib/mcpServers";
   import { installPluginFromMarket, listPluginMarket, marketListStore, type MarketPluginItem } from "$lib/pluginMarket";
+  import { MARKET_MIGRATIONS } from "$lib/pluginMigrations";
   import PluginLogo from "$lib/components/plugins/PluginLogo.svelte";
   import AddMcpServerDialog from "$lib/components/plugins/AddMcpServerDialog.svelte";
   import InstallPluginDialog from "$lib/components/plugins/InstallPluginDialog.svelte";
@@ -34,9 +35,13 @@
   let activeTab = $state<"installed" | "market">("installed");
   let adding = $state(false);
   let installingDialog = $state(false);
+  let installTab = $state<"npm" | "git" | "local">("npm");
   let uninstallTarget = $state<{ id: string; name: string } | null>(null);
   let uninstallOpen = $state(false);
-  let updatingId = $state<string | null>(null);
+  let installingId = $state<string | null>(null);
+  let pluginsLoaded = $state(false);
+  let marketLoading = $state(true);
+  let marketError = $state("");
   const marketById = $derived(
     new Map<string, MarketPluginItem>(($marketListStore?.plugins ?? []).map((p) => [p.id, p])),
   );
@@ -75,6 +80,11 @@
   let hostPlugins = $state<PluginHostStatus[]>([]);
   const hostOf = (id: string) => hostPlugins.find((h) => h.id === id);
   const hostOnly = $derived(hostPlugins.filter((h) => !$pluginsStore.some((p) => p.manifest.id === h.id)));
+  // 旧版只有明确开启过的玩家才需要提示。安装、手动添加同名插件后立即收起。
+  const missing = $derived(pluginsLoaded ? MARKET_MIGRATIONS.filter(({ id }) =>
+    $settingsStore?.plugins?.[id]?.enabled === true && !$pluginsStore.some((p) => p.manifest.id === id)
+      && !hostOf(id) && !marketById.get(id)?.installed,
+  ) : []);
   const hostBuiltins = $derived(hostOnly.filter((h) => h.transport === "in_process"));
   const hostThirdParty = $derived(hostOnly.filter((h) => h.transport !== "in_process"));
   let restarting = $state<string | null>(null);
@@ -107,9 +117,9 @@
     void listPluginHost().then((list) => (hostPlugins = list)).catch(() => {});
     const unlistenHost = onPluginHostStatus(hostChanged);
     // 每次进来都读一次：第三方插件的连接状态会变（内置的清单不变，读一次也很便宜）
-    void listPlugins().catch((error) => toast(false, errText(error)));
+    void listPlugins().then(() => { pluginsLoaded = true; }).catch((error) => toast(false, errText(error)));
     void loadMcpStatus();
-    void listPluginMarket().catch(() => {});
+    void refreshMarket();
     const timer = setInterval(() => {
       const busy = remotes.some((p) => remoteOf(p)?.status === "connecting");
       if (busy || Date.now() < pollUntil) void listPlugins().catch(() => {});
@@ -120,15 +130,30 @@
     };
   });
 
-  async function updateInstalled(id: string, name: string) {
-    updatingId = id;
+  async function refreshMarket() {
+    marketLoading = true;
+    marketError = "";
     try {
-      const res = await installPluginFromMarket({ sourceKind: "update", target: id });
-      toast(true, m.system_market_updated_toast({ name, version: res.install.version }));
+      await listPluginMarket();
+    } catch (error) {
+      marketError = m.system_market_load_failed({ error: errText(error) });
+    } finally {
+      marketLoading = false;
+    }
+  }
+
+  async function installOrUpdate(id: string, name: string, sourceKind: "market" | "update") {
+    installingId = id;
+    try {
+      const res = await installPluginFromMarket({ sourceKind, target: id });
+      pollUntil = Date.now() + 60_000;
+      toast(true, res.install.upgraded
+        ? m.system_market_updated_toast({ name, version: res.install.version })
+        : m.system_market_installed_toast({ name, version: res.install.version }));
     } catch (error) {
       toast(false, m.system_market_install_failed({ error: errText(error) }));
     } finally {
-      updatingId = null;
+      installingId = null;
     }
   }
 
@@ -204,8 +229,8 @@
               {#if marketEntry?.updateAvailable}
                 <Menu.DropdownMenuItem
                   data-testid={`plugins-card-${manifest.id}-update`}
-                  disabled={updatingId === manifest.id}
-                  onSelect={() => void updateInstalled(manifest.id, name)}
+                  disabled={!!installingId}
+                  onSelect={() => void installOrUpdate(manifest.id, name, "update")}
                   class="gap-2 text-[13px] text-primary"
                 >
                   <Download class="size-3.5" />{m.system_plugins_update_action({ version: marketEntry.version })}
@@ -325,6 +350,35 @@
   <p class="mt-1.5 mb-0 max-w-3xl text-xs leading-relaxed text-muted-foreground">{m.system_plugins_description({ companion: $companionName })}</p>
 
   {#if activeTab === "installed"}
+    {#each missing as migration (migration.id)}
+      {@const name = migration.name()}
+      <div class="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-hairline bg-card px-4 py-3 text-xs"
+        data-testid={`plugins-migration-${migration.id}`}>
+        <div class="min-w-0 flex-1 basis-56 space-y-1">
+          <p class="m-0 leading-relaxed text-foreground">{m.system_plugins_migration_notice({ name })}</p>
+          {#if marketLoading || marketError || !marketById.has(migration.id)}
+            <p class="m-0 break-words text-muted-foreground">
+              {marketLoading ? m.system_market_loading() : marketError || m.system_plugins_migration_unlisted()}
+            </p>
+          {/if}
+        </div>
+        {#if !marketLoading && !marketError && marketById.has(migration.id)}
+          <Button size="sm" class="gap-1.5" disabled={!!installingId} data-testid={`plugins-migration-install-${migration.id}`}
+            onclick={() => void installOrUpdate(migration.id, name, "market")}>
+            <Download class="size-3.5" />
+            {installingId === migration.id ? m.system_market_installing() : m.system_plugins_migration_install({ name })}
+          </Button>
+        {:else if !marketLoading}
+          <Button size="sm" class="gap-1.5" disabled={!!installingId}
+            onclick={() => { installTab = "local"; installingDialog = true; }}>
+            <PackagePlus class="size-3.5" />{m.system_install_tab_local()}
+          </Button>
+          <Button size="sm" variant="outline" class="gap-1.5" onclick={() => void refreshMarket()}>
+            <RefreshCw class="size-3.5" />{m.system_market_refresh()}
+          </Button>
+        {/if}
+      </div>
+    {/each}
     <div class="mt-6 grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(15rem,1fr))]" data-testid="plugins-grid">
       {#each builtins as plugin (plugin.manifest.id)}
         {@render card(plugin)}
@@ -376,7 +430,7 @@
 </div>
 
 <AddMcpServerDialog bind:open={adding} onAdded={() => (pollUntil = Date.now() + 60_000)} />
-<InstallPluginDialog bind:open={installingDialog} onInstalled={() => (pollUntil = Date.now() + 60_000)} />
+<InstallPluginDialog bind:open={installingDialog} bind:tab={installTab} onInstalled={() => (pollUntil = Date.now() + 60_000)} />
 {#if infoPlugin}<PluginInfoDialog plugin={infoPlugin} bind:open={infoOpen} />{/if}
 {#if uninstallTarget}
   <UninstallPluginDialog pluginId={uninstallTarget.id} pluginName={uninstallTarget.name} bind:open={uninstallOpen} />

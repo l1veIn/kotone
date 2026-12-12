@@ -17,17 +17,19 @@ pub const MAX_KEY_LEN: usize = 32;
 /// Kotone 自己的命名空间（`kotone.*`、`ui://kotone/`）。
 pub const KOTONE: &str = "kotone";
 
-/// 内置插件的 id（0.2.0 做完时在 `plugins/` 里的那些，加上游戏库 ADR 069、语音输入 ADR 070）。第三方不能用。
+/// 仍然随宿主编译的内置插件。市场接管的保留名在安装和加载时单独校验。第三方不能用。
 pub const BUILTIN_PLUGIN_IDS: &[&str] = &[
     "game-library",
     "voice-input",
     "game-voice",
     "music",
-    "genshin",
     "interpreter",
-    "cs2",
     "lol",
 ];
+
+/// 原内置插件保留名。旧配置仍按这些 ID 迁移，只有通过宿主校验的独立包可以注册。
+pub const MIGRATED_CS2: &str = "cs2";
+pub const MIGRATED_GENSHIN: &str = "genshin";
 
 /// 插件设置字段不能用的短名（ADR 066 第 2 期）：Kotone 自己记在 `plugins.<id>.settings` 里的东西（第三方插件信任时那份配置的
 /// 指纹，`host::third_party::TRUST_KEY`）。
