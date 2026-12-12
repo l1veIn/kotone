@@ -71,10 +71,9 @@
 
 ## 签名与更新策略
 
-- 当前直接分发渠道为腾讯云 COS（中国大陆首选）与 GitHub Release（兜底）+ NSIS
-  （按用户安装，不要求管理员权限）。
+- Windows 通过 NSIS 按用户安装，不要求管理员权限。0.2.x 自动更新只读取腾讯云 COS 的 `releases/latest-0.2.json`。COS 不可用时，可到 [GitHub Releases](https://github.com/l1veIn/kotone/releases) 手动下载安装包。
 - Windows 代码签名证书接入后再启用签名门禁；未签名构建可能触发 SmartScreen。
-- 0.1.x 先读 COS `releases/latest.json`，GitHub 固定地址为兜底。0.1.14 在维护版之后检查 COS 专用通道并在本机判断灰度，0.2.x 使用专用通道。已发布版本拒绝由 Tag 工作流重建，COS 版本化对象也禁止覆盖。
+- 0.1.x 先读 COS `releases/latest.json`。旧客户端配置的 GitHub 备用地址依赖最新 Release 含有 `latest.json`，0.2.x 的 Release 不提供此文件。0.1.14 在维护版之后检查 COS 专用通道并在本机判断灰度。已发布版本拒绝由 Tag 工作流重建，COS 版本化对象也禁止覆盖。
 - [官方独立插件签名](plugin-release.md#签名和制品)使用独立的 Ed25519 密钥。插件更新走市场或本地安装，桌面更新清单只分发宿主。
 - COS 发版子账号的对象读写只限 `kotone-1258931230/releases/*`；另有 `coscli cp`
   所需的桶级元数据权限 `HeadBucket / GetBucket / ListMultipartUploads`。仓库 Secrets 为
