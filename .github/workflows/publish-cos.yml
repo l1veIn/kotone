@@ -37,7 +37,8 @@ jobs:
   publish-cos:
     if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.event.release.prerelease == false
     runs-on: windows-latest
-    timeout-minutes: 20
+    # Windows runner 到广州的上行速度可能低至 16 KiB/s，需留出上传和回读校验时间。
+    timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PROMOTE_LEGACY_0_1: ${{ inputs.promote_legacy_0_1 == true }}
