@@ -75,7 +75,7 @@ Kotone 内置 **6 个插件**。在「插件 → 插件市场」可以按需安�
 | **Steam** | 只读本机 Steam 文件：已装游戏、游玩时长、最近玩与最近解锁成就 |
 | **Jev 决策引擎** | 接入 System-1 超快智能决策模型，提供毫秒级选项判断与主动陪伴时机门控 |
 
-> **第三方与 MCP 插件**：在插件页支持直接安装第三方插件包，也可粘贴配置或从 Claude Desktop、VS Code 导入标准 MCP 服务器。涉及非官方接口的插件会在「风险和许可」中明确标注风险。
+> **第三方与 MCP 插件**：在插件页支持直接安装第三方插件包，也可粘贴配置或从 Claude Desktop、VS Code 导入标准 MCP 服务器。涉及非官方接口的插件会在「风险和许可」中明确标注风险。想自己开发插件或交给 AI 帮你写，直接看 [**`kotone-plugin-starter`**](https://github.com/l1veIn/kotone-plugin-starter)（支持 `npx skills add l1veIn/kotone-plugin-starter`）。
 
 ---
 
@@ -115,7 +115,8 @@ Kotone 内置 **6 个插件**。在「插件 → 插件市场」可以按需安�
 ## 给外部 Agent 与开发者
 
 - **外部 Agent 接入**：Claude、Codex 等 Agent 可通过命令行（`kotone.exe <子命令>`）或 MCP（`kotone.exe mcp`）调用 Kotone 的工具（工具服务默认关闭）。详见 [工具服务](docs/tool-service.md) 与 [命令行](docs/cli.md)。
-- **开发插件**可使用任意语言，也可使用官方 Rust SDK（`kotone-plugin`）。参阅[插件标准](docs/plugin-standard.md)和[官方插件发布流程](docs/plugin-release.md)。
+- **第三方插件开发快速入口**：前往模板仓库 [**`l1veIn/kotone-plugin-starter`**](https://github.com/l1veIn/kotone-plugin-starter)（内置 Python / TypeScript / Rust 三套模板与打包校验工具），或直接运行 `npx skills add l1veIn/kotone-plugin-starter` 让 Claude Code / Codex / Cursor / Antigravity 帮你按标准写完并跑通验收；开源作品欢迎投稿到 [插件市场目录](https://github.com/l1veIn/kotone-plugins-registry/blob/main/CONTRIBUTING.md)。
+- **协议规范**：插件可使用任意语言编写，也可使用官方 Rust SDK（`kotone-plugin`）。详见 [插件标准 0.2](docs/plugin-standard.md) 与 [官方插件发布流程](docs/plugin-release.md)。
 
 ```bash
 git clone https://github.com/l1veIn/kotone.git

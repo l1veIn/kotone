@@ -6,6 +6,8 @@
 > 官方 Rust 实现在 `crates/kotone-plugin`。清单的 JSON Schema 在
 > [`crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json`](../crates/kotone-plugin/schema/plugin-manifest-0.2.schema.json)。
 
+> **第三方插件开发快速入口**：想快速上手、使用 Python / TypeScript / Rust 起步模板，或直接交给 Claude Code / Codex / Cursor / Antigravity 帮你开发并完成验收，请先前往 [**`l1veIn/kotone-plugin-starter`**](https://github.com/l1veIn/kotone-plugin-starter)，或一键安装 Agent Skill：`npx skills add l1veIn/kotone-plugin-starter`。开源插件完成后可前往 [`l1veIn/kotone-plugins-registry`](https://github.com/l1veIn/kotone-plugins-registry/blob/main/CONTRIBUTING.md) 提 PR 投稿上架市场。
+
 0.x 的标准允许不兼容。改标准时这一页、迁移说明和 `kotone-cli plugin validate` 一起改。
 0.1 → 0.2 的迁移说明是 [`docs/plugin-standard-0.1-to-0.2.md`](plugin-standard-0.1-to-0.2.md)。
 
@@ -772,6 +774,7 @@ end
 - **旧选项拆成开关**（0.2.5 起）。布尔型 `[[params]]` 可以声明 `from_choice = { field = "whose", equals = "all" }`。若已移除的旧枚举 `whose` 有保存值，迁移时按该值是否等于 `all` 初始化开关。新开关已有值时优先保留它，旧枚举没有保存值时使用新开关的默认值。使用这些新字段或函数的插件应声明最低兼容宿主版本。
 - 插件升级：源码跟着变；参数按名字迁移——同名、同类型、值还放得进的留着，新加的用 `default`；**类型变了、值放不进了（选项删了、范围变了）就重置成默认值**，「自动化」页那一条上写一行字告诉玩家。宁可重置不猜：改了参数的意思，就换个 `id`。
 - 玩家或伙伴一改源码，就**复制成一条普通自动化**（作者是改的那一方），界面写明“不再跟着插件更新”，原来的实例关掉。
+- **原版有新功能时怎样通知玩家**（0.2.6 起）。在这条自动化说明的顶层、首个 `[[params]]` 前写 `update = { from = ["0.2.0"], note = "新增主动装备换格提醒，可以单独关闭。" }`。同步提高插件自己的版本。原版显示说明，只有来源插件、自动化和旧版本都匹配的副本才显示“查看原版”。详见[更新规则和验证步骤](bundled-automation-updates.md)。
 - 插件关掉：它的实例都不跑。卸载：实例都去掉；Kotone 问玩家要不要留下已经复制出来的那些普通自动化（默认留下）。
 - **第三方插件的实例**：玩家在弹出来的说明里点过“好”（信任连上、它带的自动化出现时就弹；或者在「设置 → 权限」里点）才跑，卸载时清掉、同名再装要重新点；没点过的「自动化」页和插件页写“要先在权限里允许”。程序里调了要玩家确认的工具的实例也写一句，确认在同一个说明里、插件页「设置」和「设置 → 权限」里。Kotone 自己带的进程内插件第一次打开时也弹一次说明（写明哪些默认开），照现在的调度和触发跑。
 
