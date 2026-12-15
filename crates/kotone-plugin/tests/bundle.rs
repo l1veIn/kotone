@@ -302,6 +302,8 @@ fn automation_headers_follow_the_standard() {
         ("trail", "on = { state = \"farm-\", when = \"gold >= 3000\" }", "on.state"),
         ("long", "on = { state = \"farm\", when = \"gold >= 3000\", for_secs = -1 }", "on.for_secs"),
         ("colour", "colour = \"red\"", "不认识的键 colour"),
+        ("versions", "update = { from = [], note = '有更新' }", "update.from"),
+        ("note", "update = { from = ['0.1.0'], note = ' ' }", "update.note"),
         ("typo", "on = { evnt = [\"farm.ripe\"] }", "on 里不认识的键 evnt"),
         ("empty", "on = { event = [] }", "至少要写一种事件"),
         ("mode", "on = { event = [\"farm.ripe\"], mode = \"twice\" }", "on.mode"),

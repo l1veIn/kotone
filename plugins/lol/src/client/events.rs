@@ -268,15 +268,31 @@ pub fn base_item(id: i64) -> i64 {
     }
 }
 
-/// 没读到客户端的装备资料时，[`completed`] 只认这几件（和 [`KEY_ITEMS`] 同一张表的 id；关键装备另按 [`KEY_ITEMS`] 算，
-/// 有没有资料都一样）。
+/// 与 [`KEY_ITEMS`] 同一张表的 id。关键装备里水银饰带（3140）是小件。
 pub const KEY_ITEM_IDS: [i64; 7] = [3026, 3157, 3140, 3139, 6035, 3102, 6695];
 
-/// 这件算不算成装（不再合成别的、总价 2000 以上，客户端的装备资料里查；资料没读到时只认 [`KEY_ITEM_IDS`]）。
+/// 客户端资料缺失时才用。按 `v1/items.json` 核对 active=true、总价至少 2000、to 为空。
+const ACTIVE_COMPLETED_ITEMS: &[i64] = &[
+    2065, 3107, 3190, 3222, // 舒瑞娅、救赎、鸟盾、米凯尔
+    3074, 3748, 6698, // 贪欲、巨型、亵渎九头蛇
+    3139, 6035, 3157, // 水银弯刀、密银黎明、中娅
+    3142, 3143, 3146, 3152, // 幽梦、兰顿、科技枪、火箭腰带
+];
+
+/// 装备有可手动使用的效果，不代表冷却已好。先查当前模式的装备，再查普通版，不能用名字或描述猜。
+fn has_active(id: i64, data: Option<&GameData>) -> bool {
+    let base = base_item(id);
+    data.and_then(|d| d.item_active.get(&id).or_else(|| d.item_active.get(&base)))
+        .copied()
+        .unwrap_or_else(|| base == 3140 || ACTIVE_COMPLETED_ITEMS.contains(&base))
+}
+
+/// 这件算不算成装（不再合成别的、总价 2000 以上）。有主动效果本身不会产生额外的出装事件。
 pub fn completed(id: i64, data: Option<&GameData>) -> bool {
+    let base = base_item(id);
     match data.filter(|d| !d.completed_items.is_empty()) {
-        Some(d) => d.completed_items.contains(&id) || d.completed_items.contains(&base_item(id)),
-        None => KEY_ITEM_IDS.contains(&base_item(id)),
+        Some(d) => d.completed_items.contains(&id) || d.completed_items.contains(&base),
+        None => base != 3140 && KEY_ITEM_IDS.contains(&base),
     }
 }
 
@@ -378,7 +394,7 @@ pub const SHORT_ITEMS: &[(i64, &str)] = &[
     (3115, "纳什"),     // 纳什之牙
     (3156, "饮魔刀"),   // 玛莫提乌斯之噬
     (3053, "血手"),     // 斯特拉克的挑战护手
-    (3036, "大米"),     // 多米尼克领主的致意
+    (3036, "大米"),     // 旧脚本按 itemShort 匹配，保留事件值。出装提醒在自带脚本中改称“多米尼克”。
     (3046, "幻影"),     // 幻影之舞
     (3094, "火炮"),     // 疾射火炮
     (3085, "飓风"),     // 卢安娜的飓风
@@ -490,6 +506,8 @@ pub struct NewItem<'a> {
     pub player: &'a LivePlayer,
     pub item: &'a LiveItem,
     pub kind: ItemKind,
+    /// 这个人这局的第一件成装。和 kind 独立，第一件也可能带重伤或属于关键装备。
+    pub first_completed: bool,
 }
 
 /// 这局判断过什么（一局一份，[`crate`] 里对局中的提醒那一处拿着）：每个人第一次看到时的样子、到过的关键等级、说过的装备。
@@ -503,6 +521,8 @@ pub struct Judge {
     /// 说过的、或者早就在身上的装备（`<人>:<装备后四位>`，重伤是 `<人>:grievous`）：同一个人同一件只算一次，刚连上时
     /// 身上已经有的不算（[`Judge::remember_items`]）。
     item_said: HashSet<String>,
+    /// 曾经有过成装的人。卖掉成装、切换提醒范围都不重置。
+    completed_players: HashSet<String>,
 }
 
 impl Judge {
@@ -526,14 +546,20 @@ impl Judge {
     }
 
     /// 每个人现在身上的装备都记成“说过了”（附身时的不记）：刚连上时身上已经有的、卖了又买回来的，都不再算。
-    pub fn remember_items(&mut self, game: &LiveGame) {
+    pub fn remember_items(&mut self, game: &LiveGame, data: Option<&GameData>) {
         for p in &game.players {
             if self.possessing(p) {
                 continue;
             }
+            let key = p.key();
+            if !self.completed_players.contains(&key)
+                && p.items.iter().any(|i| completed(i.id, data))
+            {
+                self.completed_players.insert(key.clone());
+            }
             for item in p.items.iter().filter(|i| i.id > 0) {
                 self.item_said
-                    .insert(format!("{}:{}", p.key(), base_item(item.id)));
+                    .insert(format!("{key}:{}", base_item(item.id)));
             }
         }
     }
@@ -621,10 +647,18 @@ impl Judge {
                 }
             };
             if let Some(kind) = kind {
+                // 一次轮询可能发现同一个人买了多件，按装备栏顺序只标一件。
+                let first_completed = completed(bought.item.id, data)
+                    && self.completed_players.insert(p.key())
+                    && !before
+                        .players
+                        .get(&p.key())
+                        .is_some_and(|s| s.items.iter().any(|id| completed(*id, data)));
                 out.push(NewItem {
                     player: p,
                     item: bought.item,
                     kind,
+                    first_completed,
                 });
             }
         }
@@ -699,7 +733,8 @@ pub fn roster_events(
             "lol.item",
             object(json!({"team": side_of(game, p), "champion": champion(p),
                 "itemId": found.item.id, "item": name, "me": mine(p), "kind": found.kind.as_str(),
-                "completed": completed(found.item.id, data),
+                "completed": completed(found.item.id, data), "firstCompleted": found.first_completed,
+                "hasActive": has_active(found.item.id, data),
                 "itemShort": item_short(found.item.id).unwrap_or(""), "alias": p.alias,
                 "championNickname": nickname(&p.alias).unwrap_or(""), "frame": frame_of(game)})),
             game.time,
@@ -1211,7 +1246,7 @@ mod tests {
         assert_eq!(item_events[0].1["kind"], "key");
         assert_eq!(item_events[0].1["itemShort"], "中娅");
         // 对面出的装备报一次：同一个人同一件再出现（佛耶戈附身完变回来）不再报
-        judge.remember_items(&after);
+        judge.remember_items(&after, None);
         let mut enemy_item = after.clone();
         let viktor = enemy_item
             .players

@@ -446,7 +446,7 @@ M2 沿用同一套闸门：OCR 名额在期限内于进入工作线程**之前**
 | `elevation.status` | 无 | 是否已提权、能否提权、前台游戏是否以管理员运行 / 独占全屏 |
 | `elevation.restart` | 无 | 先返回 `status=restarting`，再弹系统 UAC：用户同意后本实例退出、新的提权实例接替（新 `instanceId`，用 `app status` 重连）；拒绝则发布 `elevation.restart.failed`，本实例继续运行 |
 | `autostart.status` / `autostart.set` | 无 / `enabled` | 开机自启（真实的 HKCU Run 项） |
-| `diagnostics.export` | 可选 `window`（`24h`/`7d`/`all`） | 脱敏诊断 ZIP 的 `path`（`<KOTONE_HOME>/exports/`），不含识别文字、音频与热词 |
+| `diagnostics.export` | 可选 `window`（`24h`、`7d`、`thisWeek`、`lastWeek` 或默认 `all`），`includeConversations`、`usageOnly` 默认均关闭 | 返回本地 ZIP 的 `path`（`<KOTONE_HOME>/exports/`）。按北京时间周一分周。工具调用的对话范围始终跟随 `window`，可包含语音识别出的文字。设置页可单独选择全部历史。`usageOnly=true` 优先，只导出清单、逐笔用量和汇总。 |
 | `diagnostics.clear` | 可选 `stopRecording` | 清除本地流程事件与 `kotone.log` |
 | `app.resources` | 无 | CPU 与内存占用 |
 | `usage.summary` | 无 | 用量与费用（`<KOTONE_HOME>/usage.jsonl`）：今天、本月、按用途（对话 / 压缩 / 复盘 / 语音合成 / 语音识别 / 文字识别）、按模型、最近 30 天；token、命中缓存的 token 与命中率、字数、音频时长、张数、按币种的估算费用（DeepSeek 用人民币，分高峰 / 空闲）。估算值，以服务商账单为准 |

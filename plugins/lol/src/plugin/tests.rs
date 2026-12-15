@@ -601,6 +601,9 @@ fn every_player_facing_text_has_an_english_translation() {
         assert!(!header.name.is_empty(), "{file}");
         wanted.push(header.name.clone());
         wanted.push(header.description.clone());
+        if let Some(update) = &header.update {
+            wanted.push(update.note.clone());
+        }
         for param in &header.params {
             wanted.push(param.label.clone());
             wanted.push(param.description.clone());

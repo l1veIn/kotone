@@ -260,7 +260,7 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
             assert!(spec.data.contains_key(field), "{kind}.{field}");
         }
     }
-    // 没读到客户端的装备资料：成装只认关键装备（中娅还在，别的成装不报）；重伤照报（和推送一样）
+    // 没读到客户端的装备资料：只报关键装备和重伤，不因换格提醒扩大事件范围。
     let bare = run(&games, None, &[]);
     let bare_items: Vec<(i64, String)> = bare
         .iter()
@@ -280,7 +280,7 @@ fn level_and_item_events_over_a_whole_mayhem_game() {
 
 /// 那一把海斗里报的事（以前的推送“关键等级”“出成装了”“对面阵亡”“你阵亡时”照它们说，说法由外壳的 `lol_tests.rs` 逐字比）：
 /// 双方到 6 级的关键英雄和你自己——岩雀、我和卡牌同一份到 6 级，寒冰下一份；出成装了（2026-11-28 改）：对面每件成装都说
-/// （用玩家的叫法：帽子、大米、血手……，没有叫法的用客户端里的名字），维克托的中娅、岩雀（湮灭宝珠）和蕾欧娜（棘刺背心）
+/// （用事件的简称：帽子、大米、血手……，没有叫法的用客户端里的名字），维克托的中娅、岩雀（湮灭宝珠）和蕾欧娜（棘刺背心）
 /// 第一次有了重伤也说；队友和你自己的成装只显示一行；佛耶戈（我）附身时身上的是别人的装备，不算你出的；没有峡谷资源；对面同时
 /// 死 3 个的时候很多，但还要 30 秒以上才复活的刚到 3 个只有 17 分钟那一次（以前的规矩“同时死了 3 个、45 秒一次”在这把里说了
 /// 9 次）；我每次阵亡报一件 `lol.my_death`：这局的编号、第几次，对面每个人按装备总价排、上次以后新出的标出来。
@@ -324,7 +324,7 @@ fn alerts_over_a_whole_mayhem_game() {
     );
     assert_eq!(firsts.len(), 3);
     assert_eq!(ups[1].1, [("Ashe".to_string(), 6, "ult".to_string())]);
-    // 出成装了：每一份里对面说出来的那几件，第一件和还有几件（以前推送说的第一句，一字不改）
+    // 出成装了：每一份里对面说出来的那几件，第一件和还有几件。
     let mut said = Vec::new();
     for (_, o) in &outs {
         let heard: Vec<&Map<String, Value>> = kinds_in(o, "lol.item")
@@ -1106,6 +1106,155 @@ pub(crate) fn rift_items() -> GameData {
         &Value::Null,
         &Value::Null,
     )
+}
+
+#[test]
+fn active_item_events_prefer_client_flags_and_never_guess_from_names() {
+    let data = GameData::from_json(
+        &Value::Null,
+        &Value::Null,
+        &json!([
+            {"id": 3074, "active": true, "priceTotal": 3300},
+            {"id": 223074, "active": false, "priceTotal": 3300},
+            {"id": 3748, "active": false, "priceTotal": 3300},
+            {"id": 223748, "active": true, "priceTotal": 3300},
+            {"id": 3036, "active": false, "priceTotal": 3300},
+            {"id": 9111, "active": true, "priceTotal": 2500},
+            {"id": 9112, "active": false, "priceTotal": 2500},
+            {"id": 9113, "priceTotal": 2500},
+            {"id": 9114, "active": true, "priceTotal": 100, "to": [9111]}
+        ]),
+        &Value::Null,
+        &Value::Null,
+    );
+    let item = |id, name: &str| crate::client::live::LiveItem {
+        id,
+        name: name.into(),
+    };
+    let before = rift(400.0, 6, json!([]));
+    let mut after = rift(402.0, 6, json!([]));
+    after.players[0].items = vec![
+        item(223074, "贪欲九头蛇"),
+        item(223748, "巨型九头蛇"),
+        item(223036, "多米尼克领主的致意"),
+        item(229111, ""),
+        item(9114, "主动小件"),
+    ];
+    after.players[2].items = vec![
+        item(3074, ""),
+        item(3748, "巨型九头蛇"),
+        item(9112, "被动九头蛇"),
+        item(9113, "主动：九头蛇"),
+    ];
+    let out = run(&[before, after], Some(&data), &[]);
+    let events = events_of(&out, "lol.item");
+    let active: Vec<_> = events
+        .iter()
+        .map(|(_, e)| {
+            (
+                e["itemId"].as_i64().unwrap(),
+                e["hasActive"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        active,
+        [
+            (223074, false),
+            (223748, true),
+            (223036, false),
+            (229111, true),
+            (3074, true),
+            (3748, false),
+            (9112, false),
+            (9113, false),
+        ]
+    );
+    assert_eq!(events[2].1["itemShort"], "大米", "旧脚本按事件简称匹配");
+    assert_eq!(events[1].1["me"], true);
+    assert_eq!(events[4].1["team"], "enemy");
+}
+
+#[test]
+fn active_flags_do_not_expand_the_event_scope_and_sash_is_not_a_completed_item() {
+    let item = |id| crate::client::live::LiveItem {
+        id,
+        name: String::new(),
+    };
+    let before = rift(400.0, 6, json!([]));
+    let mut after = rift(402.0, 6, json!([]));
+    after.players[0].items = vec![
+        item(3140),
+        item(223157),
+        item(3074),
+        item(223748),
+        item(6698),
+        item(3026),
+    ];
+    let out = run(&[before.clone(), after.clone()], None, &[]);
+    let events = events_of(&out, "lol.item");
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].1["completed"], false);
+    assert_eq!(events[0].1["firstCompleted"], false);
+    assert_eq!(events[1].1["firstCompleted"], true);
+    // 已有成装资料但缺 active 标记时，三种九头蛇按编号兜底。
+    let mut data = GameData::default();
+    data.completed_items.extend([3157, 3074, 3748, 6698, 3026]);
+    let out = run(&[before, after], Some(&data), &[]);
+    let events = events_of(&out, "lol.item");
+    assert_eq!(events.len(), 6);
+    assert!(events[..5].iter().all(|(_, e)| e["hasActive"] == true));
+    assert_eq!(
+        events[5].1["hasActive"], false,
+        "复活甲的被动效果不需要手动使用"
+    );
+}
+
+#[test]
+fn first_completed_is_per_player_per_match_and_never_backfilled() {
+    let data = rift_items();
+    let item = |id| crate::client::live::LiveItem {
+        id,
+        name: String::new(),
+    };
+    let mut alerts = Alerts::default();
+    let mut game = rift(901.0, 11, json!([]));
+    let mut step = |game_id, game: &LiveGame| {
+        let out = alerts.step(game_id, None, game, Some(&data), &[]);
+        kinds_in(&out, "lol.item")
+            .into_iter()
+            .map(|e| {
+                (
+                    e["itemId"].as_i64().unwrap(),
+                    e["firstCompleted"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // 连接时自己已经有成装，队友只有小件。
+    game.players[0].items = vec![item(3031)];
+    game.players[1].items = vec![item(1038)];
+    assert!(step(7, &game).is_empty());
+    game.time += 2.0;
+    game.players[0].items = vec![item(3089)];
+    game.players[1].items = vec![item(3031), item(3089)];
+    game.players[2].items = vec![item(3076)]; // 先出重伤小件
+    assert_eq!(
+        step(7, &game),
+        [(3089, false), (3031, true), (3089, false), (3076, false)]
+    );
+    game.time += 2.0;
+    game.players[1].items.clear();
+    game.players[2].items = vec![item(223031)];
+    assert_eq!(step(7, &game), [(223031, true)]);
+    game.time += 2.0;
+    game.players[1].items = vec![item(3084)];
+    assert_eq!(step(7, &game), [(3084, false)], "卖光了也不重新报首件");
+    game.players[1].items.clear();
+    assert!(step(8, &game).is_empty());
+    game.time += 2.0;
+    game.players[1].items = vec![item(3084)];
+    assert_eq!(step(8, &game), [(3084, true)]);
 }
 
 /// 出成装了（2026-11-28 玩家：“如果某个英雄合成了成装，比如无尽帽子之类的，也直接提醒”）：谁出了成装都报，带玩家的叫法

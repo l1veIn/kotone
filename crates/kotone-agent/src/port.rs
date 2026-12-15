@@ -460,10 +460,15 @@ impl<H: BuiltinHost> Runner<H> {
             outcome.untrusted = untrusted;
             outcome
         } else {
-            let error = envelope
+            let mut error = envelope
                 .error
                 .map(|e| format!("{}：{}", e.code, e.message))
                 .unwrap_or_else(|| "工具执行失败".into());
+            if tool == "game.look" && crate::subagents::unavailable_view(&error) {
+                error.push_str("\n没有取得画面。核对一次目标窗口，若找不到或仍不可见，立即说明原因，请玩家切到目标窗口或发截图。不要靠搜索或运行命令猜屏幕内容。");
+            } else if tool == "automation.run" && error.starts_with("INVALID_ARGUMENTS：") {
+                error.push_str("\n本次没有启动。已保存的程序用 automation.get 核对 params 和传参，保留副本需要的事件字段。修正后验证实际输出，再报告结果。");
+            }
             ToolOutcome::error(error)
         }
     }

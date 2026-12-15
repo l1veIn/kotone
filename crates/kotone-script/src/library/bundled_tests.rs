@@ -169,6 +169,38 @@ fn editing_the_source_copies_it_into_an_ordinary_automation() {
     assert_eq!(library.copies_of("farm").len(), 1);
     // 复制出来的是普通自动化：照普通的规矩改
     assert!(library.set_instance(&copy.id, Some(true), None).is_err());
+    // 重启后升级原版。更新说明只随实例走，副本和原版开关原样保留，多次同步也不重复创建。
+    drop(library);
+    let library = open(&dir);
+    let updated = GREET
+        .replace(
+            "default_enabled = true",
+            "default_enabled = true\nupdate = { from = [\"0.1.0\"], note = \"新的说法\" }",
+        )
+        .replace("打了个招呼", "新招呼");
+    for invalid in [
+        updated.replace("[\"0.1.0\"]", "[]"),
+        updated.replace("新的说法", " "),
+    ] {
+        assert!(parse("farm", "greet-aloud", &invalid, true).is_err());
+    }
+    for _ in 0..2 {
+        library
+            .set_bundles(vec![bundle("0.2.0", &updated, None)])
+            .unwrap();
+        let original = library.get(ID).unwrap();
+        assert!(original.action.source().contains("新招呼"));
+        let view = original.instance.unwrap();
+        assert!(!view.enabled);
+        let update = view.update.unwrap();
+        assert_eq!(update.from, ["0.1.0"]);
+        assert_eq!(update.note, "新的说法");
+        assert_eq!(library.list().len(), 2);
+        let saved = library.get(&copy.id).unwrap();
+        assert_eq!(saved.action.source(), copy.action.source());
+        assert_eq!(saved.forked_from, copy.forked_from);
+        assert_eq!(saved.on, copy.on);
+    }
     // 卸载：实例没了；复制出来的默认留下，选了“不留”才删
     assert!(library.remove_plugin("farm", false).unwrap().is_empty());
     assert!(library.get(&copy.id).is_some());

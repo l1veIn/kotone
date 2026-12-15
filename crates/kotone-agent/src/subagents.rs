@@ -100,6 +100,118 @@ pub fn task_text(player_words: &str, task: &str) -> String {
     )
 }
 
+/// game.look 走宿主动作，失败时协议可能只给 HOST_ACTION_FAILED。
+/// 只认窗口本身不可见的错误，识别失败、放大区域填错等仍可自行修正。
+pub(crate) fn unavailable_view(content: &str) -> bool {
+    use kotone_core::tools::WindowToolError;
+    let Some((code, message)) = content.split_once('：') else {
+        return false;
+    };
+    match code {
+        "WINDOW_MINIMIZED" | "WINDOW_NOT_VISIBLE" | "WINDOW_NOT_FOREGROUND" | "WINDOW_GONE" => true,
+        "HOST_ACTION_FAILED" => {
+            // 窗口检查与截图都会失败。只看宿主给的第一行，后面可能有给模型的建议。
+            let first = message.lines().next().unwrap_or_default();
+            let detail = first.strip_prefix("截图失败：").unwrap_or(first);
+            first.starts_with("当前没有前台窗口：")
+                || first.starts_with("前台是 Kotone 自己的窗口：")
+                || [
+                    WindowToolError::Minimized,
+                    WindowToolError::NotVisible,
+                    WindowToolError::NotForeground,
+                    WindowToolError::Gone,
+                ]
+                .iter()
+                .any(|reason| detail == reason.to_string())
+        }
+        _ => false,
+    }
+}
+
+/// 只有后台看当前画面连续两步遇到窗口不可见，才提前把卡点交给主会话。
+/// 同一步批量调用只计一次。查窗口、换工具不算看到了画面，拿到新图或玩家插话后重计。
+pub fn screen_blocker(round: &[Message]) -> Option<&'static str> {
+    let mut failed_steps = 0;
+    let mut blocked = false;
+    for message in round.iter().rev() {
+        match message {
+            Message::User { .. } => break,
+            Message::Tool {
+                name,
+                is_error: false,
+                background: false,
+                ..
+            } if matches!(name.as_str(), "game.look" | "game.act" | "screen.capture") => break,
+            Message::Tool {
+                name,
+                is_error: true,
+                content,
+                ..
+            } if name == "game.look" && unavailable_view(content) => blocked = true,
+            Message::Assistant { .. } => {
+                if blocked {
+                    failed_steps += 1;
+                    blocked = false;
+                } else if failed_steps == 0 {
+                    break;
+                }
+                if failed_steps == 2 {
+                    return Some(
+                        "两次都没看到目标窗口。请把要看的窗口切到前台再让我看，或直接发截图。",
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 同一轮里，某个自动化的入参被拒绝后，查看列表、发弹幕、甚至跑通别的自动化都不能当作重试。
+/// 未执行的插话占位不覆盖原结果；这里只判断入参是否已被接受，不推断异步任务最终是否执行成功。
+fn rejected_run(round: &[Message]) -> bool {
+    let mut calls = std::collections::HashMap::new();
+    let mut rejected = std::collections::HashSet::new();
+    for message in round {
+        match message {
+            Message::Assistant { tool_calls, .. } => {
+                calls.clear();
+                for call in tool_calls {
+                    let target = if call.name == "automation.run" {
+                        let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else {
+                            continue;
+                        };
+                        args["id"].as_str().map(str::to_owned)
+                    } else if let Some(id) = call.name.strip_prefix(crate::catalog::SAVED_PREFIX) {
+                        Some(id.to_owned())
+                    } else {
+                        continue;
+                    };
+                    calls.insert(call.id.as_str(), target);
+                }
+            }
+            Message::Tool {
+                call_id,
+                content,
+                is_error,
+                background: false,
+                ..
+            } => {
+                let Some(target) = calls.remove(call_id.as_str()) else {
+                    continue;
+                };
+                if !is_error {
+                    rejected.remove(&target);
+                } else if content.starts_with("INVALID_ARGUMENTS：") {
+                    rejected.insert(target);
+                }
+            }
+            _ => {}
+        }
+    }
+    !rejected.is_empty()
+}
+
 /// 一轮做完怎么算：状态和总结（最后一条模型的文字；没有时用结束原因）。
 pub fn round_result(round: &[Message], stop: &StopReason) -> (SubagentStatus, String) {
     let last = round.iter().rev().find_map(|m| match m {
@@ -111,6 +223,14 @@ pub fn round_result(round: &[Message], stop: &StopReason) -> (SubagentStatus, St
         None => fallback,
     };
     match stop {
+        StopReason::Completed | StopReason::Truncated | StopReason::StepLimit
+            if rejected_run(round) =>
+        {
+            (
+                SubagentStatus::Failed,
+                "自动化的运行参数没通过检查，效果还没验证。请核对参数后再试。".into(),
+            )
+        }
         StopReason::Completed | StopReason::Truncated => (
             SubagentStatus::Done,
             summary("（做完了，但没有写总结）".into()),
@@ -431,6 +551,124 @@ mod tests {
             reasoning: String::new(),
             usage: None,
             at_ms: 0,
+        }
+    }
+
+    fn action(round: &mut Vec<Message>, name: &str, args: Value, failed: bool, result: &str) {
+        let id = format!("call-{}", round.len());
+        let mut step = assistant("");
+        if let Message::Assistant { tool_calls, .. } = &mut step {
+            tool_calls.push(kotone_ai::agent::ToolCall {
+                id: id.clone(),
+                name: name.into(),
+                arguments: args.to_string(),
+            });
+        }
+        round.push(step);
+        round.push(Message::Tool {
+            call_id: id,
+            name: name.into(),
+            content: result.into(),
+            is_error: failed,
+            untrusted: false,
+            images: Vec::new(),
+            display: None,
+            background: false,
+            at_ms: 0,
+        });
+    }
+
+    const HIDDEN: &str = "HOST_ACTION_FAILED：截图失败：目标窗口不可见\n没有取得画面。";
+
+    #[test]
+    fn blocked_view_stops_even_if_the_agent_checks_windows_or_changes_arguments() {
+        let mut round = vec![Message::user("看看窗口")];
+        action(&mut round, "game.look", json!({}), true, HIDDEN);
+        assert_eq!(screen_blocker(&round), None);
+        action(&mut round, "window.list", json!({}), false, "[]");
+        action(
+            &mut round,
+            "game.look",
+            json!({"zoom":[0,0,128,128]}),
+            true,
+            "HOST_ACTION_FAILED：zoom 之前要先完整地 game.look 一次",
+        );
+        assert_eq!(screen_blocker(&round), None);
+        action(
+            &mut round,
+            "game.look",
+            json!({}),
+            true,
+            "HOST_ACTION_FAILED：截图失败：目标窗口已最小化",
+        );
+        let reason = screen_blocker(&round).unwrap();
+        assert!(reason.contains("前台") && reason.contains("截图"));
+    }
+
+    #[test]
+    fn blocked_view_counts_steps_and_resets_after_success_or_steering() {
+        let mut round = Vec::new();
+        action(&mut round, "game.look", json!({}), true, HIDDEN);
+        // 同一批返回两个失败，仍只算尝试了一步。
+        round.push(round.last().unwrap().clone());
+        assert_eq!(screen_blocker(&round), None);
+        action(&mut round, "game.look", json!({}), false, "新画面");
+        action(&mut round, "game.look", json!({}), true, HIDDEN);
+        assert_eq!(screen_blocker(&round), None);
+        round.push(Message::user("重新看一下"));
+        action(
+            &mut round,
+            "game.look",
+            json!({}),
+            true,
+            "WINDOW_NOT_FOREGROUND：切到前台",
+        );
+        assert_eq!(screen_blocker(&round), None);
+    }
+
+    #[test]
+    fn rejected_automation_is_not_reported_as_done_until_that_run_is_retried() {
+        let mut round = Vec::new();
+        action(
+            &mut round,
+            "automation.run",
+            json!({"id":"auto-3","args":{"team":"enemy"}}),
+            true,
+            "INVALID_ARGUMENTS：没有名为 team 的参数",
+        );
+        action(&mut round, "output.recent", json!({}), false, "[]");
+        action(
+            &mut round,
+            "automation.run",
+            json!({"id":"auto-4"}),
+            false,
+            "started",
+        );
+        round.push(assistant("已经改好了"));
+        for stop in [
+            StopReason::Completed,
+            StopReason::StepLimit,
+            StopReason::Truncated,
+        ] {
+            let (status, text) = round_result(&round, &stop);
+            assert_eq!(status, SubagentStatus::Failed);
+            assert!(text.contains("参数") && !text.contains("改好了"));
+        }
+        assert_eq!(
+            round_result(&round, &StopReason::Cancelled).0,
+            SubagentStatus::Stopped
+        );
+        for (name, args) in [
+            ("saved.auto-3", json!({})),
+            ("automation.run", json!({"id":"auto-3"})),
+        ] {
+            let mut retried = round.clone();
+            action(&mut retried, name, args, false, "started");
+            retried.push(assistant("已启动，还在等结果"));
+            assert_eq!(
+                round_result(&retried, &StopReason::Completed),
+                (SubagentStatus::Done, "已启动，还在等结果".into())
+            );
         }
     }
 

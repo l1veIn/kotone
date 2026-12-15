@@ -13,6 +13,7 @@
   import { describeTrigger, eventCatalog, triggerOff } from "../../../../lib/automationTriggers";
   import { hotkeyLabel } from "../../../../lib/hotkeyCombo";
   import { pluginName, pluginsStore } from "../../../../lib/plugins";
+  import { pluginMessagesOf, thirdPartyText } from "$lib/pluginI18n";
   import { knownGames } from "../../../../lib/ipc";
   import { onMount, tick } from "svelte";
   import { errText, settingsStore, toast } from "../../../../lib/stores/ui";
@@ -298,6 +299,30 @@
     filter = "all";
     query = "";
   }
+
+  // 原版可能关着或被筛选隐藏。只认复制时记下的来源和插件明确列出的版本，不按名字或源码猜。
+  function originalUpdate(copy: Automation) {
+    const source = copy.forkedFrom;
+    if (!source) return;
+    const original = automations.find(({ instance }) =>
+      instance?.plugin === source.plugin && instance.automation === source.automation);
+    const view = original?.instance;
+    if (!original || !view?.update || view.pluginVersion === source.pluginVersion ||
+        !view.update.from.includes(source.pluginVersion) || !view.update.note.trim()) return;
+    const messages = pluginMessagesOf($pluginsStore.find((p) => p.manifest.id === view.plugin));
+    return {
+      id: original.id, version: view.pluginVersion,
+      name: thirdPartyText(messages, original.name), note: thirdPartyText(messages, view.update.note),
+    };
+  }
+
+  async function viewOriginal(id: string) {
+    if (!visibleAutomations.some((a) => a.id === id)) resetFilters();
+    await tick();
+    const row = document.querySelector<HTMLElement>(`[data-testid="plugin-automation"][data-automation-id="${CSS.escape(id)}"]`);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "center" });
+  }
 </script>
 
 <div class="space-y-4">
@@ -379,6 +404,7 @@
             </li>
           {/each}
           {#each sorted as item (item.id)}
+            {@const update = originalUpdate(item)}
             {@const active = activeRuns(item)}
             {@const pending = pendingRuns(item)}
             {@const last = lastRun(item)}
@@ -436,6 +462,19 @@
                 </button>
                 <ChevronRight class="size-4 shrink-0 text-muted-foreground transition-transform {isOpen ? 'rotate-90' : ''}" aria-hidden="true" />
               </div>
+
+              {#if update}
+                <div class="mr-4 mb-3 ml-[3.75rem] flex flex-wrap items-center gap-2 rounded-lg bg-primary/5 px-3 py-2 text-xs"
+                  data-testid="automation-item-update">
+                  <div class="min-w-0 flex-1 basis-60 wrap-anywhere">
+                    <p class="m-0 font-medium text-primary">{m.auto_plugin_fork_update({ name: update.name, version: update.version })}</p>
+                    <p class="m-0 mt-1 text-foreground">{update.note}</p>
+                    <p class="m-0 mt-1 text-muted-foreground">{m.auto_plugin_fork_update_hint()}</p>
+                  </div>
+                  <Button size="sm" variant="outline" class="h-7 gap-1 px-2 text-xs" data-testid="automation-item-view-original"
+                    onclick={() => void viewOriginal(update.id)}>{m.auto_plugin_view_original()}<ChevronRight class="size-3.5" /></Button>
+                </div>
+              {/if}
 
               {#each pending as run (run.id)}
                 {@const reminder = reminderOf(run)}

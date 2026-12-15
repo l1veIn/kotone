@@ -1299,6 +1299,44 @@ async fn saved_automations_run_through_automation_run() {
     assert_eq!(args["delaySeconds"], 30);
 }
 
+#[tokio::test]
+async fn blocked_view_and_rejected_automation_include_recovery_in_the_tool_error() {
+    use kotone_tools::host::HostError;
+    let f = fixture(Policy::default(), Answer::AllowOnce);
+    f.host.set_invoke_result(
+        "game.look",
+        Err(HostError::Failed("截图失败：目标窗口不可见".into())),
+    );
+    let out = call(&f.port, "game.look", json!({})).await;
+    assert!(
+        out.is_error && crate::subagents::unavailable_view(&out.content),
+        "{}",
+        out.content
+    );
+    assert!(out.content.contains("发截图"), "{}", out.content);
+
+    f.host.set_invoke_result(
+        "automation.run",
+        Err(HostError::InvalidArguments("没有名为 team 的参数".into())),
+    );
+    let out = call(
+        &f.port,
+        "automation.run",
+        json!({"id":"auto-1","args":{"team":"enemy"}}),
+    )
+    .await;
+    assert!(
+        out.is_error && out.content.starts_with("INVALID_ARGUMENTS："),
+        "{}",
+        out.content
+    );
+    assert!(
+        out.content.contains("team") && out.content.contains("没有启动"),
+        "{}",
+        out.content
+    );
+}
+
 /// ADR 045：会叫她的自动化（程序里有 ask()）她自己不运行——`automation.run` 带 id、这段对话中途才改成会叫她的
 /// `saved.*` 都在询问玩家之前拒绝，说清由谁来运行。临时程序不查；外部 Agent 经工具服务照常运行。
 #[tokio::test]

@@ -117,7 +117,7 @@ for (const [locale, modes] of [
   ["en", ["Use global settings", "Voice only", "Floating text only", "Voice and floating text", "Chat history only"]],
 ] as const) {
   test(`item alerts save recipients and a localized delivery choice (${locale})`, async ({ page }, testInfo) => {
-    const item = bundledInstance(luau(testInfo, "enemy-item"), { id: "lol", name: "英雄联盟", version: "0.2.0" });
+    const item = bundledInstance(luau(testInfo, "enemy-item"), { id: "lol", name: "英雄联盟", version: "0.2.1" });
     await page.addInitScript(({ locale, item }) => {
       localStorage.setItem("PARAGLIDE_LOCALE", locale);
       (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = [item];
@@ -129,10 +129,16 @@ for (const [locale, modes] of [
     await row.getByTestId("plugin-automation-params-toggle").click();
     const form = row.getByTestId("plugin-automation-params");
     const field = (name: string) => form.getByTestId(`plugin-setting-${name}`);
-    for (const group of ["include_self", "include_allies", "include_enemies"]) {
+    for (const group of ["include_self", "include_allies", "include_enemies", "remind_slot"]) {
       await expect(field(group)).toBeChecked();
     }
+    await expect(form).toContainText(locale === "en" ? "Active item slot reminder" : "主动装备换格提醒");
+    await field("remind_slot").click();
     await field("include_allies").click();
+    const first = locale === "en" ? "First completed item per champion only" : "仅每位英雄的第一件成装";
+    await field("scope").click();
+    await page.getByRole("option", { name: first, exact: true }).click();
+    await field("item_aliases").fill("多米尼克=大穿甲，帽子=大帽");
     await expect(field("delivery")).toContainText(modes[0]);
     await field("delivery").click();
     for (const name of modes) await expect(page.getByRole("option", { name, exact: true })).toBeVisible();
@@ -141,13 +147,17 @@ for (const [locale, modes] of [
     await expect(row.getByTestId("plugin-automation-values")).toContainText(modes[3]);
     await expect(row.getByTestId("plugin-automation-values")).not.toContainText(/true|false/);
     await expect(field("include_allies")).not.toBeChecked();
+    await expect(field("remind_slot")).not.toBeChecked();
     await expect(field("include_self")).toBeChecked();
     await expect(field("include_enemies")).toBeChecked();
+    await expect(field("scope")).toContainText(first);
+    await expect(field("item_aliases")).toHaveValue("多米尼克=大穿甲，帽子=大帽");
+    await expect(row.getByTestId("plugin-automation-values")).toContainText("多米尼克=大穿甲");
   });
 }
 
 test("the eleven old pushes are bundled automations in the plugin's settings, on by default, and there is no push section", async ({ page }, testInfo) => {
-  const seed = ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+  const seed = ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.1" }));
   await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
   await open(page);
   await openPlugin(page, "lol");
@@ -172,7 +182,7 @@ test("the eleven old pushes are bundled automations in the plugin's settings, on
 const SHOUTS = ["shout-enemy-flash", "shout-enemy-records", "shout-ally-records", "shout-premade"];
 
 test("the four one-key shouts are bundled automations in the plugin's settings, on by default, triggered by a key", async ({ page }, testInfo) => {
-  const seed = [...ELEVEN, ...SHOUTS].map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }));
+  const seed = [...ELEVEN, ...SHOUTS].map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.1" }));
   await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
   await open(page);
   await openPlugin(page, "lol");
@@ -196,8 +206,8 @@ test("the four one-key shouts are bundled automations in the plugin's settings, 
 // 「设置 → 热键」（绑键还在那里，hotkeys-page.spec.ts）。
 test("the plugin info lists its bundled automations with on / off, and the settings point a declared hotkey to the hotkeys page", async ({ page }, testInfo) => {
   const seed = [
-    ...ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" })),
-    ...SHOUTS.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.0" }, { enabled: id !== "shout-premade" })),
+    ...ELEVEN.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.1" })),
+    ...SHOUTS.map((id) => bundledInstance(luau(testInfo, id), { id: "lol", name: "英雄联盟", version: "0.2.1" }, { enabled: id !== "shout-premade" })),
   ];
   await page.addInitScript((items) => { (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = items; }, seed);
   await open(page);

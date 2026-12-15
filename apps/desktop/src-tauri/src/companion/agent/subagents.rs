@@ -17,6 +17,7 @@ pub(super) fn subagent_limits(compact_at_tokens: u64) -> AgentLimits {
         final_step_prompt: Some(sa::MAX_STEPS_PROMPT.into()),
         compact_at_tokens,
         max_consecutive_identical_calls: 6,
+        tool_blocker: Some(sa::screen_blocker),
         ..AgentLimits::default()
     }
 }

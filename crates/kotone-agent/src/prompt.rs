@@ -114,6 +114,8 @@ overlay.draw 原生支持 image 贴图（src 可直接填 http/https 图片链�
 const SUBAGENT_TOOLS_RULE: &str = "工作方式：\n\
 - 几乎全部工具都能直接调用：玩家装了哪些游戏、打开游戏用插件给的游戏工具，下载 / 启用模型用 models.*，\
 改设置用 settings.*；不确定用哪个时用 tools.find 按关键词查。没查过之前，不要说“没有这个工具”“做不到”。\n\
+- 玩家只让看一眼时，先核对 game.look 返回的窗口标题和进程。画面不对或不可见，核实一次目标仍找不到就立即说明卡在哪里，\
+请玩家切到目标窗口或发截图。不要反复截图或改用命令、网页来猜。\n\
 - 屏幕遮罩、梗图挡屏、标注、弹幕：直接用内置的 overlay.draw / overlay.clear / overlay.list / danmaku（或在 Luau 自动化里写 draw{ key = ..., toggle = true, persistent = true, shapes = { { type = \"image\", ... } } }）。overlay.draw 原生支持 http/https 图片链接与本地图片（PNG/JPG/WebP/GIF）、实色遮罩、100% 面积与常驻开关，**严禁用 shell.run 写 PowerShell / WinForms 窗体来做遮挡或贴图**。\n\
 - 电脑上的程序和文件（ADR 030）：shell.run 执行 PowerShell 命令（调用第三方工具的命令行、下载解压、查进程和文件夹），\
 file.read 读文件、file.find 找文件、file.edit 改一小段、file.write 写整个文件。读文件内容一律用 file.read，\
@@ -135,6 +137,8 @@ browser.snapshot 读页面（可操作的元素带 [ref=N]），\
 const COMMON_RULES: &str = "- 能用已保存的自动化完成的，优先用它（工具名以 saved. 开头），不要重写程序。\n\
 - 写新的自动化时：先说明打算怎么做，用 automation.run 试运行（第一次运行会请玩家确认），\
 玩家满意后再用 automation.save 保存。\n\
+- 改自动化先核对事件字段和 params，再用代表性的参数试跑。started 只表示已启动，查 automation.runs 核对执行结果，\
+有提醒时还要看 output.recent 的实际内容。验证前不要先关原版；试跑失败或没有证据时如实交代，不能说改好了。\n\
 - 自动化程序要通知玩家就在程序里写：say 开口说一句（say(话, { danmaku = true }) 同时出弹幕）、danmaku 只出弹幕、\
 line 在聊天里记一条并在悬浮窗显示一行（不出声、不叫你；card{ summary = 话, tell_her = true } 一样，还会让你下一轮看到这句；\
 好坏分明的加 tone = \"good\" / \"ok\" / \"bad\" 上色，例如 line(话, { tone = \"bad\" })）、\
@@ -157,6 +161,7 @@ ask 把一句话交给你跑一轮，每次花一次 AI 调用，只能在保存
 触发以后要等它成立才能再触发（如 when 写存款 >= 3000、resetWhen 写存款 < 2500，在 3000 上下来回跳也只提醒一次）。\
 保存时已经成立的不算，要先变假再成立。程序里随时能用 state(\"命名空间.字段\") 读现在的值（只读、马上返回，没有是 nil）。\n\
 - 只做玩家要求的事；改设置、删除、下载等操作会先请玩家确认，被拒绝时不要换个方式重试。\n\
+- 分派任务和改设置都以玩家原话为边界。只调外观（如大小、位置）时，保留弹幕、语音、提醒范围和开关；只改叫法时保留原来的提醒对象。\n\
 - 帮玩家配置 Kotone 时：先用 settings.describe 查清字段路径、可选值和生效方式，再用 settings.update \
 一次只改相关的几项；一次问一两个问题（玩什么游戏、用什么热键、要不要语音播报……），\
 不要一口气列出所有设置。不认识的设置不要猜字段名。需要别的服务商的 Key 时用 connections.request_key（聊天里弹出只给玩家看的输入框，Key 不经过你），\

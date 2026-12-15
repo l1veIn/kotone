@@ -18,7 +18,7 @@
   import { errText, patchSettings, settingsStore, toast } from "../../../../lib/stores/ui";
   import { companionName } from "$lib/stores/companion";
   import HotkeyLink from "../../../../lib/components/HotkeyLink.svelte";
-  import { Download } from "@lucide/svelte";
+  import { CircleAlert, Download } from "@lucide/svelte";
   import { Button } from "$lib/components/ui/button";
   import * as Dialog from "$lib/components/ui/dialog";
   import SettingsSection from "$lib/components/settings/SettingsSection.svelte";
@@ -35,8 +35,10 @@
   let hotkeyStatus = $state<HotkeyStatus | null>(null);
   let restartingAsAdmin = $state(false);
   let exportingDiagnostics = $state(false);
+  let exportingUsage = $state(false);
   let exportWindow = $state<DiagnosticWindow>("24h");
   let includeConversations = $state(false);
+  let conversationScope = $state<"all" | "window">("all");
   let clearingDiagnostics = $state(false);
   let confirmClear = $state(false);
   let stopRecordingOnClear = $state(false);
@@ -73,36 +75,77 @@
     hotkeyStatus = await getHotkeyStatus().catch(() => hotkeyStatus);
   }
 
-  async function onExportDiagnostics() {
+  function windowLabel(value: DiagnosticWindow) {
+    switch (value) {
+      case "24h": return m.system_diagnostics_window_24h();
+      case "7d": return m.system_diagnostics_window_7d();
+      case "thisWeek": return m.system_diagnostics_window_this_week();
+      case "lastWeek": return m.system_diagnostics_window_last_week();
+      case "all": return m.system_diagnostics_window_all();
+    }
+  }
+
+  function weekRange(value: DiagnosticWindow, now: number) {
+    const day = 86_400_000;
+    const beijing = new Date(now + 8 * 3_600_000);
+    const monday = beijing.getTime() - ((beijing.getUTCDay() + 6) % 7) * day;
+    const start = value === "lastWeek" ? monday - 7 * day : monday;
+    return m.system_diagnostics_week_dates({
+      start: new Date(start).toISOString().slice(0, 10),
+      end: value === "lastWeek"
+        ? new Date(monday - day).toISOString().slice(0, 10)
+        : m.system_diagnostics_now(),
+    });
+  }
+
+  let today = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => { today = Date.now(); }, 60_000);
+    return () => clearInterval(timer);
+  });
+
+  async function onExportDiagnostics(usageOnly = false) {
     if (exportingDiagnostics) return;
     exportingDiagnostics = true;
+    exportingUsage = usageOnly;
+    const range = exportWindow;
+    const withMessages = !usageOnly && includeConversations;
+    const allConversations = withMessages && conversationScope === "all";
     try {
-      const defaultName = `kotone-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
+      const prefix = usageOnly ? "kotone-usage" : "kotone-diagnostics";
+      const date = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+      const defaultName = `${prefix}-${date}-${range}.zip`;
       const path = isTauri
         ? await saveDialog({
-            title: m.system_diagnostics_save_dialog_title(),
+            title: usageOnly ? m.system_diagnostics_usage_button() : m.system_diagnostics_save_dialog_title(),
             defaultPath: defaultName,
             filters: [{ name: m.system_diagnostics_save_dialog_filter(), extensions: ["zip"] }],
           })
         : defaultName;
       if (!path) return;
-      const result = await exportDiagnostics(path, exportWindow, includeConversations);
-      const windowLabel =
-        result.window === "24h" ? m.system_diagnostics_window_24h() : result.window === "7d" ? m.system_diagnostics_window_7d() : m.system_diagnostics_window_all();
-      toast(
-        true,
-        result.includeConversations
-          ? m.system_diagnostics_exported_with_conversations({
-              range: windowLabel,
-              count: result.conversationCount,
-              reportId: result.reportId,
-            })
-          : m.system_diagnostics_exported({ range: windowLabel, reportId: result.reportId }),
-      );
+      const result = await exportDiagnostics(path, range, withMessages, usageOnly, allConversations);
+      const label = windowLabel(result.window);
+      if (result.usageReadErrors) {
+        toast(false, m.system_diagnostics_usage_incomplete());
+        return;
+      }
+      if (result.usageOnly) {
+        toast(true, m.system_diagnostics_usage_done({ range: label, count: result.usageCount }));
+        return;
+      }
+      const details = { range: label, count: result.conversationCount, reportId: result.reportId };
+      if (result.conversationScope === "all") {
+        toast(true, m.system_diagnostics_exported_all_conversations(details));
+      } else if (result.conversationScope === "window") {
+        toast(true, m.system_diagnostics_exported_with_conversations(details));
+      } else {
+        toast(true, m.system_diagnostics_exported(details));
+      }
     } catch (error) {
       toast(false, m.system_diagnostics_export_failed({ error: errText(error) }));
     } finally {
       exportingDiagnostics = false;
+      exportingUsage = false;
     }
   }
 
@@ -259,33 +302,84 @@
           type="checkbox"
           class="mt-1 size-4 shrink-0 accent-[var(--color-primary)]"
           bind:checked={includeConversations}
+          disabled={exportingDiagnostics}
         />
         <span class="min-w-0 space-y-0.5">
           <span class="block text-[13.5px] font-medium text-foreground">
             {m.system_diagnostics_include_conversations()}
           </span>
-          <span class="block text-[12px] leading-relaxed text-muted-foreground">
-            {m.system_diagnostics_include_conversations_hint()}
-          </span>
+          {#if !includeConversations}
+            <span class="block text-xs leading-relaxed text-muted-foreground">
+              {m.system_diagnostics_include_conversations_hint()}
+            </span>
+          {/if}
         </span>
       </label>
+      {#if includeConversations}
+        <fieldset disabled={exportingDiagnostics} class="mt-2 ml-6 min-w-0 space-y-2">
+          <legend class="sr-only">{m.system_diagnostics_conversation_scope()}</legend>
+          <div class="flex flex-wrap gap-x-5 gap-y-2 text-[13px]">
+            <label class="flex cursor-pointer items-center gap-2">
+              <input
+                type="radio"
+                name="diagnostics-conversation-scope"
+                class="size-4 accent-[var(--color-primary)]"
+                value="all"
+                bind:group={conversationScope}
+              />
+              {m.system_diagnostics_conversation_all()}
+            </label>
+            <label class="flex cursor-pointer items-center gap-2">
+              <input
+                type="radio"
+                name="diagnostics-conversation-scope"
+                class="size-4 accent-[var(--color-primary)]"
+                value="window"
+                bind:group={conversationScope}
+              />
+              {m.system_diagnostics_conversation_window()}
+            </label>
+          </div>
+          <div role="status" data-testid="diagnostics-conversation-notice" class="space-y-1.5 text-xs leading-relaxed">
+            {#if conversationScope === "all" || exportWindow === "all"}
+              <p class="m-0 flex items-start gap-2 rounded-lg border border-warning/35 bg-warning/8 px-3 py-2 font-medium text-foreground">
+                <CircleAlert class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                {exportWindow === "all"
+                  ? m.system_diagnostics_conversation_all_periods()
+                  : m.system_diagnostics_conversation_all_warning({ range: windowLabel(exportWindow) })}
+              </p>
+            {:else}
+              <p class="m-0 font-medium text-foreground">
+                {m.system_diagnostics_conversation_window_hint({ range: windowLabel(exportWindow) })}
+              </p>
+            {/if}
+            <p class="m-0 text-muted-foreground">{m.system_diagnostics_conversation_privacy()}</p>
+          </div>
+        </fieldset>
+      {/if}
     </div>
     <div class="flex flex-wrap items-center gap-2 py-3.5">
       <SelectField
         class="w-36"
         testid="diagnostics-window"
+        disabled={exportingDiagnostics}
         ariaLabel={m.system_diagnostics_window_label()}
         value={exportWindow}
         options={[
           { value: "24h", label: m.system_diagnostics_window_24h() },
           { value: "7d", label: m.system_diagnostics_window_7d() },
+          { value: "thisWeek", label: m.system_diagnostics_window_this_week() },
+          { value: "lastWeek", label: m.system_diagnostics_window_last_week() },
           { value: "all", label: m.system_diagnostics_window_all() },
         ]}
         onchange={(value) => (exportWindow = value as DiagnosticWindow)}
       />
       <Button size="sm" data-testid="diagnostics-export" disabled={exportingDiagnostics} onclick={() => void onExportDiagnostics()}>
         <Download class="size-3.5" />
-        {exportingDiagnostics ? m.system_diagnostics_exporting() : m.system_diagnostics_export_button()}
+        {exportingDiagnostics && !exportingUsage ? m.system_diagnostics_exporting() : m.system_diagnostics_export_button()}
+      </Button>
+      <Button variant="outline" size="sm" data-testid="diagnostics-export-usage" disabled={exportingDiagnostics} onclick={() => void onExportDiagnostics(true)}>
+        {exportingUsage ? m.system_diagnostics_exporting() : m.system_diagnostics_usage_button()}
       </Button>
       <Button
         variant="outline"
@@ -298,6 +392,12 @@
       >
         {m.system_diagnostics_clear_button()}
       </Button>
+      <div class="w-full text-xs leading-relaxed text-muted-foreground">
+        {#if exportWindow === "thisWeek" || exportWindow === "lastWeek"}
+          <p data-testid="diagnostics-week-dates" class="font-medium text-foreground">{weekRange(exportWindow, today)}</p>
+        {/if}
+        <p>{m.system_diagnostics_usage_hint()}</p>
+      </div>
     </div>
   </SettingsSection>
   </div>

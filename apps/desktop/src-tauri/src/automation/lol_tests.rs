@@ -703,9 +703,21 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                 continue;
             }
             let out = outs[0];
+            // 保留冻结样例，只对这一件装备应用原版的新称呼，聊天和语音都逐字比。
+            let expected = |line: String| {
+                if name == ITEM
+                    && events_of[&(case.clone(), at.to_bits())][0].data["itemId"]
+                        .as_i64()
+                        .is_some_and(|id| matches!(id, 3036 | 223036))
+                {
+                    line.replace("大米", "多米尼克")
+                } else {
+                    line
+                }
+            };
             assert_eq!(
                 lines(out),
-                [(0, joined(push))],
+                [(0, expected(joined(push)))],
                 "{name} {case} {at} 秒的一行"
             );
             // 第 11b 期：颜色照以前那一行
@@ -719,7 +731,7 @@ fn the_in_game_automations_say_what_the_old_pushes_said() {
                 "{name} {case} {at} 秒的一行的颜色"
             );
             let spoken = said(out);
-            let ways = voices(push);
+            let ways: Vec<_> = voices(push).into_iter().map(expected).collect();
             if ways.is_empty() && name == ITEM {
                 let event = events_of[&(case.clone(), at.to_bits())][0];
                 assert_eq!(event.data["kind"], "completed");
@@ -799,6 +811,12 @@ fn old_items(push: &Value) -> Vec<(String, String)> {
         .map(|c| {
             let text = c["text"].as_str().unwrap();
             let (who, what) = text.split_once(' ').unwrap_or_else(|| panic!("{text}"));
+            // 旧回放和提供给个人脚本的简称不变，原版只改 3036 的显示名。
+            let what = if what == "大米" {
+                "多米尼克"
+            } else {
+                what
+            };
             (who.to_string(), what.to_string())
         })
         .collect()
@@ -1074,6 +1092,168 @@ fn enemy_item_params_change_what_is_reported_and_how() {
 }
 
 #[test]
+fn enemy_item_first_and_nicknames_keep_the_original_automation() {
+    let rig = rig();
+    let mut item = first(&frozen_events(), "mayhem-replay", &kind("item"), |d| {
+        d["itemId"] == 3036 && d["team"] == "enemy"
+    });
+    let original = rig.auto(ITEM);
+    assert_eq!(
+        original.instance.as_ref().unwrap().values["item_aliases"],
+        ""
+    );
+    assert!(lines(&LolHost::on(&original, &item).unwrap())[0]
+        .1
+        .contains("多米尼克"));
+
+    // seq 是全局序号，不是这个英雄买的第几件。首件判断只看插件给的标记。
+    item.data["firstCompleted"] = json!(true);
+    for aliases in [
+        "多米尼克=大穿甲",
+        "帽子=大帽， 大米 = 大穿甲",
+        "多米尼克领主的致意=大穿甲",
+        "3036=大穿甲",
+        "3036＝大穿甲；3089=大帽",
+    ] {
+        let auto = rig.with(
+            ITEM,
+            json!({"scope":"first","delivery":"both","item_aliases":aliases}),
+        );
+        item.data["itemId"] = json!(223036);
+        let out = LolHost::on(&auto, &item).unwrap();
+        assert!(lines(&out)[0].1.contains("大穿甲"), "{aliases} {out:?}");
+        assert!(said(&out)[0].1.contains("大穿甲"), "{aliases} {out:?}");
+        assert_eq!(danmakus(&out)[0], said(&out)[0].1);
+    }
+    let auto = rig.with(
+        ITEM,
+        json!({"scope":"first","item_aliases":"米=小米,大米= ,错格式,3036=1234567890123"}),
+    );
+    assert!(lines(&LolHost::on(&auto, &item).unwrap())[0]
+        .1
+        .contains("多米尼克"));
+    item.data["firstCompleted"] = json!(false);
+    item.data["seq"] = json!(1);
+    assert!(LolHost::on(&auto, &item).unwrap().is_empty());
+    item.data["kind"] = json!("grievous");
+    item.data["completed"] = json!(false);
+    assert!(LolHost::on(&auto, &item).unwrap().is_empty());
+}
+
+#[test]
+fn active_slot_hint_shares_my_item_alert_and_respects_delivery_and_filters() {
+    let rig = rig();
+    let mut item = first(
+        &frozen_events(),
+        "rift-completed-items",
+        &kind("item"),
+        |d| d["me"] == true,
+    );
+    item.data["itemId"] = json!(3157);
+    item.data["item"] = json!("中娅沙漏");
+    item.data["itemShort"] = json!("中娅");
+    item.data["kind"] = json!("key");
+    let original = rig.auto(ITEM);
+    assert_eq!(
+        original.instance.as_ref().unwrap().values["remind_slot"],
+        true
+    );
+    // 没有明确主动标记的旧事件不猜。
+    assert_eq!(
+        lines(&LolHost::on(&original, &item).unwrap())[0].1,
+        "你出了中娅"
+    );
+    item.data["hasActive"] = json!(true);
+    let text = "你出了中娅，记得换到顺手的格子";
+    for (delivery, voice, overlay) in [
+        ("default", true, true),
+        ("say", true, false),
+        ("danmaku", false, true),
+        ("both", true, true),
+        ("line", false, false),
+    ] {
+        let auto = rig.with(ITEM, json!({"delivery": delivery}));
+        let (out, _) =
+            LolHost::on_with(&auto, &item, |live| live.delivery = Some((true, true))).unwrap();
+        assert_eq!(lines(&out), [(0, text.to_string())]);
+        assert_eq!(said(&out).len(), usize::from(voice));
+        assert_eq!(danmakus(&out).len(), usize::from(overlay));
+        if voice {
+            assert_eq!(said(&out)[0], (0, text.to_string(), 2, 5, false));
+        }
+        if overlay {
+            assert_eq!(danmakus(&out)[0], text);
+        }
+    }
+    for (team, me, active) in [
+        ("ally", false, true),
+        ("enemy", false, true),
+        ("ally", true, false),
+    ] {
+        let mut other = item.clone();
+        other.data["me"] = json!(me);
+        other.data["team"] = json!(team);
+        other.data["hasActive"] = json!(active);
+        let out = LolHost::on(&original, &other).unwrap();
+        assert!(!lines(&out)[0].1.contains("格子"));
+        assert!(!said(&out)[0].1.contains("格子"));
+    }
+    let disabled = rig.with(ITEM, json!({"remind_slot":false}));
+    assert_eq!(
+        lines(&LolHost::on(&disabled, &item).unwrap())[0].1,
+        "你出了中娅"
+    );
+    item.data["kind"] = json!("completed");
+    item.data["itemId"] = json!(223074);
+    item.data["item"] = json!("贪欲九头蛇");
+    item.data["itemShort"] = json!("");
+    item.data["firstCompleted"] = json!(false);
+    assert_eq!(
+        said(&LolHost::on(&original, &item).unwrap())[0].1,
+        "你出了贪欲九头蛇，记得换到顺手的格子"
+    );
+    for params in [
+        json!({"include_self":false,"remind_slot":true}),
+        json!({"include_self":true,"scope":"key"}),
+        json!({"scope":"first"}),
+    ] {
+        assert!(LolHost::on(&rig.with(ITEM, params), &item)
+            .unwrap()
+            .is_empty());
+    }
+    item.data["firstCompleted"] = json!(true);
+    let alias = "一二三四五六七八九十甲乙";
+    let long = rig.with(
+        ITEM,
+        json!({"delivery":"both","item_aliases":format!("3074={alias}")}),
+    );
+    let out = LolHost::on(&long, &item).unwrap();
+    let speech = said(&out);
+    assert_eq!(speech.len(), 1);
+    assert_eq!(speech[0].2, 0);
+    assert_eq!(speech[0].1, format!("你出了{alias}，调下格子"));
+    assert!(speech[0].1.chars().count() <= 20);
+    assert_eq!(speech[0].1, danmakus(&out)[0]);
+}
+
+#[test]
+fn enemy_item_copy_without_event_args_does_not_announce_an_empty_item() {
+    let host = Arc::new(LolHost::default());
+    let report = kotone_script::run_with_args(
+        &program(&rig().auto(ITEM)),
+        &Map::new(),
+        host.clone() as Arc<dyn ScriptHost>,
+        Limits::default(),
+        Cancel::default(),
+    );
+    assert!(
+        matches!(report.outcome, Outcome::Error(ref e) if e.contains("事件参数")),
+        "{report:?}"
+    );
+    assert!(host.out.lock().unwrap().is_empty());
+}
+
+#[test]
 fn old_item_choices_migrate_once_and_missing_delivery_follows_global() {
     for (whose, delivery) in [
         ("all", Some("say")),
@@ -1100,6 +1280,10 @@ fn old_item_choices_migrate_once_and_missing_delivery_follows_global() {
         let view = item.instance.unwrap();
         assert!(!view.enabled);
         assert_eq!(view.values["scope"], "key");
+        assert_eq!(view.plugin_version, "0.2.1");
+        assert_eq!(view.update.unwrap().from, ["0.2.0"]);
+        assert_eq!(view.values["remind_slot"], true);
+        assert_eq!(view.values["item_aliases"], "");
         assert_eq!(view.values["delivery"], delivery.unwrap_or("default"));
         assert_eq!(view.values["include_enemies"], true);
         assert_eq!(view.values["include_allies"], whose == "all");
@@ -1107,12 +1291,14 @@ fn old_item_choices_migrate_once_and_missing_delivery_follows_global() {
         assert!(library.changed_params()[&instance(ITEM)]
             .get("whose")
             .is_none());
-        let change = json!({"include_self": whose != "all"});
+        let change = json!({"include_self": whose != "all", "remind_slot":false});
         library
             .set_instance(&item.id, None, change.as_object())
             .unwrap();
         let reopened = AutomationLibrary::open(file).unwrap();
         let next = synced(&reopened, &on(), ITEM).instance.unwrap();
+        assert!(!next.enabled);
+        assert_eq!(next.values["remind_slot"], false);
         assert_eq!(next.values["include_self"], whose != "all");
         assert_eq!(next.values["include_allies"], whose == "all");
     }

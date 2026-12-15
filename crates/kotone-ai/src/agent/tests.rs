@@ -538,6 +538,76 @@ async fn computer_use_tools_extend_the_step_budget() {
 }
 
 #[tokio::test]
+async fn failed_tools_do_not_extend_the_step_budget() {
+    // 报错、没执行或转到后台的调用没有给这一轮带回可用的结果。
+    for (name, args) in [
+        ("automation.list", "["),
+        ("not-offered", "{}"),
+        ("moved", "{}"),
+    ] {
+        let mut model = FakeModel::new(Vec::new());
+        model.repeat = Some(reply("", vec![call("c", name, args)]));
+        let limits = AgentLimits {
+            max_steps: 2,
+            extend_on: vec![name.into()],
+            extended_steps: 5,
+            ..Default::default()
+        };
+        let result = run_with(
+            &model,
+            &FakeTools::default(),
+            Vec::new(),
+            "看看",
+            limits,
+            &CancellationToken::default(),
+        )
+        .await;
+        assert_eq!(result.stop, StopReason::StepLimit);
+        assert_eq!(model.requests().len(), 2, "{name}");
+        assert_paired(&result.history);
+    }
+}
+
+#[tokio::test]
+async fn tool_blocker_returns_the_reason_after_pairing_the_batch() {
+    let model = FakeModel::new(vec![
+        calls(
+            "",
+            vec![
+                call("c1", "fail", "{}"),
+                call("c2", "automation.list", "{}"),
+            ],
+        ),
+        text("不该接着做"),
+    ]);
+    let limits = AgentLimits {
+        tool_blocker: Some(|round| {
+            assert!(matches!(&round[0], Message::User { text,.. } if text == "看看"));
+            assert_eq!(round.len(), 4);
+            Some("需要玩家提供画面")
+        }),
+        ..Default::default()
+    };
+    let result = run_with(
+        &model,
+        &FakeTools::default(),
+        vec![Message::user("先前一轮")],
+        "看看",
+        limits,
+        &CancellationToken::default(),
+    )
+    .await;
+    assert_eq!(model.requests().len(), 1);
+    assert_eq!(
+        result.stop,
+        StopReason::Failed {
+            message: "需要玩家提供画面".into()
+        }
+    );
+    assert_paired(&result.history);
+}
+
+#[tokio::test]
 async fn consecutive_identical_tool_errors_stop_early() {
     let mut model = FakeModel::new(Vec::new());
     model.repeat = Some(reply("", vec![call("c", "fail", "{}")]));

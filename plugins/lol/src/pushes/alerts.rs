@@ -262,7 +262,7 @@ impl Alerts {
         self.judge.see(game);
         let now = Roster::of(game);
         let Some(before) = self.roster.replace(now) else {
-            self.judge.remember_items(game);
+            self.judge.remember_items(game, data);
             return Out::default();
         };
         let changes = events::changes(&before, game);
@@ -281,7 +281,7 @@ impl Alerts {
                 },
             ),
         };
-        self.judge.remember_items(game);
+        self.judge.remember_items(game, data);
         // 你阵亡了（报了 `lol.my_death`：带上这局的编号、第几次，自带的“你阵亡时”照它放卡片，一局一张、原地更新）：数一次，
         // 记下对面现在身上的装备（下一次阵亡时标出新出的）
         if out.events.iter().any(|e| e.0 == "lol.my_death") {

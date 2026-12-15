@@ -116,7 +116,8 @@
 </script>
 
 <li data-testid="plugin-automation" data-automation-id={item.id} data-plugin={view.plugin} data-enabled={view.enabled}
-  data-blocked={view.blocked ?? ""} class:opacity-60={!!view.blocked}>
+  data-blocked={view.blocked ?? ""} class:opacity-60={!!view.blocked}
+  tabindex="-1" class="focus:bg-primary/5 focus:outline-2 focus:-outline-offset-2 focus:outline-ring">
   <div class="flex items-start gap-3 px-4 py-3">
     <Switch class="mt-0.5" data-testid="plugin-automation-toggle" checked={view.enabled} disabled={busy}
       aria-label={m.auto_plugin_toggle_aria({ name })} onCheckedChange={(checked) => void toggle(checked)} />
@@ -140,6 +141,11 @@
           return m.auto_plugin_value({ label: f.label, value: shown });
         }).join(listSeparator())}</span>{/if}
       </p>
+      {#if view.update?.note.trim()}
+        <p class="m-0 mt-1 text-xs wrap-anywhere text-foreground/85" data-testid="plugin-automation-update">
+          <span class="mr-1 font-medium text-primary">{m.auto_plugin_update_label()}</span>{tr(view.update.note)}
+        </p>
+      {/if}
       {#if view.blocked}
         <p class="m-0 mt-1 text-xs text-warning" data-testid="plugin-automation-blocked">{blockedText(view)}</p>
       {/if}

@@ -2024,6 +2024,18 @@ visible_to = ["page"]
         ),
     ];
 
+    // 0.2.6 在主会话的共同规则中补上试跑核验和修改范围，逐句核对后再与历史夹具比较。
+    const PROMPT_ADDED_IN_026: &[(&str, &str)] = &[
+        (
+            "- 改自动化先核对事件字段和 params，再用代表性的参数试跑。started 只表示已启动，查 automation.runs 核对执行结果，有提醒时还要看 output.recent 的实际内容。验证前不要先关原版；试跑失败或没有证据时如实交代，不能说改好了。\n",
+            "",
+        ),
+        (
+            "- 分派任务和改设置都以玩家原话为边界。只调外观（如大小、位置）时，保留弹幕、语音、提醒范围和开关；只改叫法时保留原来的提醒对象。\n",
+            "",
+        ),
+    ];
+
     /// 第 9c 期（ADR 068 收尾删清单的 `[agent]`、`PluginText`）：她的提示词逐字节不变。夹具是改之前的代码生成的
     /// （`tests/fixtures/prompt-before-068-9c.txt`），不重新生成。
     #[test]
@@ -2055,6 +2067,7 @@ visible_to = ["page"]
             .chain(PROMPT_REWORDED_IN_11C)
             .chain(PROMPT_REWORDED_IN_PHASE1)
             .chain(PROMPT_REWORDED_IN_V02)
+            .chain(PROMPT_ADDED_IN_026)
         {
             // 夹具里几份提示词（主会话、后台）都有这一句
             assert!(now.contains(after), "{after}");

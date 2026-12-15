@@ -785,15 +785,21 @@ export async function exportDiagnostics(
   path: string,
   window: DiagnosticWindow = "all",
   includeConversations = false,
+  usageOnly = false,
+  allConversations = false,
 ): Promise<DiagnosticExportResult> {
+  const conversationScope = usageOnly || !includeConversations ? "none" : allConversations ? "all" : "window";
   return {
     reportId: "KT-MOCK",
     path: path.endsWith(".zip") ? path : `${path}.zip`,
     eventCount: 0,
-    historyCount: mock.history.length,
+    historyCount: usageOnly ? 0 : mock.history.length,
     usageCount: 3,
-    conversationCount: includeConversations ? 2 : 0,
-    includeConversations,
+    conversationCount: conversationScope === "none" ? 0 : conversationScope === "all" ? 3 : 2,
+    includeConversations: conversationScope !== "none",
+    conversationScope,
+    usageOnly,
+    usageReadErrors: false,
     window,
   };
 }

@@ -392,10 +392,14 @@ pub(super) fn defs() -> (Block, Vec<Def>) {
             },
             Def {
                 name: TOOL_DIAGNOSTICS_EXPORT,
-                description: "Export a redacted diagnostics ZIP (process events, logs and usage summary/ledger; no recognized text, audio or hotwords; optionally include redacted conversations when includeConversations=true) into <KOTONE_HOME>/exports/ and return its path.",
+                description: "Save a local ZIP to <KOTONE_HOME>/exports/ and return its path. For reimbursement only, usageOnly=true exports just the manifest, usage ledger and summary, overriding includeConversations. Regular diagnostics contain logs and device snapshots. Include conversations only on request as they may contain voice transcripts. Weeks start Monday 00:00 UTC+8. lastWeek is the previous complete week.",
                 side_effects: &["writes-files"],
                 egress: "none",
-                input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {"window": {"enum": ["24h", "7d", "all"], "default": "all"}, "includeConversations": {"type": "boolean", "default": false}}}),
+                input: json!({"type": ["object", "null"], "additionalProperties": false, "properties": {
+                    "window": {"enum": ["24h", "7d", "thisWeek", "lastWeek", "all"], "default": "all"},
+                    "includeConversations": {"type": "boolean", "default": false},
+                    "usageOnly": {"type": "boolean", "default": false}
+                }}),
                 output: open("{path, ...导出结果}"),
                 order: 33,
                 ..Def::default()

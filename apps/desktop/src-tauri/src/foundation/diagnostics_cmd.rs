@@ -9,20 +9,24 @@ pub(crate) fn ping() -> &'static str {
     "pong"
 }
 
-/// 导出不含识别文本、音频和热词的诊断 ZIP（含窗口内用量统计；可选包含脱敏后的对话记录）。`window`：24h / 7d / all。
+/// 导出诊断 ZIP 或仅含用量的凭证。勾选对话后可能包括语音转写。
 #[tauri::command]
 pub(crate) fn export_diagnostics(
     app: AppHandle,
     path: String,
     window: Option<String>,
     include_conversations: Option<bool>,
+    usage_only: Option<bool>,
+    all_conversations: Option<bool>,
 ) -> Result<diagnostics::DiagnosticExportResult, String> {
-    let window = diagnostics::DiagnosticWindow::parse(window.as_deref().unwrap_or("all"));
+    let window = diagnostics::DiagnosticWindow::parse(window.as_deref().unwrap_or("all"))?;
     diagnostics::export(
         &app,
         std::path::Path::new(&path),
         window,
         include_conversations.unwrap_or(false),
+        usage_only.unwrap_or(false),
+        all_conversations.unwrap_or(false),
     )
 }
 

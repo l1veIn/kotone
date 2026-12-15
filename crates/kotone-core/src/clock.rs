@@ -58,10 +58,12 @@ pub fn utc_now_iso_millis() -> String {
 
 /// 当前时刻往前推 `hours` 小时的 UTC 毫秒时间戳（诊断包时间窗）。
 pub fn utc_iso_millis_ago(hours: u64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let then = now.saturating_sub(std::time::Duration::from_secs(hours.saturating_mul(3600)));
+    utc_iso_millis(now_ms().saturating_sub(hours.saturating_mul(3_600_000)))
+}
+
+/// 把同一个毫秒边界用于账本、事件筛选和导出清单。
+pub fn utc_iso_millis(epoch_ms: u64) -> String {
+    let then = std::time::Duration::from_millis(epoch_ms);
     let days = (then.as_secs() / 86400) as i64;
     let secs = (then.as_secs() % 86400) as u32;
     let (y, m, d) = civil_from_days(days);

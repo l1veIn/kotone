@@ -839,7 +839,7 @@ fn frozen_events() -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// 对局中的事件和第 8b-1 期冻结的一模一样（推送删了以后插件报的事一件都不能变：自带的自动化照它们说话）；六种都有。
+/// 对局中的事件和第 8b-1 期冻结的样例逐项比对。出装字段的变更在下面单列，不重写旧样例。
 #[test]
 fn the_in_game_events_match_the_frozen_8b_snapshot() {
     let before = frozen_events();
@@ -848,8 +848,19 @@ fn the_in_game_events_match_the_frozen_8b_snapshot() {
     let old = before["events"].as_array().unwrap();
     let new = now["events"].as_array().unwrap();
     for (i, (o, n)) in old.iter().zip(new).enumerate() {
+        let mut expected = o.clone();
+        if o["kind"] == "lol.item" {
+            let id = o["data"]["itemId"].as_i64().unwrap();
+            let first = n["data"]["firstCompleted"].as_bool().unwrap();
+            assert!(!first || n["data"]["completed"] == true);
+            expected["data"]["firstCompleted"] = json!(first);
+            expected["data"]["hasActive"] = json!(matches!(id, 3140 | 3143 | 3157));
+            if id == 3140 {
+                expected["data"]["completed"] = json!(false); // 水银饰带是关键装备，但仍是小件
+            }
+        }
         assert_eq!(
-            n, o,
+            n, &expected,
             "第 {i} 件（{} {} 秒）和冻结的不一样",
             o["case"], o["frame"]
         );

@@ -207,17 +207,23 @@ export async function unloadOcr(): Promise<OcrUnloadResult> {
   return invoke<OcrUnloadResult>("unload_ocr");
 }
 
-/** 导出诊断 ZIP；包内不含录音、识别文本或热词，默认含用量统计，可选包含脱敏对话记录。 */
+/** 诊断包可附上含语音识别文字的对话。仅导出用量时始终排除对话。 */
 export async function exportDiagnostics(
   path: string,
   window: DiagnosticWindow = "all",
   includeConversations = false,
+  usageOnly = false,
+  allConversations = false,
 ): Promise<DiagnosticExportResult> {
-  if (!isTauri) return browserMock.exportDiagnostics(path, window, includeConversations);
+  const include = includeConversations && !usageOnly;
+  const all = include && allConversations;
+  if (!isTauri) return browserMock.exportDiagnostics(path, window, include, usageOnly, all);
   return invoke<DiagnosticExportResult>("export_diagnostics", {
     path,
     window,
-    includeConversations,
+    includeConversations: include,
+    usageOnly,
+    allConversations: all,
   });
 }
 

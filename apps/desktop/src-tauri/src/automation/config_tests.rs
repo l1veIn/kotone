@@ -53,7 +53,9 @@ const ENEMY_ITEM: &str = "lol.enemy-item";
 const SCOPE: &str = "automation.lol.enemy-item.scope";
 const ALLIES: &str = "automation.lol.enemy-item.include_allies";
 const ME: &str = "automation.lol.enemy-item.include_self";
+const REMIND_SLOT: &str = "automation.lol.enemy-item.remind_slot";
 const ENEMIES: &str = "automation.lol.enemy-item.include_enemies";
+const ITEM_ALIASES: &str = "automation.lol.enemy-item.item_aliases";
 const MERGE: &str = "kotone.output.speech.merge_window_ms";
 /// “对面大招好了”那一条的开关（收尾小修 11c）。
 const ULT_SWITCH: &str = "automation.lol.enemy-ult.enabled";
@@ -234,8 +236,10 @@ impl Rig {
                 "automation.lol.enemy-item.scope",
                 ALLIES,
                 ME,
+                REMIND_SLOT,
                 ENEMIES,
-                "automation.lol.enemy-item.delivery"
+                "automation.lol.enemy-item.delivery",
+                ITEM_ALIASES
             ]
         );
         if self.many {
@@ -395,7 +399,7 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(watch["value"], false);
     assert_eq!(watch["settable"], true);
     assert_eq!(watch["page"], "插件 → 英雄联盟 → 设置");
-    // 每条自动化另有一项开关（英雄联盟带十八条：含手动触发“识别海斗海克斯”），参数 16 个
+    // 每条自动化另有一项开关（英雄联盟带十八条：含手动触发“识别海斗海克斯”），参数 18 个
     let lol_entries: Vec<_> = registry
         .entries()
         .iter()
@@ -404,8 +408,8 @@ fn pushes_too_often_end_to_end_with_plugins_and_automations() {
     assert_eq!(lol_entries.iter().filter(|e| e.is_switch()).count(), 18);
     assert_eq!(
         ops::search(&registry, &settings, "", Some("automation.lol"), false).total,
-        16 + 18,
-        "开关 18 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 5 个、资源刷新提醒 1 个、对面倒了一片 1 个；加上加载时双方战绩、这局总结、选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一与识别海斗海克斯的“说选第几个”各 1 个"
+        18 + 18,
+        "开关 18 项，英雄联盟带的参数：对面大招好了 3 个、出装提醒 7 个、资源刷新提醒 1 个、对面倒了一片 1 个；加上加载时双方战绩、这局总结、选英雄时强度和出装的“告诉她”，今日胜负的“几局以上才放”，海斗三选一与识别海斗海克斯的“说选第几个”各 1 个"
     );
 
     // 3. 改两项
@@ -663,7 +667,7 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
     assert!(rows.iter().any(|r| r["kind"] == "line"), "{recent}");
     assert!(rows.iter().all(|r| r["status"] == "delivered"), "{recent}");
 
-    // 3. 照来源查那条的参数：五个，都带说明、能改；玩家的话（“出装 提醒”）也查得到；一次查同时命中三个命名空间
+    // 3. 照来源查那条的参数：七个，都带说明、能改；玩家的话（“出装 提醒”）也查得到；一次查同时命中三个命名空间
     let settings = rig.settings();
     let own = ops::search(
         &registry,
@@ -679,8 +683,10 @@ fn item_alerts_too_noisy_end_to_end_with_the_real_lol() {
             SCOPE,
             ALLIES,
             ME,
+            REMIND_SLOT,
             ENEMIES,
             "automation.lol.enemy-item.delivery",
+            ITEM_ALIASES,
             ITEM_SWITCH
         ]
     );
@@ -853,8 +859,10 @@ fn the_prompt_and_the_lol_skill_agree_on_tuning_by_params() {
         SCOPE,
         ALLIES,
         ME,
+        REMIND_SLOT,
         ENEMIES,
         "automation.lol.enemy-item.delivery",
+        ITEM_ALIASES,
         WATCH,
         "automation.lol.enemy-item.enabled",
     ] {

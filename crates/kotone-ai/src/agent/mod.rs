@@ -506,6 +506,9 @@ impl Inbox {
     }
 }
 
+/// 根据这一轮已经配对的调用和结果判断能否继续，只返回固定文字，防止把外部数据写进提示。
+pub type ToolBlocker = fn(&[Message]) -> Option<&'static str>;
+
 /// 一轮（用户一句话）的上限。
 #[derive(Debug, Clone)]
 pub struct AgentLimits {
@@ -527,7 +530,7 @@ pub struct AgentLimits {
     pub compact_tail_chars: usize,
     /// 用户一句话最多多少字。
     pub max_user_chars: usize,
-    /// 本轮调用过这些工具之后，步数与时长放宽到 `extended_steps` / `extended_duration`
+    /// 这些工具在本轮成功返回之后，步数与时长放宽到 `extended_steps` / `extended_duration`
     /// （都只放宽、不收紧；ADR 019：一边看一边操作游戏要更多步）。
     pub extend_on: Vec<String>,
     pub extended_steps: u32,
@@ -549,6 +552,8 @@ pub struct AgentLimits {
     pub max_consecutive_identical_errors: u32,
     /// 连续这么多步发起完全相同的非 `extend_on` 工具调用时提前停下，防止无意义空转烧 token；0 = 不限制。
     pub max_consecutive_identical_calls: u32,
+    /// 一批工具有报错且没人插话时，调用方可以根据本轮结果给出无法继续的原因。
+    pub tool_blocker: Option<ToolBlocker>,
 }
 
 impl Default for AgentLimits {
@@ -571,6 +576,7 @@ impl Default for AgentLimits {
             retry_empty_reply: true,
             max_consecutive_identical_errors: 3,
             max_consecutive_identical_calls: 0,
+            tool_blocker: None,
         }
     }
 }
@@ -1212,11 +1218,6 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
             }
             return StopReason::StepLimit;
         }
-        if calls.iter().any(|c| limits.extend_on.contains(&c.name)) {
-            max_steps = max_steps.max(limits.extended_steps);
-            deadline = deadline.max(started + limits.extended_duration);
-        }
-
         let mut interrupted: Option<StopReason> = None;
         let mut steered = false;
         let mut any_tool_error = false;
@@ -1281,6 +1282,9 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
             };
             if outcome.is_error {
                 any_tool_error = true;
+            } else if !outcome.background && limits.extend_on.contains(&call.name) {
+                max_steps = max_steps.max(limits.extended_steps);
+                deadline = deadline.max(started + limits.extended_duration);
             }
             stop_here &= !outcome.is_error
                 && (limits.stop_after.contains(&call.name)
@@ -1329,6 +1333,17 @@ async fn run_inner<M: ModelClient, T: ToolPort>(
             consecutive_same_calls = 0;
             consecutive_same_errors = 0;
         } else {
+            if let Some(check) = limits.tool_blocker.filter(|_| any_tool_error) {
+                let start = history
+                    .iter()
+                    .rposition(|m| matches!(m, Message::User { .. }))
+                    .unwrap_or(0);
+                if let Some(message) = check(&history[start..]) {
+                    return StopReason::Failed {
+                        message: message.into(),
+                    };
+                }
+            }
             let sig = step_call_signature(&calls);
             if last_call_sig.as_ref() == Some(&sig) {
                 consecutive_same_calls += 1;

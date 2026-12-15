@@ -93,6 +93,14 @@ pub struct PluginDependency {
     pub enabled: bool,
 }
 
+/// 只给这一条自带自动化的改动说明。from 是可提示的副本来源版本，不能凭插件版本变化推断每条都变了。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationUpdate {
+    pub from: Vec<String>,
+    pub note: String,
+}
+
 /// 读好、查过的一条插件自带自动化（还没和事件目录对过：事件名由宿主按合并后的目录再查，[`crate::triggers::validate_trigger`]）。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +109,8 @@ pub struct Bundled {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<AutomationUpdate>,
     /// 事件触发或状态条件触发（ADR 075 第 3 期；`enabled` 一律 true；开不开看实例）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<Trigger>,
@@ -134,6 +144,8 @@ struct Header {
     name: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    update: Option<AutomationUpdate>,
     #[serde(default)]
     on: Option<OnDecl>,
     #[serde(default)]
@@ -364,6 +376,16 @@ pub fn parse(
     if chars(&description) > MAX_DESCRIPTION_CHARS {
         return Err(format!("description 最多 {MAX_DESCRIPTION_CHARS} 个字"));
     }
+    if let Some(update) = &header.update {
+        if update.from.is_empty() || update.from.iter().any(|v| blank(v) || v.trim() != v) {
+            return Err("update.from 要列出适用的旧插件版本".into());
+        }
+        if blank(&update.note) || chars(&update.note) > MAX_DESCRIPTION_CHARS {
+            return Err(format!(
+                "update.note 要写改动说明，最多 {MAX_DESCRIPTION_CHARS} 个字"
+            ));
+        }
+    }
     if let Some(key) = header
         .hotkey
         .as_ref()
@@ -435,6 +457,7 @@ pub fn parse(
         id: header.id,
         name,
         description,
+        update: header.update,
         on,
         schedule,
         hotkey: header.hotkey,
@@ -851,6 +874,8 @@ pub struct InstanceView {
     pub plugin_name: String,
     pub automation: String,
     pub plugin_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<AutomationUpdate>,
     pub enabled: bool,
     /// 现在为什么不跑（插件关着、要等授权）；None = 开着就会跑。
     #[serde(skip_serializing_if = "Option::is_none")]

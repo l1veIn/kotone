@@ -702,6 +702,7 @@ fn materialize(bundle: &PluginBundle, bundled: &Bundled, instance: &Instance) ->
             plugin_name: bundle.name.clone(),
             automation: bundled.id.clone(),
             plugin_version: bundle.version.clone(),
+            update: bundled.update.clone(),
             enabled: instance.enabled,
             blocked: bundle.blocked.clone(),
             fields: bundled.params.clone(),

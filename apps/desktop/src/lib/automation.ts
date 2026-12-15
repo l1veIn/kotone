@@ -188,6 +188,8 @@ export interface AutomationInstance {
   changed: string[];
   /** 插件升级后重置了哪些参数（`params` 是参数的名字）：那一条上写一行字，再调参数就没了。 */
   notice?: { version: string; params: string[] } | null;
+  /** 原版的更新说明。from 列出需提醒其副本的插件版本。 */
+  update?: { from: string[]; note: string } | null;
   hotkey?: { press: "tap" | "hold" } | null;
   defaultEnabled: boolean;
   /** 依赖的其他插件及其安装 / 开启状态。 */
@@ -483,12 +485,16 @@ const previewTemplates: AutomationTemplate[] = [
 
 /** 测试和演示可以在页面加载前放 `window.__kotoneAutomationSeed`（`[{name, source, createdBy?, description?}]`）：当作她或
  * 外部 Agent 存的（默认 companion），加在示例数据后面。 */
-type PreviewSeed = { name: string; source: string; createdBy?: Automation["createdBy"]; description?: string; on?: Trigger; renamedIn?: string };
+type PreviewSeed = {
+  name: string; source: string; createdBy?: Automation["createdBy"]; description?: string;
+  on?: Trigger; renamedIn?: string; forkedFrom?: ForkedFrom;
+};
 const seeds = typeof window === "undefined" ? undefined : (window as unknown as { __kotoneAutomationSeed?: PreviewSeed[] }).__kotoneAutomationSeed;
 previewAutomations = [...previewAutomations, ...(Array.isArray(seeds) ? seeds : []).map((seed, index): PreviewAutomation => ({
   id: `preview-seed-${index + 1}`, name: seed.name, description: seed.description ?? "", createdBy: seed.createdBy ?? "companion",
   createdAtMs: t0, updatedAtMs: t0, params: [], action: { kind: "program", source: seed.source }, ...previewUses(seed.source),
   on: seed.on ?? null, ...(seed.renamedIn ? { renamedIn: seed.renamedIn } : {}),
+  ...(seed.forkedFrom ? { forkedFrom: seed.forkedFrom } : {}),
 }))];
 
 /** 测试和演示可以在页面加载前放 `window.__kotonePluginAutomationSeed`（后端 `automation_get` 给的插件带的自动化，带

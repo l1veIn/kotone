@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundledInstance } from "./bundledInstance.cjs";
 import { screenshot } from "./screenshot.cjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -26,11 +27,12 @@ const HELLO = {
 };
 // i18n-ignore-end
 
-async function seed(page: Page, instances: unknown[]) {
-  await page.addInitScript(({ servers, instances }) => {
+async function seed(page: Page, instances: unknown[], copies: unknown[] = []) {
+  await page.addInitScript(({ servers, instances, copies }) => {
     (window as unknown as Record<string, unknown>).__kotoneMcpSeed = servers;
     (window as unknown as Record<string, unknown>).__kotonePluginAutomationSeed = instances;
-  }, { servers: [HELLO], instances });
+    (window as unknown as Record<string, unknown>).__kotoneAutomationSeed = copies;
+  }, { servers: [HELLO], instances, copies });
   await page.setViewportSize({ width: 1180, height: 1000 });
 }
 
@@ -126,7 +128,66 @@ test("editing its source makes an ordinary copy that no longer follows the plugi
   const copy = automation.locator('[data-testid="automation-item"]').filter({ hasText: "打完招呼告诉你一声" });
   await expect(copy).toHaveCount(1);
   await expect(copy.getByTestId("automation-item-forked")).toHaveText("不再跟着插件更新");
+  await expect(copy.getByTestId("automation-item-update")).toHaveCount(0);
+  await expect(item.getByTestId("plugin-automation-update")).toHaveCount(0);
   await expect(item).toHaveAttribute("data-enabled", "false");
+});
+
+test("only an exact source and declared older plugin version get an update notice", async ({ page }) => {
+  const item = structuredClone(SAMPLE);
+  const note = "可以只在聊天记录里显示。";
+  item.instance.pluginVersion = "0.2.1";
+  item.instance.update = { from: ["0.2.0", "0.2.1"], note };
+  const origin = { plugin: "hello", automation: "greet-aloud", pluginVersion: "0.2.0" };
+  const copy = { name: item.name, source: item.action.source };
+  await seed(page, [item], [
+    { ...copy, name: "我的招呼", forkedFrom: origin },
+    { ...copy, forkedFrom: { ...origin, plugin: "hello-other" } },
+    { ...copy, forkedFrom: { ...origin, automation: "greet" } },
+    { ...copy, forkedFrom: { ...origin, pluginVersion: "0.2.1" } },
+    { ...copy, forkedFrom: { ...origin, pluginVersion: "0.1.0" } },
+    copy, // 同名、同源码的独立规则没有复制记录，不能推测关联。
+  ]);
+  const automation = await openLibrary(page);
+  await expect(automation.getByTestId("automation-item-forked")).toHaveCount(5);
+  await expect(automation.getByTestId("automation-item-update")).toHaveCount(1);
+  const notice = automation.getByTestId("automation-item").filter({ hasText: "我的招呼" }).getByTestId("automation-item-update");
+  await expect(notice).toContainText("原版有更新（插件 0.2.1）");
+  await expect(notice).toContainText(note);
+  await expect(notice).toContainText("可以继续用副本");
+  await expect(notice).toContainText("先关闭副本");
+  await expect(notice.getByRole("button", { name: "查看原版" })).toBeVisible();
+  await openPluginSettings(page);
+  await expect(page.getByTestId("plugin-automations").getByTestId("plugin-automation-update")).toContainText(note);
+});
+
+test("viewing the localized item alert update finds the disabled original without enabling it", async ({ page }) => {
+  const item = bundledInstance(join(repo, "plugins", "lol", "automations", "enemy-item.luau"),
+    { id: "lol", name: "英雄联盟", version: "0.2.1" }, { enabled: false });
+  await page.addInitScript(() => localStorage.setItem("PARAGLIDE_LOCALE", "en"));
+  await seed(page, [item], [{
+    name: "My custom build", source: 'line("custom")',
+    forkedFrom: { plugin: "lol", automation: "enemy-item", pluginVersion: "0.2.0" },
+  }]);
+  const automation = await openLibrary(page);
+  const original = automation.locator('[data-testid="plugin-automation"][data-automation-id="lol.enemy-item"]');
+  const originalNote = original.getByTestId("plugin-automation-update");
+  await expect(original).toHaveAttribute("data-enabled", "false");
+  await expect(originalNote).toContainText("custom nicknames");
+  await automation.getByTestId("automation-filter-mine").click();
+  await automation.getByTestId("automation-rules-search").fill("My custom build");
+  await expect(original).toHaveCount(0);
+  const notice = automation.getByTestId("automation-item-update");
+  await expect(notice).toContainText("Item alerts");
+  await expect(notice).toContainText("custom nicknames");
+  await expect(notice).toContainText("turn off your copy");
+  await notice.getByRole("button", { name: "View original" }).click();
+  await expect(original).toBeFocused();
+  await expect(originalNote).toBeInViewport();
+  await expect(original.getByTestId("plugin-automation-toggle")).not.toBeChecked();
+  await expect(original).toHaveAttribute("data-enabled", "false");
+  await expect(automation.getByTestId("automation-editor")).toHaveCount(0);
+  await expect(automation.getByTestId("automation-item").filter({ hasText: "My custom build" })).toHaveCount(1);
 });
 
 test("a reset after an upgrade and a third-party plugin that still needs permission each get a line", async ({ page }) => {

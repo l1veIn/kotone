@@ -16,7 +16,7 @@ kotone = ">=0.2"
 bridge_api = 1
 id = "lol"
 name = "英雄联盟"
-version = "0.2.0"
+version = "0.2.1"
 description = "这局 10 个人的战绩、任何人的战绩、记对面交的召唤师技能；英雄的强度、克制、出装和海斗海克斯"
 # 插件开着就一直跑：后台每 2 秒看一次客户端（客户端没开时 5 秒），选英雄、进加载、对局里的事要它一直盯着（和以前一样）
 activation = "always"
@@ -295,7 +295,7 @@ schema = { type = "object", properties = { team = { type = "string", description
 name = "lol.item"
 label = "有人出了关键装备 / 成装"
 needs = ["client"]
-schema = { type = "object", properties = { team = { type = "string", description = "哪一边：ally（我方，含自己）/ enemy（对面）" }, champion = { type = "string", description = "英雄" }, itemId = { type = "integer", description = "装备 id（局内接口原样，海斗的装备前面多两位）" }, item = { type = "string", description = "装备的名字" }, me = { type = "boolean", description = "是不是自己" }, kind = { type = "string", description = "哪种：completed（一件新的成装）/ key（关键装备：复活甲、中娅、水银、女妖、巨蛇之牙）/ grievous（身上第一次有了带重伤的装备，小件也算）" }, completed = { type = "boolean", description = "是不是成装（不再合成别的、总价 2000 以上；关键装备、重伤的也可能是）" }, itemShort = { type = "string", description = "这件装备的简称（“无尽”“中娅”，插件自带的表，没有是空的）" }, alias = { type = "string", description = "英雄的英文 id" }, championNickname = { type = "string", description = "这个英雄的外号（插件自带的英雄外号表，远距离大招、关键等级的英雄才有，没有是空的；不是玩家名）" }, frame = { type = "integer", description = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）" }, seq = { type = "integer", description = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑" } }, required = ["team", "champion", "itemId", "item", "me", "kind", "completed", "itemShort", "alias", "championNickname", "frame"] }
+schema = { type = "object", properties = { team = { type = "string", description = "哪一边：ally（我方，含自己）/ enemy（对面）" }, champion = { type = "string", description = "英雄" }, itemId = { type = "integer", description = "装备 id（局内接口原样，海斗的装备前面多两位）" }, item = { type = "string", description = "装备的名字" }, me = { type = "boolean", description = "是不是自己" }, kind = { type = "string", description = "哪种：completed（一件新的成装）/ key（关键装备：复活甲、中娅、水银、女妖、巨蛇之牙）/ grievous（身上第一次有了带重伤的装备，小件也算）" }, completed = { type = "boolean", description = "是不是成装（不再合成别的、总价 2000 以上；关键装备、重伤的也可能是）" }, firstCompleted = { type = "boolean", description = "是否为这位英雄本局的第一件成装（同一帧买下多件只标一件，接入时已有的不补报）" }, hasActive = { type = "boolean", description = "这件装备是否有可手动使用的主动效果，不表示冷却已结束" }, itemShort = { type = "string", description = "这件装备的简称（“无尽”“中娅”，插件自带的表，没有是空的）" }, alias = { type = "string", description = "英雄的英文 id" }, championNickname = { type = "string", description = "这个英雄的外号（插件自带的英雄外号表，远距离大招、关键等级的英雄才有，没有是空的；不是玩家名）" }, frame = { type = "integer", description = "同一次判断（同一份局内数据）的事件一样：这一份的游戏时间取整（秒）。同一帧的几件是同一次判断（一人一件）" }, seq = { type = "integer", description = "这局第几件这种事（从 1 数，换一局从头数）：自带的自动化照它在几种说法里轮着挑" } }, required = ["team", "champion", "itemId", "item", "me", "kind", "completed", "itemShort", "alias", "championNickname", "frame"] }
 
 # 技能转好、资源快刷、对面阵亡（ADR 068 第 8a 期）：和以前的推送“技能转好”“资源快刷了”“对面阵亡”同一个判断，在报等级、装备的同一处
 # 报；只放事实，说法归自带的自动化（8b-1）

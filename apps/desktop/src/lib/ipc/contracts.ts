@@ -927,10 +927,13 @@ export interface DiagnosticExportResult {
   usageCount: number;
   conversationCount: number;
   includeConversations: boolean;
-  window: "24h" | "7d" | "all";
+  conversationScope: "none" | "window" | "all";
+  usageOnly: boolean;
+  usageReadErrors: boolean;
+  window: DiagnosticWindow;
 }
 
-export type DiagnosticWindow = "24h" | "7d" | "all";
+export type DiagnosticWindow = "24h" | "7d" | "thisWeek" | "lastWeek" | "all";
 
 // ---------- 热键录入捕获（ADR-006） ----------
 

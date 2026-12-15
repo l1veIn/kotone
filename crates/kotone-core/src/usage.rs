@@ -332,19 +332,34 @@ impl UsageLedger {
 
     /// 读出 `since_ms` 之后的记录（含旧档）。坏行跳过。
     pub fn read_since(&self, since_ms: u64) -> Vec<UsageRecord> {
+        self.read_window(since_ms, None).0
+    }
+
+    /// [since_ms, end_ms) 内仍保留的记录，以及是否遇到读档错误或坏行。
+    /// 缺少归档是正常情况。读成功也不能证明更早的记录从未被轮转清理。
+    pub fn read_window(&self, since_ms: u64, end_ms: Option<u64>) -> (Vec<UsageRecord>, bool) {
         let _guard = self.lock.lock().unwrap();
         let mut out = Vec::new();
+        let mut read_errors = false;
         for path in [self.path.with_extension("1.jsonl"), self.path.clone()] {
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(err) => {
+                    read_errors |= err.kind() != std::io::ErrorKind::NotFound;
+                    continue;
+                }
             };
-            out.extend(
-                text.lines()
-                    .filter_map(|line| serde_json::from_str::<UsageRecord>(line).ok())
-                    .filter(|r| r.at_ms >= since_ms),
-            );
+            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                match serde_json::from_str::<UsageRecord>(line) {
+                    Ok(r) if r.at_ms >= since_ms && end_ms.map_or(true, |end| r.at_ms < end) => {
+                        out.push(r)
+                    }
+                    Ok(_) => {}
+                    Err(_) => read_errors = true,
+                }
+            }
         }
-        out
+        (out, read_errors)
     }
 }
 

@@ -36,4 +36,8 @@ Each plugin can be turned off on its card under Plugins; data switches are in th
 - **CS2** (on by default) and **Genshin Impact** (off by default) talk only to programs on this computer: CS2's Game State Integration on `127.0.0.1`, and the BetterGI you installed.
 - **Third-party plugins** (MCP servers you add). After you trust one, Kotone runs the program you saw or connects to the address you saw, and sends it the arguments of the tools you, she or your automations call. What that program or server does with the data is up to its author and its own terms; Kotone does not control it. Their results are treated as untrusted data, used only inside Kotone, and not forwarded to external Agents.
 
+Usage-only exports contain the report manifest, an itemized usage ledger and estimated costs. These files include timestamps, model, source and conversation identifiers. They exclude chat text, device snapshots and logs.
+
+Conversations are off by default. When you check the box in Settings, the default scope is **all conversation history still stored on this device**, including conversations outside the period selected for usage and logs. You can limit conversations to that period before exporting. Either option can include typed messages, voice transcripts, replies, alerts and background task records. Attachments, tool arguments, raw tool results, hidden reasoning and context summaries are removed. Review the remaining text for personal information before sharing.
+
 See [diagnostics](docs/diagnostics.md) for diagnostic contents.

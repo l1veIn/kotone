@@ -66,6 +66,7 @@ export function bundledInstance(file: string, plugin: { id: string; name: string
       ...base.instance,
       plugin: plugin.id, pluginName: plugin.name, automation: id, pluginVersion: plugin.version,
       enabled, defaultEnabled: header.default_enabled === true,
+      ...(header.update ? { update: header.update } : {}),
       ...(hotkey ? { hotkey: { press: hotkey.press ?? "tap", ...(hotkey.default_key ? { defaultKey: hotkey.default_key } : {}) } } : {}),
       fields: params.map((p) => ({ key: `automation.${plugin.id}.${id}.${p.id}`, kind: p.type, label: p.label, description: p.description ?? "",
         ...pick(p, ["options", "min", "max", "default"]), required: false, common: true })),

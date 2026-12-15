@@ -1,8 +1,6 @@
 //! 脱敏诊断包导出。
 //!
-//! 包内只放白名单环境信息、模型状态、历史元数据、结构化流程事件和脱敏日志。
-//! 不复制 config.json / profiles / history 原文 / wav，避免识别文本、热词、音频、
-//! 下载代理与本机路径意外外泄。
+//! 用量凭证只含清单与用量。诊断包附加本机快照和日志，勾选对话后还可能包含语音转写。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,10 +12,9 @@ use super::hearing::HearingManager;
 use super::hotkey::HotkeyManager;
 use crate::SharedState;
 
-const PACKAGE_SCHEMA_VERSION: u32 = 4;
+const PACKAGE_SCHEMA_VERSION: u32 = 5;
 const MAX_PROCESS_EVENTS: usize = 20_000;
 const MAX_HISTORY_RECORDS: usize = 50;
-const MAX_EXPORT_CONVERSATIONS: usize = 100;
 const MAX_LOG_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -30,6 +27,9 @@ pub struct DiagnosticExportResult {
     pub usage_count: usize,
     pub conversation_count: usize,
     pub include_conversations: bool,
+    pub conversation_scope: ConversationScope,
+    pub usage_only: bool,
+    pub usage_read_errors: bool,
     pub window: String,
 }
 
@@ -39,49 +39,94 @@ pub enum DiagnosticWindow {
     Hours24,
     #[serde(rename = "7d")]
     Days7,
+    #[serde(rename = "thisWeek")]
+    ThisWeek,
+    #[serde(rename = "lastWeek")]
+    LastWeek,
     #[serde(rename = "all")]
     All,
 }
 
 impl DiagnosticWindow {
-    pub fn parse(raw: &str) -> Self {
-        match raw {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        Ok(match raw {
             "24h" => Self::Hours24,
             "7d" => Self::Days7,
-            _ => Self::All,
-        }
+            "thisWeek" => Self::ThisWeek,
+            "lastWeek" => Self::LastWeek,
+            "all" => Self::All,
+            _ => return Err("无法识别导出时间范围".into()),
+        })
     }
 
     fn as_str(self) -> &'static str {
         match self {
             Self::Hours24 => "24h",
             Self::Days7 => "7d",
+            Self::ThisWeek => "thisWeek",
+            Self::LastWeek => "lastWeek",
             Self::All => "all",
         }
     }
 
-    fn cutoff_iso(self) -> Option<String> {
-        match self {
-            Self::Hours24 => Some(kotone_core::clock::utc_iso_millis_ago(24)),
-            Self::Days7 => Some(kotone_core::clock::utc_iso_millis_ago(24 * 7)),
+    fn range(self, now: u64) -> ExportRange {
+        const DAY: u64 = 86_400_000;
+        const WEEK: u64 = 7 * DAY;
+        // Unix 纪元当天是周四。周界固定为北京时间周一零点，与机器本地时区无关。
+        let offset = 3 * DAY + 8 * 3_600_000;
+        let monday = now.saturating_sub((now % WEEK + offset) % WEEK);
+        let start = match self {
+            Self::Hours24 => Some(now.saturating_sub(DAY)),
+            Self::Days7 => Some(now.saturating_sub(WEEK)),
+            Self::ThisWeek => Some(monday),
+            Self::LastWeek => Some(monday.saturating_sub(WEEK)),
             Self::All => None,
+        };
+        ExportRange {
+            start,
+            end: if self == Self::LastWeek { monday } else { now },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExportRange {
+    start: Option<u64>,
+    end: u64,
+}
+
+/// 会话范围独立于账本与日志。只有显示过“全部历史”说明的界面才传 all_conversations。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConversationScope {
+    None,
+    Window,
+    All,
+}
+
+impl ConversationScope {
+    fn for_export(include: bool, all: bool, usage_only: bool) -> Self {
+        if usage_only || !include {
+            Self::None
+        } else if all {
+            Self::All
+        } else {
+            Self::Window
         }
     }
 
-    fn cutoff_unix_secs(self) -> Option<u64> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+    fn range(self, selected: ExportRange, now: u64) -> Option<ExportRange> {
         match self {
-            Self::Hours24 => Some(now.saturating_sub(24 * 3600)),
-            Self::Days7 => Some(now.saturating_sub(7 * 24 * 3600)),
-            Self::All => None,
+            Self::None => None,
+            Self::Window => Some(selected),
+            Self::All => Some(DiagnosticWindow::All.range(now)),
         }
     }
+}
 
-    fn cutoff_unix_ms(self) -> Option<u64> {
-        self.cutoff_unix_secs().map(|s| s.saturating_mul(1000))
+impl ExportRange {
+    fn contains(self, ms: u64) -> bool {
+        ms >= self.start.unwrap_or(0) && ms < self.end
     }
 }
 
@@ -95,6 +140,10 @@ struct Manifest<'a> {
     window: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     window_start_iso: Option<String>,
+    window_end_iso: String,
+    conversation_scope: ConversationScope,
+    usage_only: bool,
+    usage_read_errors: bool,
     contains_recognition_text: bool,
     contains_audio: bool,
     contains_hotwords: bool,
@@ -216,11 +265,69 @@ pub fn export(
     requested_path: &Path,
     window: DiagnosticWindow,
     include_conversations: bool,
+    usage_only: bool,
+    all_conversations: bool,
 ) -> Result<DiagnosticExportResult, String> {
+    use kotone_core::clock::utc_iso_millis;
     let path = with_zip_extension(requested_path);
     let app_version = app.package_info().version.to_string();
     let report_id = format!("KT-{}", kotone_core::clock::new_session_id());
-    let generated_at = kotone_core::clock::utc_now_iso();
+    let now = kotone_core::clock::now_ms();
+    let range = window.range(now);
+    let cutoff_iso = range.start.map(utc_iso_millis);
+    let end_iso = utc_iso_millis(range.end);
+    let conversation_scope =
+        ConversationScope::for_export(include_conversations, all_conversations, usage_only);
+    let include_conversations = conversation_scope != ConversationScope::None;
+    // 和写入共用同一本账的锁，避免在读完旧档、尚未读取主文件时发生轮转。
+    let ledger = kotone_core::usage::global().ok_or("用量账本尚未就绪，请稍后再试")?;
+    let (usage_records, usage_read_errors) =
+        ledger.read_window(range.start.unwrap_or(0), Some(range.end));
+    let saved_ids: std::collections::HashSet<String> = crate::automation::saved_list(app)
+        .into_iter()
+        .map(|a| a.id)
+        .collect();
+    let usage_summary =
+        kotone_core::usage::summarize_window(&usage_records, window.as_str(), range.start, |id| {
+            saved_ids.contains(id)
+        });
+    let mut manifest = Manifest {
+        schema_version: PACKAGE_SCHEMA_VERSION,
+        report_id: &report_id,
+        generated_at: utc_iso_millis(now),
+        app_version: &app_version,
+        window: window.as_str(),
+        window_start_iso: cutoff_iso.clone(),
+        window_end_iso: end_iso.clone(),
+        conversation_scope,
+        usage_only,
+        usage_read_errors,
+        contains_recognition_text: include_conversations,
+        contains_audio: false,
+        contains_hotwords: false,
+        contains_usage: true,
+        contains_conversations: include_conversations,
+        usage_record_count: usage_records.len(),
+        conversation_count: 0,
+    };
+    let mut result = DiagnosticExportResult {
+        report_id: report_id.clone(),
+        path: path.to_string_lossy().into_owned(),
+        event_count: 0,
+        history_count: 0,
+        usage_count: usage_records.len(),
+        conversation_count: 0,
+        include_conversations,
+        conversation_scope,
+        usage_only,
+        usage_read_errors,
+        window: window.as_str().to_string(),
+    };
+    if usage_only {
+        let entries = usage_entries(&manifest, &usage_summary, &usage_records)?;
+        write_zip(&path, &entries)?;
+        return Ok(result);
+    }
 
     let shared = app.state::<SharedState>();
     let settings = shared.settings.read().unwrap().clone();
@@ -301,8 +408,6 @@ pub fn export(
         })
         .collect();
 
-    let cutoff_iso = window.cutoff_iso();
-    let cutoff_iso_hist = cutoff_iso.clone();
     // 识别记录（ADR 070 第 1 期搬进语音输入插件，在插件的数据目录里）：照旧只拿元数据
     let history: Vec<HistoryMetadata> = kotone_plugin_voice_input::records::list_in(
         &kotone_plugin_voice_input::records::records_dir(
@@ -314,12 +419,9 @@ pub fn export(
     )
     .unwrap_or_default()
     .into_iter()
-    .filter(|record| match cutoff_iso_hist.as_deref() {
-        Some(cutoff) => {
-            kotone_core::process_log::normalize_iso(&record.ts)
-                >= kotone_core::process_log::normalize_iso(cutoff)
-        }
-        None => true,
+    .filter(|record| {
+        let time = kotone_core::process_log::normalize_iso(&record.ts);
+        time < end_iso && cutoff_iso.as_ref().map_or(true, |start| time >= *start)
     })
     .take(MAX_HISTORY_RECORDS)
     .map(|record| HistoryMetadata {
@@ -338,31 +440,21 @@ pub fn export(
     })
     .collect();
 
-    let process_events =
-        kotone_core::process_log::list_since(cutoff_iso.as_deref(), MAX_PROCESS_EVENTS);
+    let mut process_events =
+        kotone_core::process_log::list_since(cutoff_iso.as_deref(), usize::MAX);
+    process_events
+        .retain(|event| kotone_core::process_log::normalize_iso(&event.timestamp) < end_iso);
+    process_events.drain(..process_events.len().saturating_sub(MAX_PROCESS_EVENTS));
     let events_csv = kotone_core::process_log::to_pm4py_csv(&process_events, &app_version);
-    let sanitized_log = read_sanitized_log(window.cutoff_unix_secs());
+    let sanitized_log = read_sanitized_log(range);
 
-    // 用量账本只含 token / 字数 / 时长 / 估算费用 / 模型与对话 id，不含任何内容，默认随诊断包导出。
-    let cutoff_ms = window.cutoff_unix_ms();
-    let usage_records =
-        kotone_core::usage::UsageLedger::new(kotone_core::usage::UsageLedger::default_path())
-            .read_since(cutoff_ms.unwrap_or(0));
-    let saved_ids: std::collections::HashSet<String> = crate::automation::saved_list(app)
-        .into_iter()
-        .map(|a| a.id)
-        .collect();
-    let usage_summary =
-        kotone_core::usage::summarize_window(&usage_records, window.as_str(), cutoff_ms, |id| {
-            saved_ids.contains(id)
-        });
-    let usage_jsonl = serialize_usage_jsonl(&usage_records);
-
-    // 勾选“包含琴音对话记录”时，按时间窗口导出脱敏后的主对话与子代理对话（已去掉截图、掩码本机路径与常见 Key）。
-    let (conversation_count, conversation_entries) = if include_conversations {
+    // 即使账本选择了上个完整周，玩家也可以附上截至导出时的全部历史，包括本周的会话。
+    let (conversation_count, conversation_entries) = if let Some(chat_range) =
+        conversation_scope.range(range, now)
+    {
         let agent_dir = kotone_core::settings::kotone_dir().join("agent");
         match kotone_ai::agent::store::ConversationStore::open(&agent_dir) {
-            Ok(store) => collect_conversation_entries(&store, cutoff_ms)?,
+            Ok(store) => collect_conversation_entries(&store, chat_range)?,
             Err(e) => {
                 kotone_core::log::log(&format!("diagnostics: open conversation store failed: {e}"));
                 (0, Vec::new())
@@ -372,31 +464,19 @@ pub fn export(
         (0, Vec::new())
     };
 
-    let manifest = Manifest {
-        schema_version: PACKAGE_SCHEMA_VERSION,
-        report_id: &report_id,
-        generated_at,
-        app_version: &app_version,
-        window: window.as_str(),
-        window_start_iso: cutoff_iso,
-        contains_recognition_text: false,
-        contains_audio: false,
-        contains_hotwords: false,
-        contains_usage: true,
-        contains_conversations: include_conversations,
-        usage_record_count: usage_records.len(),
-        conversation_count,
-    };
+    manifest.conversation_count = conversation_count;
+    manifest.contains_conversations = conversation_count > 0;
+    manifest.contains_recognition_text = conversation_count > 0;
 
     // 插件桥管的插件（ADR 065：状态、数据源、状态快照、日志最后几行，清单 redact 的键已换成 ***）；没有插件时不加这个文件
-    let plugin_host = crate::plugins::host::diagnostics(window.cutoff_unix_secs())
+    // 插件状态只有当前快照，不能把本周的插件日志带进上周的诊断。
+    let plugin_host = (window != DiagnosticWindow::LastWeek)
+        .then(|| crate::plugins::host::diagnostics(range.start.map(|ms| ms / 1000)))
+        .flatten()
         .map(|value| pretty_json(&value, "序列化插件状态"))
         .transpose()?;
-    let mut entries: Vec<(String, String)> = vec![
-        (
-            "manifest.json".into(),
-            pretty_json(&manifest, "序列化诊断包清单")?,
-        ),
+    let mut entries = usage_entries(&manifest, &usage_summary, &usage_records)?;
+    entries.extend([
         (
             "environment.json".into(),
             pretty_json(&environment, "序列化环境信息")?,
@@ -413,34 +493,23 @@ pub fn export(
             "history-metadata.json".into(),
             pretty_json(&history, "序列化历史元数据")?,
         ),
-        (
-            "usage-summary.json".into(),
-            pretty_json(&usage_summary, "序列化用量汇总")?,
-        ),
-        ("usage.jsonl".into(), usage_jsonl),
         ("events.csv".into(), events_csv),
         ("kotone.log".into(), sanitized_log),
         (
             "README.txt".into(),
-            package_readme(&report_id, include_conversations),
+            package_readme(&report_id, conversation_scope),
         ),
-    ];
+    ]);
     if let Some(plugin_host) = plugin_host {
         entries.push(("plugin-host.json".into(), plugin_host));
     }
     entries.extend(conversation_entries);
     write_zip(&path, &entries)?;
 
-    Ok(DiagnosticExportResult {
-        report_id,
-        path: path.to_string_lossy().into_owned(),
-        event_count: process_events.len(),
-        history_count: history.len(),
-        usage_count: usage_records.len(),
-        conversation_count,
-        include_conversations,
-        window: window.as_str().to_string(),
-    })
+    result.event_count = process_events.len();
+    result.history_count = history.len();
+    result.conversation_count = conversation_count;
+    Ok(result)
 }
 
 pub fn clear(app: &AppHandle, stop_recording: bool) -> Result<(), String> {
@@ -473,15 +542,27 @@ fn write_zip(path: &Path, entries: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
-fn serialize_usage_jsonl(records: &[kotone_core::usage::UsageRecord]) -> String {
+fn usage_entries(
+    manifest: &Manifest<'_>,
+    summary: &kotone_core::usage::WindowUsageSummary,
+    records: &[kotone_core::usage::UsageRecord],
+) -> Result<Vec<(String, String)>, String> {
     let mut out = String::new();
     for r in records {
-        if let Ok(line) = serde_json::to_string(r) {
-            out.push_str(&line);
-            out.push('\n');
-        }
+        out.push_str(&serde_json::to_string(r).map_err(|e| format!("序列化用量记录失败：{e}"))?);
+        out.push('\n');
     }
-    out
+    Ok(vec![
+        (
+            "manifest.json".into(),
+            pretty_json(&manifest, "序列化诊断包清单")?,
+        ),
+        (
+            "usage-summary.json".into(),
+            pretty_json(&summary, "序列化用量汇总")?,
+        ),
+        ("usage.jsonl".into(), out),
+    ])
 }
 
 #[derive(serde::Serialize)]
@@ -507,103 +588,111 @@ struct ExportedConversationSummary {
 
 fn collect_conversation_entries(
     store: &kotone_ai::agent::store::ConversationStore,
-    cutoff_ms: Option<u64>,
+    range: ExportRange,
 ) -> Result<(usize, Vec<(String, String)>), String> {
-    use std::collections::HashSet;
+    use kotone_ai::agent::store::Conversation;
+    use std::collections::{HashMap, HashSet};
 
     let summaries = store.list();
-    let active_parents: HashSet<String> = summaries
-        .iter()
-        .filter(|s| cutoff_ms.map_or(true, |c| s.updated_at_ms >= c))
-        .filter_map(|s| s.parent.clone())
-        .collect();
-
-    let main_ids: Vec<String> = summaries
-        .iter()
-        .filter(|s| s.parent.is_none())
-        .filter(|s| {
-            cutoff_ms.map_or(true, |c| s.updated_at_ms >= c) || active_parents.contains(&s.id)
-        })
-        .take(MAX_EXPORT_CONVERSATIONS)
-        .map(|s| s.id.clone())
-        .collect();
-
-    let main_id_set: HashSet<&str> = main_ids.iter().map(String::as_str).collect();
-    let mut ordered_ids: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-
-    for main_id in &main_ids {
-        if seen.insert(main_id.clone()) {
-            ordered_ids.push(main_id.clone());
-        }
-        for sub in store.load_subagents(main_id) {
-            if seen.insert(sub.conversation_id.clone()) {
-                ordered_ids.push(sub.conversation_id);
-            }
-        }
-    }
+    let mut children = HashMap::<&str, Vec<&str>>::new();
     for s in &summaries {
         if let Some(parent) = s.parent.as_deref() {
-            if main_id_set.contains(parent) && seen.insert(s.id.clone()) {
-                ordered_ids.push(s.id.clone());
-            }
+            children.entry(parent).or_default().push(&s.id);
         }
     }
-
-    let mut entries: Vec<(String, String)> = Vec::new();
-    let mut index_items: Vec<ExportedConversationSummary> = Vec::new();
-    let mut main_count = 0usize;
-    let mut subagent_count = 0usize;
-
-    for id in ordered_ids {
-        let Ok(Some(mut conv)) = store.load(&id) else {
+    let mut entries = Vec::new();
+    let mut index_items = Vec::new();
+    let mut main_count = 0;
+    let mut subagent_count = 0;
+    // 本机保留的主对话和后台记录已经由 ConversationStore 限量，此处不再单独截断。
+    for summary in summaries.iter().filter(|s| s.parent.is_none()) {
+        // 更新于窗口之后的对话也可能有窗口内的消息。
+        if summary.created_at_ms >= range.end {
+            continue;
+        }
+        let Ok(Some(mut main)) = store.load(&summary.id) else {
             continue;
         };
-        conv.messages
-            .iter_mut()
-            .for_each(kotone_ai::agent::strip_images);
-
-        let subagents = if conv.parent.is_none() {
-            let list = store.load_subagents(&conv.id);
-            if !list.is_empty() {
-                conv.subagents = list.clone();
-                let mut sub_val = serde_json::to_value(&list)
-                    .map_err(|e| format!("序列化后台任务记录失败：{e}"))?;
-                redact_json_value(&mut sub_val);
-                entries.push((
-                    format!("conversations/subagents/{}.json", conv.id),
-                    pretty_json(&sub_val, "序列化后台任务记录")?,
-                ));
+        let tasks = store.load_subagents(&main.id);
+        let mut seen = HashSet::new();
+        let mut threads: Vec<Conversation> = Vec::new();
+        for id in tasks.iter().map(|s| s.conversation_id.as_str()).chain(
+            children
+                .get(main.id.as_str())
+                .into_iter()
+                .flatten()
+                .copied(),
+        ) {
+            if !seen.insert(id) {
+                continue;
             }
-            list
-        } else {
-            Vec::new()
-        };
-
-        if conv.parent.is_none() {
-            main_count += 1;
-        } else {
-            subagent_count += 1;
+            if let Ok(Some(mut child)) = store.load(id) {
+                if child.parent.as_deref() == Some(main.id.as_str())
+                    && trim_thread(&mut child, range)
+                {
+                    threads.push(child);
+                }
+            }
         }
-        index_items.push(ExportedConversationSummary {
-            id: conv.id.clone(),
-            title: redact_text(&conv.title),
-            created_at_ms: conv.created_at_ms,
-            updated_at_ms: conv.updated_at_ms,
-            message_count: conv.messages.len(),
-            parent: conv.parent.clone(),
-            subagent_count: subagents.len(),
-        });
-
-        let mut conv_val =
-            serde_json::to_value(&conv).map_err(|e| format!("序列化对话记录失败：{e}"))?;
-        redact_json_value(&mut conv_val);
-        entries.push((
-            format!("conversations/{}.json", conv.id),
-            pretty_json(&conv_val, "序列化对话记录")?,
-        ));
+        if !trim_thread(&mut main, range) && threads.is_empty() {
+            continue;
+        }
+        if main.messages.is_empty() {
+            // 仅后台任务有活动时，保留不含原文的父索引，保证归属可核对。
+            main.created_at_ms = threads.iter().map(|c| c.created_at_ms).min().unwrap();
+            main.updated_at_ms = threads.iter().map(|c| c.updated_at_ms).max().unwrap();
+        }
+        let kept: HashSet<_> = threads.iter().map(|c| &c.id).collect();
+        main.subagents = tasks
+            .into_iter()
+            .filter(|s| {
+                kept.contains(&s.conversation_id)
+                    && range.contains(s.started_at_ms)
+                    && range.contains(s.updated_at_ms)
+            })
+            .map(|mut s| {
+                s.summary = None;
+                s.question = None;
+                s.taint = None;
+                s.turn = s.turn.filter(|t| range.contains(*t));
+                s
+            })
+            .collect();
+        if !main.subagents.is_empty() {
+            let mut value = serde_json::to_value(&main.subagents)
+                .map_err(|e| format!("序列化后台任务记录失败：{e}"))?;
+            redact_json_value(&mut value);
+            entries.push((
+                format!("conversations/subagents/{}.json", main.id),
+                pretty_json(&value, "序列化后台任务记录")?,
+            ));
+        }
+        main_count += 1;
+        subagent_count += threads.len();
+        let child_count = threads.len();
+        for conv in std::iter::once(main).chain(threads) {
+            index_items.push(ExportedConversationSummary {
+                id: conv.id.clone(),
+                title: redact_text(&conv.title),
+                created_at_ms: conv.created_at_ms,
+                updated_at_ms: conv.updated_at_ms,
+                message_count: conv.messages.len(),
+                parent: conv.parent.clone(),
+                subagent_count: if conv.parent.is_none() {
+                    child_count
+                } else {
+                    0
+                },
+            });
+            let mut value =
+                serde_json::to_value(&conv).map_err(|e| format!("序列化对话记录失败：{e}"))?;
+            redact_json_value(&mut value);
+            entries.push((
+                format!("conversations/{}.json", conv.id),
+                pretty_json(&value, "序列化对话记录")?,
+            ));
+        }
     }
-
     let index = ExportedConversationIndex {
         main_count,
         subagent_count,
@@ -619,6 +708,125 @@ fn collect_conversation_entries(
     Ok((main_count, entries))
 }
 
+/// 仅保留玩家可见的文本、计费数字和调用结果标记。标题、摘要和工具内容可能来自别的时段。
+fn trim_thread(c: &mut kotone_ai::agent::store::Conversation, range: ExportRange) -> bool {
+    use kotone_ai::agent::Message;
+    c.auto_title = None;
+    c.label = None;
+    c.title.clear();
+    c.subagents.clear();
+    let mut first = u64::MAX;
+    let mut last = 0;
+    c.messages.retain_mut(|m| {
+        let at = match m {
+            Message::User { at_ms, .. }
+            | Message::Assistant { at_ms, .. }
+            | Message::Tool { at_ms, .. }
+            | Message::Notice { at_ms, .. } => *at_ms,
+        };
+        if !range.contains(at) {
+            return false;
+        }
+        first = first.min(at);
+        last = last.max(at);
+        match m {
+            Message::User {
+                attachments,
+                context,
+                text,
+                source,
+                ..
+            } => {
+                attachments.clear();
+                context.clear();
+                if c.parent.is_some()
+                    || !matches!(
+                        source.as_str(),
+                        "chat" | "wake-voice" | "voice" | "assistant-text" | ""
+                    )
+                {
+                    text.clear();
+                }
+            }
+            Message::Assistant {
+                reasoning,
+                tool_calls,
+                text,
+                ..
+            } => {
+                reasoning.clear();
+                for call in tool_calls {
+                    if call.name == "say" && text.is_empty() {
+                        if let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments)
+                        {
+                            if let Some(spoken) = args.get("text").and_then(|v| v.as_str()) {
+                                *text = spoken.to_owned();
+                            }
+                        }
+                    }
+                    call.arguments.clear();
+                }
+            }
+            Message::Tool {
+                content,
+                images,
+                display,
+                ..
+            } => {
+                content.clear();
+                images.clear();
+                *display = None;
+            }
+            Message::Notice {
+                compaction,
+                recap,
+                card,
+                push,
+                text,
+                ..
+            } => {
+                *compaction = compaction.take().map(|_| String::new());
+                *recap = None;
+                *card = None;
+                text.clear();
+                if let Some(record) = push {
+                    // 卡片可被原位更新；不把窗口之后的内容带到历史导出。
+                    let current = record
+                        .get("updatedAtMs")
+                        .and_then(|v| v.as_u64())
+                        .map_or(true, |t| range.contains(t));
+                    let mut safe = serde_json::Map::new();
+                    for key in ["plugin", "trigger"] {
+                        if let Some(value) = record.get(key).and_then(|v| v.as_str()) {
+                            safe.insert(key.into(), value.into());
+                        }
+                    }
+                    if current {
+                        if let Some(cells) =
+                            record.pointer("/line/cells").and_then(|v| v.as_array())
+                        {
+                            let line: Vec<_> = cells
+                                .iter()
+                                .filter_map(|cell| cell.get("text")?.as_str())
+                                .map(|s| serde_json::json!({"text":s}))
+                                .collect();
+                            safe.insert("line".into(), serde_json::json!({"cells":line}));
+                        }
+                    }
+                    *record = serde_json::Value::Object(safe);
+                }
+            }
+        }
+        true
+    });
+    if c.messages.is_empty() {
+        return false;
+    }
+    c.created_at_ms = first;
+    c.updated_at_ms = last;
+    true
+}
+
 fn pretty_json<T: serde::Serialize>(value: &T, label: &str) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|e| format!("{label}失败：{e}"))
 }
@@ -631,16 +839,22 @@ fn with_zip_extension(path: &Path) -> PathBuf {
     }
 }
 
-fn package_readme(report_id: &str, include_conversations: bool) -> String {
-    let conv_note = if include_conversations {
-        "conversations/ 包含时间窗口内脱敏后的琴音对话与后台子代理记录（已移除图片数据并掩码本机路径与常见 Key）。\n"
-    } else {
-        "本包未勾选导出对话记录（不含 conversations/）。\n"
+fn package_readme(report_id: &str, scope: ConversationScope) -> String {
+    let conv_note = match scope {
+        ConversationScope::None => "本包不含对话记录。\n".to_string(),
+        ConversationScope::Window | ConversationScope::All => {
+            let range = if scope == ConversationScope::All {
+                "截至导出时本机保留的全部历史会话，包括所选时段之外的会话"
+            } else {
+                "仅所选时段内的会话"
+            };
+            format!("conversations/ 的导出范围为{range}。可能包含语音识别出的文字和后台任务记录。已移除附件、工具参数与返回正文、推理和跨段摘要。分享前请检查。\n")
+        }
     };
     format!(
         "Kotone 脱敏诊断包（Schema v{PACKAGE_SCHEMA_VERSION}）\n\
          报告编号：{report_id}\n\n\
-         本包不包含录音、语音识别文本或热词内容。\n\
+         本包不含录音和热词表。用量与日志从 windowStartIso 起，到 windowEndIso 之前。设备与运行状态是导出时的快照。\n\
          history-metadata.json 只保留耗时、结果、错误码和文本长度。\n\
          usage-summary.json 与 usage.jsonl 包含所选时间窗口内的 token、字数、时长、估算费用、\n\
          按天 / 按用途 / 按模型 / 按来源 / 按对话汇总（只含统计数字与模型/对话 id，不含文本内容）。\n\
@@ -652,29 +866,39 @@ fn package_readme(report_id: &str, include_conversations: bool) -> String {
     )
 }
 
-fn read_sanitized_log(cutoff_unix_secs: Option<u64>) -> String {
+fn read_sanitized_log(range: ExportRange) -> String {
     let path = kotone_core::settings::kotone_dir().join("kotone.log");
     let Ok(bytes) = std::fs::read(path) else {
         return String::new();
     };
-    let start = bytes.len().saturating_sub(MAX_LOG_BYTES);
-    let raw = String::from_utf8_lossy(&bytes[start..]);
-    raw.lines()
-        .filter(|line| match cutoff_unix_secs {
-            Some(cutoff) => log_epoch_secs(line)
-                .map(|secs| secs >= cutoff)
-                .unwrap_or(true),
-            None => true,
-        })
+    // 先过滤再限长，避免本周日志把上周的记录挤出窗口。
+    let raw = String::from_utf8_lossy(&bytes);
+    let mut budget = MAX_LOG_BYTES;
+    let mut lines: Vec<_> = raw
+        .lines()
+        .rev()
+        .filter(|line| log_epoch_ms(line).is_some_and(|ms| range.contains(ms)))
         .map(redact_log_line)
-        .collect::<Vec<_>>()
-        .join("\n")
+        .take_while(|line| {
+            let Some(left) = budget.checked_sub(line.len() + 1) else {
+                return false;
+            };
+            budget = left;
+            true
+        })
+        .collect();
+    lines.reverse();
+    lines.join("\n")
 }
 
-fn log_epoch_secs(line: &str) -> Option<u64> {
-    let rest = line.strip_prefix('[')?;
-    let ts = rest.split(']').next()?;
-    ts.split('.').next()?.parse().ok()
+fn log_epoch_ms(line: &str) -> Option<u64> {
+    let (ts, _) = line.strip_prefix('[')?.split_once(']')?;
+    let (secs, millis) = ts.split_once('.')?;
+    if millis.len() != 3 || !millis.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ms = millis.parse::<u64>().ok()?;
+    secs.parse::<u64>().ok()?.checked_mul(1000)?.checked_add(ms)
 }
 
 pub(crate) fn redact_log_line(line: &str) -> String {
@@ -698,7 +922,7 @@ pub(crate) fn redact_log_line(line: &str) -> String {
             .unwrap_or("unknown");
         redacted = format!("{prefix}state -> {state} [payload redacted]");
     }
-    redacted
+    redact_secrets(&redacted)
 }
 
 pub(crate) fn redact_home(input: &str) -> String {
@@ -929,10 +1153,112 @@ mod tests {
     #[test]
     fn log_epoch_is_parsed_from_bracket_prefix() {
         assert_eq!(
-            log_epoch_secs("[1757230000.123] overlay show"),
-            Some(1757230000)
+            log_epoch_ms("[1757230000.123] overlay show"),
+            Some(1757230000123)
         );
-        assert_eq!(log_epoch_secs("not a log line"), None);
+        assert_eq!(log_epoch_ms("not a log line"), None);
+        assert_eq!(log_epoch_ms("[1.123"), None);
+        assert_eq!(log_epoch_ms("[1.1234] wrong format"), None);
+        assert_eq!(
+            redact_log_line("[1.000] auth=Bearer abcdefghijklm"),
+            "[1.000] auth=Bearer [REDACTED]"
+        );
+    }
+
+    #[test]
+    fn beijing_weeks_are_half_open_and_independent_of_local_timezone() {
+        let monday = 1_797_177_600_000;
+        assert_eq!(
+            kotone_core::clock::utc_iso_millis(monday),
+            "2026-12-13T16:00:00.000Z"
+        );
+        let current = DiagnosticWindow::ThisWeek.range(monday + 12345);
+        let previous = DiagnosticWindow::LastWeek.range(monday + 12345);
+        assert_eq!(current.start, Some(monday));
+        assert_eq!(previous.start, Some(monday - 604_800_000));
+        assert_eq!(previous.end, monday);
+        assert!(!previous.contains(monday));
+        assert!(previous.contains(monday - 1));
+        assert!(current.contains(monday));
+        assert!(!current.contains(monday + 12345));
+        assert!(DiagnosticWindow::parse("mistyped").is_err());
+    }
+
+    #[test]
+    fn usage_receipt_only_has_manifest_summary_and_matching_ledger() {
+        use kotone_core::usage::{summarize_window, UsageLedger};
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("usage.jsonl");
+        std::fs::write(
+            file.with_extension("1.jsonl"),
+            "{\"atMs\":9}\n{\"atMs\":10}\n",
+        )
+        .unwrap();
+        std::fs::write(&file, "{\"atMs\":11}\ninvalid\n{\"atMs\":12}\n").unwrap();
+        let (rows, errors) = UsageLedger::new(file).read_window(10, Some(12));
+        assert!(errors);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].at_ms, 10);
+        assert_eq!(rows[1].at_ms, 11);
+        let summary = summarize_window(&rows, "lastWeek", Some(10), |_| false);
+        let manifest = Manifest {
+            schema_version: PACKAGE_SCHEMA_VERSION,
+            report_id: "test",
+            generated_at: kotone_core::clock::utc_iso_millis(20),
+            app_version: "test",
+            window: "lastWeek",
+            window_start_iso: Some(kotone_core::clock::utc_iso_millis(10)),
+            window_end_iso: kotone_core::clock::utc_iso_millis(12),
+            conversation_scope: ConversationScope::None,
+            usage_only: true,
+            usage_read_errors: errors,
+            contains_recognition_text: false,
+            contains_audio: false,
+            contains_hotwords: false,
+            contains_usage: true,
+            contains_conversations: false,
+            usage_record_count: rows.len(),
+            conversation_count: 0,
+        };
+        let entries = usage_entries(&manifest, &summary, &rows).unwrap();
+        assert_eq!(
+            entries.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["manifest.json", "usage-summary.json", "usage.jsonl"]
+        );
+        assert!(entries[0].1.contains("\"usageReadErrors\": true"));
+        assert!(entries[0].1.contains("\"conversationScope\": \"none\""));
+        assert!(entries[1].1.contains("\"recordCount\": 2"));
+        assert_eq!(entries[2].1.lines().count(), 2);
+    }
+
+    #[test]
+    fn feedback_clips_messages_and_removes_hidden_payloads() {
+        use kotone_ai::agent::store::Conversation;
+        let mut c: Conversation = serde_json::from_value(serde_json::json!({
+            "version":1,"id":"c-1-1","title":"PRIVATE","autoTitle":"PRIVATE","createdAtMs":1,"updatedAtMs":99,
+            "messages":[
+                {"role":"user","atMs":9,"text":"PRIVATE"},
+                {"role":"user","atMs":10,"text":"question","source":"chat","context":"PRIVATE"},
+                {"role":"assistant","atMs":11,"text":"","reasoning":"PRIVATE","toolCalls":[
+                    {"name":"say","id":"tool","arguments":"{\"text\":\"answer\",\"other\":\"PRIVATE\"}"}]},
+                {"role":"tool","atMs":12,"content":"PRIVATE","callId":"tool","name":"say","isError":true,"display":{"body":"PRIVATE"}},
+                {"role":"notice","atMs":13,"text":"PRIVATE","compaction":"PRIVATE","push":{"trigger":"abc","card":"PRIVATE","updatedAtMs":20,"line":{"cells":[{"text":"PRIVATE"}]}}},
+                {"role":"user","atMs":20,"text":"PRIVATE"}
+            ]
+        })).unwrap();
+        assert!(trim_thread(
+            &mut c,
+            ExportRange {
+                start: Some(10),
+                end: 20
+            }
+        ));
+        let value = serde_json::to_value(&c).unwrap();
+        assert_eq!(c.messages.len(), 4);
+        assert_eq!((c.created_at_ms, c.updated_at_ms), (10, 13));
+        assert_eq!(value["messages"][1]["text"], "answer");
+        assert_eq!(value["messages"][2]["isError"], true);
+        assert!(!value.to_string().contains("PRIVATE"));
     }
 
     #[test]
@@ -996,6 +1322,148 @@ mod tests {
     }
 
     #[test]
+    fn conversation_scope_requires_opt_in_and_never_affects_receipts() {
+        let selected = DiagnosticWindow::LastWeek.range(1_797_177_600_123);
+        for (include, all, usage_only, expected) in [
+            (false, true, false, ConversationScope::None),
+            (true, true, true, ConversationScope::None),
+            (true, false, true, ConversationScope::None),
+            (true, false, false, ConversationScope::Window),
+            (true, true, false, ConversationScope::All),
+        ] {
+            let scope = ConversationScope::for_export(include, all, usage_only);
+            assert_eq!(scope, expected);
+            let messages = scope.range(selected, 1_797_177_600_123);
+            assert_eq!(messages.is_none(), expected == ConversationScope::None);
+        }
+        assert_eq!(serde_json::to_value(ConversationScope::All).unwrap(), "all");
+        assert_eq!(
+            serde_json::to_value(ConversationScope::Window).unwrap(),
+            "window"
+        );
+        assert!(package_readme("id", ConversationScope::All).contains("全部历史会话"));
+        assert!(package_readme("id", ConversationScope::Window).contains("仅所选时段"));
+    }
+
+    #[test]
+    fn last_weeks_ledger_can_accompany_older_and_newer_conversations() {
+        use kotone_ai::agent::store::ConversationStore;
+        use kotone_core::usage::{UsageLedger, UsageRecord};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+        let ledger = UsageLedger::new(dir.path().join("usage.jsonl"));
+        let now = 1_797_177_601_000;
+        let week = DiagnosticWindow::LastWeek.range(now);
+        let start = week.start.unwrap();
+        for (at, text) in [
+            (start - 1, "older"),
+            (start, "selected"),
+            (week.end, "newer"),
+            (now + 1, "future"),
+        ] {
+            ledger
+                .append(&UsageRecord {
+                    at_ms: at,
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut c = store.create();
+            c.created_at_ms = at;
+            c.messages.push(
+                serde_json::from_value(serde_json::json!({
+                    "role":"user","atMs":at,"text":text,"source":"chat","context":"hidden"
+                }))
+                .unwrap(),
+            );
+            store.save(&mut c).unwrap();
+        }
+        let collect = |scope: ConversationScope| {
+            let (count, entries) =
+                collect_conversation_entries(&store, scope.range(week, now).unwrap()).unwrap();
+            (
+                count,
+                entries
+                    .into_iter()
+                    .map(|(_, body)| body)
+                    .collect::<String>(),
+            )
+        };
+        let (count, all) = collect(ConversationScope::All);
+        assert_eq!(count, 3);
+        assert!(all.contains("older") && all.contains("selected") && all.contains("newer"));
+        assert!(!all.contains("hidden") && !all.contains("future"));
+        let (count, window) = collect(ConversationScope::Window);
+        assert_eq!(count, 1);
+        assert!(
+            window.contains("selected") && !window.contains("older") && !window.contains("newer")
+        );
+        let (charges, errors) = ledger.read_window(start, Some(week.end));
+        assert!(!errors);
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].at_ms, start);
+    }
+
+    #[test]
+    fn only_in_window_background_messages_keep_an_empty_parent() {
+        use kotone_ai::agent::store::ConversationStore;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(dir.path()).unwrap();
+        let message = |at, body| {
+            serde_json::from_value(serde_json::json!({
+                "role":"assistant", "atMs":at, "text":body
+            }))
+            .unwrap()
+        };
+        let mut main = store.create();
+        main.created_at_ms = 1;
+        main.messages.push(message(5, "outside-before"));
+        main.messages.push(message(20, "outside-after"));
+        store.save(&mut main).unwrap();
+        let mut child = store.create();
+        child.created_at_ms = 8;
+        child.parent = Some(main.id.clone());
+        child.messages.push(message(9, "outside-previous"));
+        child.messages.push(message(10, "inside"));
+        store.save(&mut child).unwrap();
+        let mut other = store.create();
+        other.created_at_ms = 20;
+        other.parent = Some(main.id.clone());
+        other.messages.push(message(20, "outside-later"));
+        store.save(&mut other).unwrap();
+
+        let (count, entries) = collect_conversation_entries(
+            &store,
+            ExportRange {
+                start: Some(10),
+                end: 20,
+            },
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(entries.len(), 3); // index + parent + child
+        assert!(!entries
+            .iter()
+            .any(|(_, json)| json.contains("outside") || json.contains(&other.id)));
+        let thread = |id: &str| {
+            let (_, json) = entries
+                .iter()
+                .find(|(k, _)| k == &format!("conversations/{id}.json"))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(json).unwrap()
+        };
+        assert_eq!(thread(&main.id)["messages"], serde_json::json!([]));
+        assert_eq!(thread(&child.id)["messages"][0]["text"], "inside");
+        let (count, all) =
+            collect_conversation_entries(&store, DiagnosticWindow::All.range(21)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(all.len(), 4);
+        assert!(all
+            .iter()
+            .any(|(_, json)| json.contains("outside-previous")));
+        assert!(all.iter().any(|(_, json)| json.contains("outside-later")));
+    }
+
+    #[test]
     fn collect_conversations_exports_main_subagents_and_strips_secrets() {
         use kotone_ai::agent::store::{ConversationStore, Subagent, SubagentStatus};
         use kotone_ai::agent::Message;
@@ -1037,7 +1505,14 @@ mod tests {
             )
             .unwrap();
 
-        let (main_count, entries) = collect_conversation_entries(&store, Some(0)).unwrap();
+        let (main_count, entries) = collect_conversation_entries(
+            &store,
+            ExportRange {
+                start: Some(0),
+                end: u64::MAX,
+            },
+        )
+        .unwrap();
         assert_eq!(main_count, 1);
         let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
         assert!(names.contains(&"conversations/index.json"));

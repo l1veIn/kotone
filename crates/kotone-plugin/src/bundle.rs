@@ -429,6 +429,8 @@ pub struct AutomationHeader {
     #[serde(default)]
     pub description: String,
     #[serde(default)]
+    pub update: Option<AutomationUpdate>,
+    #[serde(default)]
     pub default_enabled: bool,
     #[serde(default)]
     pub requires: Vec<String>,
@@ -437,6 +439,14 @@ pub struct AutomationHeader {
     /// 其余的键（`on`、`schedule`、`hotkey`……）。
     #[serde(flatten)]
     pub rest: BTreeMap<String, Value>,
+}
+
+/// 给明确来自这些旧插件版本的副本展示原版改动。与宿主 kotone_script::bundled 对应。
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationUpdate {
+    pub from: Vec<String>,
+    pub note: String,
 }
 
 /// `from_choice` 只属于自动化升级，不能让普通设置字段也接受这个键。校验后只保留
@@ -752,7 +762,17 @@ pub fn parse_automation(text: &str) -> Result<AutomationHeader, String> {
     if !closed {
         return Err("说明没有用单独一行的 ]] 收尾".into());
     }
-    toml::from_str(&header).map_err(|e| format!("说明不是合法的 TOML：{e}"))
+    let parsed: AutomationHeader =
+        toml::from_str(&header).map_err(|e| format!("说明不是合法的 TOML：{e}"))?;
+    if let Some(update) = &parsed.update {
+        if update.from.is_empty() || update.from.iter().any(|v| v.is_empty() || v.trim() != v) {
+            return Err("update.from 要列出适用的旧插件版本".into());
+        }
+        if update.note.trim().is_empty() || update.note.chars().count() > 200 {
+            return Err("update.note 要写改动说明，最多 200 个字".into());
+        }
+    }
+    Ok(parsed)
 }
 
 fn automations(dir: &Path, manifest: Option<&Manifest>) -> Option<Section> {

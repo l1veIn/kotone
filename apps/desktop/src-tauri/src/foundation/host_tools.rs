@@ -118,6 +118,7 @@ struct EnabledArgs {
 struct ExportDiagnosticsArgs {
     window: Option<String>,
     include_conversations: Option<bool>,
+    usage_only: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -602,13 +603,11 @@ pub(crate) async fn invoke(
             let ExportDiagnosticsArgs {
                 window,
                 include_conversations,
+                usage_only,
             } = parse(tool, args)?;
             if let Some(w) = window.as_deref() {
-                if !matches!(w, "24h" | "7d" | "all") {
-                    return Err(HostError::InvalidArguments(
-                        "window 只接受 24h / 7d / all".into(),
-                    ));
-                }
+                super::diagnostics::DiagnosticWindow::parse(w)
+                    .map_err(HostError::InvalidArguments)?;
             }
             let dir = kotone_core::settings::kotone_dir().join("exports");
             std::fs::create_dir_all(&dir)
@@ -617,12 +616,20 @@ pub(crate) async fn invoke(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or_default();
-            let path = dir.join(format!("kotone-diagnostics-{stamp}.zip"));
+            let prefix = if usage_only == Some(true) {
+                "kotone-usage"
+            } else {
+                "kotone-diagnostics"
+            };
+            let path = dir.join(format!("{prefix}-{stamp}.zip"));
             let result = crate::export_diagnostics(
                 app.clone(),
                 path.to_string_lossy().into_owned(),
                 window,
                 include_conversations,
+                usage_only,
+                // 工具调用没有设置页的全历史提示，保留调用方指定的时间范围。
+                None,
             )?;
             let mut value = to_json(result)?;
             if let Some(map) = value.as_object_mut() {

@@ -158,6 +158,8 @@ pub struct GameData {
     pub item_icons: HashMap<i64, String>,
     /// 装备的总价（`items.json` 的 `priceTotal`，金币）：阵亡时那张卡片按它算对面每个人身上的装备值多少钱。
     pub item_prices: HashMap<i64, i64>,
+    /// `items.json` 的 `active`。明确没有主动效果的变体要保留 false，与缺资料区分开。
+    pub item_active: HashMap<i64, bool>,
     /// 成装：不再合成别的装备（`to` 是空的）、总价 [`COMPLETED_PRICE`] 以上（`lol.item` 事件只报这些）。
     pub completed_items: HashSet<i64>,
     pub augments: HashMap<i64, Augment>,
@@ -237,6 +239,11 @@ impl GameData {
                 .iter()
                 .map(|x| (i(x, "id"), i(x, "priceTotal")))
                 .filter(|(_, price)| *price > 0)
+                .collect(),
+            item_active: list(items)
+                .iter()
+                .filter_map(|x| Some((i(x, "id"), x.get("active")?.as_bool()?)))
+                .filter(|(id, _)| *id > 0)
                 .collect(),
             completed_items: list(items)
                 .iter()
